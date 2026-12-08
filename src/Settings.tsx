@@ -15,6 +15,11 @@ export default function SettingsPage() {
   const [status, setStatus] = useState("");
 
   useEffect(() => {
+    document.body.classList.add("settings-open");
+    return () => document.body.classList.remove("settings-open");
+  }, []);
+
+  useEffect(() => {
     invoke<Settings>("get_settings")
       .then((s) => {
         setHotkey(s.hotkey);

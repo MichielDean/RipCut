@@ -21,37 +21,28 @@ html,
 body {
   margin: 0;
   height: 100%;
-  background: transparent;
+  /* the window surface IS the panel; alpha works through the transparent
+     window even where backdrop-filter is unsupported (WebView2) */
+  background: rgba(16, 18, 24, 0.84);
   overflow: hidden;
 }
 
 #root {
   height: 100%;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
 }
 
 .bezel {
-  width: 96%;
+  height: 100%;
   display: flex;
   flex-direction: column;
-  background: rgba(16, 18, 23, 0.86);
-  backdrop-filter: blur(20px) saturate(1.3);
-  -webkit-backdrop-filter: blur(20px) saturate(1.3);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 10px;
-  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.35);
-  padding-bottom: 6px;
   overflow: hidden;
 }
 
-/* the settings window paints this same page; give it the solid layout instead */
-.bezel-solid {
-  height: 96%;
+/* the settings window paints this same page; solid variant via a body class */
+body.settings-open {
   background: #1b1e24;
-  border: 1px solid var(--bezel-border);
-  border-radius: 12px;
 }
 
 /* title strip: the drag handle, replacing the hidden title bar */
@@ -88,7 +79,6 @@ body {
   height: 100vh;
   box-sizing: border-box;
   padding: 18px;
-  background: #1b1e24;
   color: var(--item-text);
   display: flex;
   flex-direction: column;
@@ -208,12 +198,13 @@ body {
 
 /* thin, unobtrusive scrollbar */
 /* single-clipping page, flycut-style */
+/* single-clipping page, flycut-style */
 .bezel-page {
   flex: 1;
   overflow-y: auto;
   margin: 4px 14px;
   padding: 10px 12px;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.05);
   border-radius: 8px;
   color: var(--item-text);
   font-size: 15px;
