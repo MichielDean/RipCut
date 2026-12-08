@@ -128,9 +128,18 @@ impl Settings {
                 "p" => key = Some(Code::KeyP),
                 "e" => key = Some(Code::KeyE),
                 other => {
-                    return other
-                        .strip_prefix("key")
-                        .and_then(|k| letter_code(k))
+                    // any single letter a-z, or "key"+letter ("keyd" → D)
+                    let letter = if other.len() == 1
+                        && other.as_bytes()[0].is_ascii_alphabetic()
+                    {
+                        Some(other.to_uppercase())
+                    } else {
+                        other.strip_prefix("key").map(|k| k.to_uppercase()).filter(
+                            |k| k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic(),
+                        )
+                    };
+                    return letter
+                        .and_then(|l| letter_code(&l))
                         .map(|code| Shortcut::new(Some(modifiers), code));
                 }
             }
