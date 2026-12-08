@@ -54,6 +54,8 @@ pub struct StoreView {
     pub store: Store,
     pub items: Vec<HistoryItem>,
     pub selection: usize,
+    pub searching: bool,
+    pub query: String,
 }
 
 /// Serializable on-disk model.
@@ -128,6 +130,22 @@ impl StoreState {
         self.selection = (self.selection + 1) % self.items.len();
     }
 
+    fn step_forward(&mut self) {
+        if self.items.is_empty() {
+            return;
+        }
+        self.selection = (self.selection + self.items.len() - 1) % self.items.len();
+    }
+
+    /// Remove an item by content (needed while a search filter is active,
+    /// since the visible selection indexes the filtered list).
+    fn take_content(&mut self, content: &str) -> Option<HistoryItem> {
+        let found = self.items.iter().position(|i| i.content == content)?;
+        let item = self.items.remove(found)?;
+        self.selection = self.selection.min(self.items.len().saturating_sub(1));
+        Some(item)
+    }
+
     fn jump(&mut self, position: usize) {
         if position < self.items.len() {
             self.selection = position;
@@ -155,8 +173,25 @@ pub struct AppState {
     history: Mutex<StoreState>,
     favorites: Mutex<StoreState>,
     active: Mutex<Store>,
+    search: Mutex<Search>,
     persist_path: Mutex<Option<PathBuf>>,
     save_dir: Mutex<Option<PathBuf>>,
+}
+
+struct Search {
+    active: bool,
+    query: String,
+    selection: usize,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            active: false,
+            query: String::new(),
+            selection: 0,
+        }
+    }
 }
 
 impl Default for AppState {
@@ -165,6 +200,7 @@ impl Default for AppState {
             history: Mutex::new(StoreState::new(DEFAULT_MAX_ITEMS)),
             favorites: Mutex::new(StoreState::new(DEFAULT_MAX_ITEMS)),
             active: Mutex::new(Store::History),
+            search: Mutex::new(Search::default()),
             persist_path: Mutex::new(None),
             save_dir: Mutex::new(None),
         }
@@ -178,6 +214,7 @@ impl AppState {
             history: Mutex::new(StoreState::new(history_limit.max(1))),
             favorites: Mutex::new(StoreState::new(history_limit.max(1))),
             active: Mutex::new(Store::History),
+            search: Mutex::new(Search::default()),
             persist_path: Mutex::new(None),
             save_dir: Mutex::new(None),
         }
@@ -285,31 +322,95 @@ impl AppState {
         pushed
     }
 
+    /// Items of the active store that survive the active query. Selection
+    /// indexes into this filtered list while searching.
+
+    /// Walk one step back in the active store. While searching, steps through
+    /// matches only.
     pub fn step_back(&self) {
         let active = self.active();
+        let mut search = self.search.lock().unwrap();
+        if search.active {
+            let query = search.query.clone();
+            drop(search);
+            let filtered_len = self.filtered_len(active, &query);
+            if filtered_len > 0 {
+                let mut search = self.search.lock().unwrap();
+                search.selection = (search.selection + 1) % filtered_len;
+            }
+            return;
+        }
+        drop(search);
         self.store_of(active).step_back();
+        self.persist();
+    }
+
+    /// Walk one step forward (the reverse of step_back).
+    pub fn step_forward(&self) {
+        let active = self.active();
+        let mut search = self.search.lock().unwrap();
+        if search.active {
+            let query = search.query.clone();
+            drop(search);
+            let filtered_len = self.filtered_len(active, &query);
+            if filtered_len > 0 {
+                let mut search = self.search.lock().unwrap();
+                search.selection = (search.selection + filtered_len - 1) % filtered_len;
+            }
+            return;
+        }
+        drop(search);
+        self.store_of(active).step_forward();
         self.persist();
     }
 
     pub fn jump(&self, position: usize) {
         let active = self.active();
+        let search = self.search.lock().unwrap();
+        if search.active {
+            let query = search.query.clone();
+            drop(search);
+            let filtered_len = self.filtered_len(active, &query);
+            let mut search = self.search.lock().unwrap();
+            search.selection = position.min(filtered_len.saturating_sub(1));
+            return;
+        }
+        drop(search);
         self.store_of(active).jump(position);
         self.persist();
     }
 
-    /// Toggle which store the bezel walks through; returns the new view.
+    fn filtered_len(&self, active: Store, query: &str) -> usize {
+        let store = self.store_of(active);
+        let query = query.to_lowercase();
+        if query.is_empty() {
+            store.items.len()
+        } else {
+            store
+                .items
+                .iter()
+                .filter(|i| i.content.to_lowercase().contains(&query))
+                .count()
+        }
+    }
+
+    /// Toggle which store the bezel walks through; clears the search, since
+    /// matches from the other store would be confusing mid-search.
     pub fn toggle_store(&self) -> StoreView {
         *self.active.lock().unwrap() = self.active().opposite();
+        self.search.lock().unwrap().query.clear();
         self.view()
     }
 
     /// Move the selected item of the current store into favorites (front).
     pub fn favorite_selected(&self) -> StoreView {
         let active = self.active();
-        let taken = self.store_of(active).take_selected();
-        if let Some(item) = taken {
+        let selected = self.search_selected_item();
+        if let Some(item) = selected {
+            self.store_of(active).take_content(&item.content);
             self.store_of(Store::Favorites).prepend_favorite(item.content);
             self.persist();
+            self.reclamp_selection();
         }
         self.view()
     }
@@ -318,36 +419,116 @@ impl AppState {
     /// Shift+S (delete flag) removes it from its store afterwards.
     pub fn save_selected_to_file(&self, delete_after: bool) -> Option<PathBuf> {
         let active = self.active();
-        let content = self.store_of(active).selected()?.content;
+        let content = self.search_selected_item()?.content;
         let dir = self.save_dir.lock().unwrap().clone()?;
         let stamp = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
-        let extension = if content.starts_with("<?xml") {
-            "clipping"
-        } else {
-            "txt"
-        };
-        let path = dir.join(format!("Clipping {stamp}.{extension}"));
+        let path = dir.join(format!("Clipping {stamp}.txt"));
         std::fs::write(&path, &content).ok()?;
         if delete_after {
-            self.store_of(active).take_selected();
+            self.store_of(active).take_content(&content);
             self.persist();
+            self.reclamp_selection();
         }
         Some(path)
     }
 
-    /// The item to paste: selected item of the active store.
+    /// The item to paste: the selected (query-filtered) item of the active store.
     pub fn selected_item(&self) -> Option<HistoryItem> {
+        self.search_selected_item()
+    }
+
+    /// Exit search mode and reset the query (called after a paste completes).
+    pub fn clear_search(&self) {
+        let mut search = self.search.lock().unwrap();
+        search.active = false;
+        search.query.clear();
+        search.selection = 0;
+    }
+
+    /// Tab toggles search mode.
+    pub fn toggle_search(&self) -> StoreView {
+        let mut search = self.search.lock().unwrap();
+        search.active = !search.active;
+        search.query.clear();
+        search.selection = 0;
+        drop(search);
+        self.view()
+    }
+
+    pub fn push_search_char(&self, ch: char) -> StoreView {
+        self.search.lock().unwrap().query.push(ch);
+        self.search.lock().unwrap().selection = 0;
+        self.view()
+    }
+
+    pub fn pop_search_char(&self) -> StoreView {
+        self.search.lock().unwrap().query.pop();
+        self.search.lock().unwrap().selection = 0;
+        self.view()
+    }
+
+    /// The currently selected item, honoring the search query.
+    fn search_selected_item(&self) -> Option<HistoryItem> {
         let active = self.active();
-        self.store_of(active).selected()
+        let mut search = self.search.lock().unwrap();
+        let store = self.store_of(active);
+        let all: Vec<HistoryItem> = store.items.iter().cloned().collect();
+        let q = if search.active {
+            search.query.to_lowercase()
+        } else {
+            String::new()
+        };
+        let filtered: Vec<&HistoryItem> = all
+            .iter()
+            .filter(|i| q.is_empty() || i.content.to_lowercase().contains(&q))
+            .collect();
+        let selection = if search.active {
+            search.selection
+        } else {
+            store.selection
+        };
+        let selection = selection.min(filtered.len().saturating_sub(1));
+        filtered.into_iter().nth(selection).cloned()
+    }
+
+    fn reclamp_selection(&self) {
+        let active = self.active();
+        let mut search = self.search.lock().unwrap();
+        if search.active {
+            let query = search.query.clone();
+            drop(search);
+            let filtered_len = self.filtered_len(active, &query);
+            let mut search = self.search.lock().unwrap();
+            search.selection = search.selection.min(filtered_len.saturating_sub(1));
+        }
     }
 
     pub fn view(&self) -> StoreView {
         let active = self.active();
-        let (items, selection) = self.store_of(active).view();
+        let mut search = self.search.lock().unwrap();
+        let store = self.store_of(active);
+        let all: Vec<HistoryItem> = store.items.iter().cloned().collect();
+        let q = if search.active {
+            search.query.to_lowercase()
+        } else {
+            String::new()
+        };
+        let items: Vec<HistoryItem> = all
+            .iter()
+            .filter(|i| q.is_empty() || i.content.to_lowercase().contains(&q))
+            .cloned()
+            .collect();
+        let selection = if search.active {
+            search.selection.min(items.len().saturating_sub(1))
+        } else {
+            store.selection.min(items.len().saturating_sub(1))
+        };
         StoreView {
             store: active,
             items,
             selection,
+            searching: search.active,
+            query: search.query.clone(),
         }
     }
 
@@ -560,6 +741,53 @@ mod tests {
         assert_eq!(favs, vec!["fav1"]);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_filters_matches_and_backspace_edits() {
+        let s = state();
+        s.push_history("alpha".into());
+        s.push_history("beta".into());
+        s.push_history("alphabet".into());
+
+        // Tab enters search mode
+        let _ = s.toggle_search();
+        assert_eq!(s.view().searching, true);
+
+        // typing "alp" narrows to alpha + alphabet
+        s.push_search_char('a');
+        s.push_search_char('l');
+        s.push_search_char('p');
+        let view = s.view();
+        let names: Vec<&str> = view.items.iter().map(|i| i.content.as_str()).collect();
+        assert_eq!(names, vec!["alphabet", "alpha"]);
+        assert_eq!(view.selection, 0);
+
+        // step walks within matches only
+        s.step_back();
+        assert_eq!(s.selected_item().unwrap().content, "alpha");
+
+        // backspace edits the query: "al" keeps same matches
+        s.pop_search_char();
+        assert_eq!(s.view().query, "al");
+
+        // exit search: full list again
+        let _ = s.toggle_search();
+        assert_eq!(s.view().searching, false);
+        assert_eq!(s.view().items.len(), 3);
+    }
+
+    #[test]
+    fn paste_clears_search_query() {
+        let s = state();
+        s.push_history("apple".into());
+        s.push_history("banana".into());
+        let _ = s.toggle_search();
+        s.push_search_char('b');
+        assert_eq!(s.search_selected_item().unwrap().content, "banana");
+        s.clear_search();
+        assert_eq!(s.view().searching, false);
+        assert_eq!(s.view().items.len(), 2);
     }
 
     #[test]

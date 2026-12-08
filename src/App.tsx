@@ -57,31 +57,39 @@ export default function App() {
 
   const tinted = view?.store === "favorites";
   const items = view?.items ?? [];
-  const selection = view?.selection ?? -1;
+  const selected = items[view?.selection ?? 0];
+  const counter = `${Math.min((view?.selection ?? 0) + 1, items.length)}/${items.length}`;
 
   return (
     <div className={tinted ? "bezel bezel-favorites" : "bezel"}>
-      <div className="bezel-title" data-tauri-drag-region>
+      <div className="bezel-title">
         <span className="bezel-title-name">RipCut</span>
         <span className="bezel-title-store">
-          {tinted ? " ★ favorites" : " history"}
+          {tinted ? "★ favorites" : "history"}
         </span>
+        <span className="bezel-counter">{counter}</span>
       </div>
+      {view?.searching ? (
+        <div className="bezel-search">
+          <span className="bezel-search-label">search</span>
+          <span className="bezel-search-text">
+            {view.query}
+            <span className="bezel-cursor">▌</span>
+          </span>
+        </div>
+      ) : null}
       {items.length === 0 ? (
-        <div className="bezel-empty">Copy something — it will show up here.</div>
+        <div className="bezel-empty">
+          {view?.searching
+            ? "no matches"
+            : "Copy something — it will show up here."}
+        </div>
       ) : (
-        <ul className="bezel-list">
-          {items.map((item, index) => (
-            <li
-              key={`${index}-${item.content.slice(0, 32)}`}
-              className={index === selection ? "bezel-item selected" : "bezel-item"}
-            >
-              <span className="bezel-pos">{index < 9 ? index + 1 : 0}</span>
-              <span className="bezel-text">{item.content}</span>
-            </li>
-          ))}
-        </ul>
+        <div className="bezel-page">{selected?.content}</div>
       )}
+      <div className="bezel-hint">
+        Tab search · ↑↓ walk · Enter paste · Esc close
+      </div>
     </div>
   );
 }

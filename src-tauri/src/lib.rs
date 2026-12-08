@@ -169,16 +169,56 @@ pub fn run() {
                                 }
                                 let state: tauri::State<AppState> = app_handle.state();
                                 let shift = shift_held.load(Ordering::SeqCst);
+                                let searching = state.view().searching;
                                 match key {
                                     Key::Escape => {
+                                        if searching {
+                                            // Esc exits search first, leaves the bezel open
+                                            let _ = state.clear_search();
+                                            emit_view(&app_handle, &state);
+                                            return;
+                                        }
                                         if let Some(window) = app_handle.get_webview_window("main")
                                         {
                                             let _ = window.hide();
                                         }
                                         overlay_visible.store(false, Ordering::SeqCst);
                                     }
+                                    Key::Tab => {
+                                        let _ = state.toggle_search();
+                                        emit_view(&app_handle, &state);
+                                    }
+                                    Key::Return => {
+                                        // paste the selected (possibly searched) item
+                                        if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
+                                            let _ = tx.send(());
+                                        }
+                                        overlay_visible.store(false, Ordering::SeqCst);
+                                    }
+                                    Key::UpArrow => {
+                                        state.step_forward();
+                                        emit_view(&app_handle, &state);
+                                    }
+                                    Key::DownArrow => {
+                                        state.step_back();
+                                        emit_view(&app_handle, &state);
+                                    }
+                                    Key::Backspace => {
+                                        if searching {
+                                            let _ = state.pop_search_char();
+                                            emit_view(&app_handle, &state);
+                                        }
+                                    }
+                                    Key::Space => {
+                                        if searching {
+                                            let _ = state.push_search_char(' ');
+                                            emit_view(&app_handle, &state);
+                                        }
+                                    }
                                     Key::KeyF => {
-                                        if shift {
+                                        if searching {
+                                            let _ = state.push_search_char('f');
+                                        } else if shift {
                                             let _ = state.favorite_selected();
                                         } else {
                                             let _ = state.toggle_store();
@@ -186,15 +226,81 @@ pub fn run() {
                                         emit_view(&app_handle, &state);
                                     }
                                     Key::KeyS => {
-                                        match state.save_selected_to_file(shift) {
-                                            Some(path) => {
-                                                log::info!("clipping saved: {}", path.display())
+                                        if searching {
+                                            let _ = state.push_search_char('s');
+                                        } else {
+                                            match state.save_selected_to_file(shift) {
+                                                Some(path) => {
+                                                    log::info!("clipping saved: {}", path.display())
+                                                }
+                                                None => log::error!("clipping save failed"),
                                             }
-                                            None => log::error!("clipping save failed"),
                                         }
                                         emit_view(&app_handle, &state);
                                     }
-                                    Key::Num0 => state.jump(9),
+                                    key @ (Key::KeyA
+                                    | Key::KeyB
+                                    | Key::KeyC
+                                    | Key::KeyD
+                                    | Key::KeyE
+                                    | Key::KeyG
+                                    | Key::KeyH
+                                    | Key::KeyI
+                                    | Key::KeyJ
+                                    | Key::KeyK
+                                    | Key::KeyL
+                                    | Key::KeyM
+                                    | Key::KeyN
+                                    | Key::KeyO
+                                    | Key::KeyP
+                                    | Key::KeyQ
+                                    | Key::KeyR
+                                    | Key::KeyT
+                                    | Key::KeyU
+                                    | Key::KeyV
+                                    | Key::KeyW
+                                    | Key::KeyX
+                                    | Key::KeyY
+                                    | Key::KeyZ) => {
+                                        if searching {
+                                            let letter = match key {
+                                                Key::KeyA => 'a',
+                                                Key::KeyB => 'b',
+                                                Key::KeyC => 'c',
+                                                Key::KeyD => 'd',
+                                                Key::KeyE => 'e',
+                                                Key::KeyG => 'g',
+                                                Key::KeyH => 'h',
+                                                Key::KeyI => 'i',
+                                                Key::KeyJ => 'j',
+                                                Key::KeyK => 'k',
+                                                Key::KeyL => 'l',
+                                                Key::KeyM => 'm',
+                                                Key::KeyN => 'n',
+                                                Key::KeyO => 'o',
+                                                Key::KeyP => 'p',
+                                                Key::KeyQ => 'q',
+                                                Key::KeyR => 'r',
+                                                Key::KeyT => 't',
+                                                Key::KeyU => 'u',
+                                                Key::KeyW => 'w',
+                                                Key::KeyX => 'x',
+                                                Key::KeyY => 'y',
+                                                Key::KeyZ => 'z',
+                                                _ => '*',
+                                            };
+                                            let _ = state.push_search_char(letter);
+                                            emit_view(&app_handle, &state);
+                                        }
+                                    }
+                                    Key::Num0 => {
+                                        if searching {
+                                            let _ = state.push_search_char('0');
+                                        } else {
+                                            state.jump(9);
+                                        }
+                                        emit_view(&app_handle, &state);
+                                    }
                                     key @ (Key::Num1
                                     | Key::Num2
                                     | Key::Num3
@@ -216,7 +322,12 @@ pub fn run() {
                                             Key::Num9 => 9,
                                             _ => 0,
                                         };
-                                        state.jump(digit - 1);
+                                        if searching {
+                                            let _ = state.push_search_char(std::char::from_digit(digit, 10).unwrap());
+                                        } else {
+                                            state.jump(digit as usize - 1);
+                                        }
+                                        emit_view(&app_handle, &state);
                                     }
                                     _ => {}
                                 }
@@ -308,6 +419,7 @@ pub fn run() {
                                 }
                             }
                         }
+                        state.clear_search();
                     }
                 });
             }
