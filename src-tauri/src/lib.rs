@@ -37,6 +37,8 @@ const PASTE_EVENT: &str = "paste-selected";
 
 fn emit_view(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     if let Some(window) = app.get_webview_window("main") {
+        // The bezel is a fixed overlay: always centered before becoming visible
+        let _ = window.center();
         let _ = window.emit(VIEW_EVENT, state.view());
     }
 }
@@ -378,6 +380,7 @@ pub fn run() {
                                 if let Some(window) = app.get_webview_window("main") {
                                     window.show().ok();
                                     window.set_focus().ok();
+                                    let _ = window.center();
                                 }
                             }
                             "clear" => {
@@ -388,6 +391,7 @@ pub fn run() {
                                 if let Some(window) = app.get_webview_window("settings") {
                                     window.show().ok();
                                     window.set_focus().ok();
+                                    let _ = window.center();
                                 }
                             }
                             "quit" => {
@@ -419,6 +423,12 @@ pub fn run() {
                         }
                     })
                     .build(app)?;
+            }
+
+            // The bezel is always re-centered: it's a fixed overlay like
+            // Flycut's, not a movable window.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.center();
             }
 
             // Settings window: hide on close, the app lives in the tray

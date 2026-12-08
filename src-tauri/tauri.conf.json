@@ -12,9 +12,10 @@
       {
         "label": "main",
         "title": "RipCut",
-        "width": 480,
-        "height": 560,
+        "width": 500,
+        "height": 240,
         "visible": true,
+        "transparent": true,
         "decorations": false,
         "alwaysOnTop": true,
         "resizable": false
