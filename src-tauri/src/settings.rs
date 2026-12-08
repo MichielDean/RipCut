@@ -23,6 +23,8 @@ pub struct Settings {
     pub skip_empty: bool,
     /// Start with the bezel window hidden (tray only). Default true.
     pub start_minimized: bool,
+    /// After a paste, move the used clip to the top of its store (Flycut).
+    pub move_pasted_to_top: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +40,7 @@ impl Default for Settings {
             hotkey_prev: "Ctrl+Shift+Left".to_string(),
             hotkey_next: "Ctrl+Shift+Right".to_string(),
             start_minimized: true,
+            move_pasted_to_top: true,
         }
     }
 }
@@ -150,6 +153,7 @@ pub fn update_settings(
     new_hotkey_next: Option<String>,
     new_history_limit: Option<usize>,
     new_start_minimized: Option<bool>,
+    new_move_pasted_to_top: Option<bool>,
 ) -> Result<Settings, String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
@@ -194,6 +198,9 @@ pub fn update_settings(
     }
     if let Some(start_minimized) = new_start_minimized {
         updated.start_minimized = start_minimized;
+    }
+    if let Some(move_pasted_to_top) = new_move_pasted_to_top {
+        updated.move_pasted_to_top = move_pasted_to_top;
     }
     if let Some(path) = settings_path(&app) {
         updated.save(&path);

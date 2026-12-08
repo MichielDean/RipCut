@@ -8,6 +8,7 @@ interface Settings {
   history_limit: number;
   skip_empty: boolean;
   start_minimized: boolean;
+  move_pasted_to_top: boolean;
 }
 
 export default function SettingsPage() {
@@ -16,6 +17,7 @@ export default function SettingsPage() {
   const [hotkeyNext, setHotkeyNext] = useState("Ctrl+Shift+Right");
   const [historyLimit, setHistoryLimit] = useState(100);
   const [startMinimized, setStartMinimized] = useState(false);
+  const [movePastedToTop, setMovePastedToTop] = useState(true);
   const [status, setStatus] = useState("");
 
   useEffect(() => {
@@ -31,6 +33,7 @@ export default function SettingsPage() {
         setHotkeyNext(s.hotkey_next);
         setHistoryLimit(s.history_limit);
         setStartMinimized(s.start_minimized);
+        setMovePastedToTop(s.move_pasted_to_top);
       })
       .catch(() => setStatus("failed to load settings"));
   }, []);
@@ -43,6 +46,7 @@ export default function SettingsPage() {
         newHotkeyNext: hotkeyNext,
         newHistoryLimit: historyLimit,
         newStartMinimized: startMinimized,
+        newMovePastedToTop: movePastedToTop,
       });
       setHotkey(updated.hotkey);
       setHistoryLimit(updated.history_limit);
@@ -102,6 +106,15 @@ export default function SettingsPage() {
           onChange={(e) => setStartMinimized(e.target.checked)}
         />
         Start minimized (bezel hidden; tray icon only)
+      </label>
+
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={movePastedToTop}
+          onChange={(e) => setMovePastedToTop(e.target.checked)}
+        />
+        Move pasted item to top of history
       </label>
       </div>
       <div className="actions">

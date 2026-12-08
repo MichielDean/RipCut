@@ -139,8 +139,21 @@ impl StoreState {
 
     /// Remove an item by content (needed while a search filter is active,
     /// since the visible selection indexes the filtered list).
-    fn take_content(&mut self, content: &str) -> Option<HistoryItem> {
-        let found = self.items.iter().position(|i| i.content == content)?;
+    /// Move an item to the front (Flycut's "move used clip to top").
+    fn bring_to_front(&mut self, content: &str) {
+        if self.items.front().map(|i| i.content == content).unwrap_or(false) {
+            self.selection = 0;
+            return;
+        }
+        if let Some(found) = self.items.iter().position(|i| i.content == content) {
+            let content = self.items.remove(found).unwrap().content;
+            self.items.truncate(self.max_items - 1);
+            self.items.push_front(HistoryItem { content });
+            self.selection = 0;
+        }
+    }
+
+    fn take_content(&mut self, content: &str) -> Option<HistoryItem> {        let found = self.items.iter().position(|i| i.content == content)?;
         let item = self.items.remove(found)?;
         self.selection = self.selection.min(self.items.len().saturating_sub(1));
         Some(item)
@@ -333,7 +346,16 @@ impl AppState {
     /// Items of the active store that survive the active query. Selection
     /// indexes into this filtered list while searching.
 
-    /// Record a paste this app itself performed, so the watcher can skip it.
+    /// Flycut-style option: after a paste, move the used clip to the top.
+    pub fn promote_pasted(&self) {
+        let active = self.active();
+        if let Some(item) = self.search_selected_item() {
+            self.store_of(active).bring_to_front(&item.content);
+            self.persist();
+            self.reclamp_selection();
+        }
+    }
+
     pub fn mark_self_paste(&self, content: &str) {
         let mut s = self.self_paste.lock().unwrap();
         s.content = Some(content.to_string());
