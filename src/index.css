@@ -5,11 +5,11 @@
 .bezel-favorites :root {
   --bezel-bg: rgba(18, 20, 24, 0.82);
   --bezel-border: rgba(255, 255, 255, 0.08);
-  --item-muted: #9fb0c8;
-  --item-text: #e8eefb;
+  --item-muted: #5b6472;
+  --item-text: #232a35;
   --selection: rgba(64, 138, 255, 0.35);
   --selection-ring: rgba(84, 150, 255, 0.9);
-  --accent: #7cb1ff;
+  --accent: #2563eb;
   font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, Menlo, monospace;
 }
 
@@ -20,18 +20,18 @@ body {
   /* macOS: translucent glass through the transparent window.
      Windows: WebView2 renders transparent as black, so the body gets the
      `win` class (set from the UA string) and paints solid instead. */
-  background: rgba(32, 37, 46, 0.86);
+  background: rgba(244, 246, 250, 0.94);
   overflow: hidden;
 }
 
 /* Windows: opaque bezel (WebView2 can't do translucent cleanly) */
 body.win {
-  background: #252b35;
+  background: #eef1f7;
 }
 
 body.win .bezel-title,
 body.win .bezel-search {
-  background: rgba(18, 22, 28, 0.5);
+  background: rgba(15, 23, 42, 0.06);
 }
 
 #root {
@@ -184,10 +184,11 @@ body.settings-open {
   overflow: hidden;
   margin: 0 12px 10px;
   padding: 12px 14px;
-  background: #2d3442;
+  background: #ffffff;
   border-radius: 10px;
   border-left: 4px solid var(--accent);
-  color: #f4f8ff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.15);
+  color: #1a2230;
   font-size: 17px;
   line-height: 1.45;
   white-space: pre-wrap;
@@ -210,9 +211,12 @@ body.settings-open {
   align-items: baseline;
   margin: 2px 14px 0;
   padding: 6px 10px;
-  background: rgba(90, 150, 255, 0.12);
+  background: rgba(37, 99, 235, 0.09);
   border-radius: 6px;
   font-size: 13px;
+}
+.bezel-search-text {
+  color: #1a2230;
 }
 
 .bezel-search-label {
