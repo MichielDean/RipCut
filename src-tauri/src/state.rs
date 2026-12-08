@@ -396,7 +396,7 @@ impl AppState {
     /// Walk one step forward (the reverse of step_back).
     pub fn step_forward(&self) {
         let active = self.active();
-        let mut search = self.search.lock().unwrap();
+        let search = self.search.lock().unwrap();
         if search.active {
             let query = search.query.clone();
             drop(search);

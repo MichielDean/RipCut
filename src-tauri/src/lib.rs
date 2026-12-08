@@ -121,7 +121,7 @@ pub fn run() {
                 settings.save(&path);
             }
             let hotkey_desc = settings.hotkey.clone();
-            let release_key = chord_release_key(&hotkey_desc);
+            let _release_key_unused = ();
             let _shortcut = settings.shortcut();
             app.manage(settings.clone());
 
@@ -364,7 +364,14 @@ pub fn run() {
                                     // fall through: this may also be the chord
                                     // release that triggers the paste
                                 }
-                                if matches_chord_modifier(&key, release_key) {
+                                // The release key follows the CURRENT paste
+                                // hotkey's modifier (a saved hotkey must take
+                                // effect immediately).
+                                let release_now = app_handle
+                                    .state::<settings::Settings>()
+                                    .hotkey
+                                    .clone();
+                                if matches_chord_modifier(&key, chord_release_key(&release_now)) {
                                     // Paste whenever the bezel is open — query the
                                     // window directly instead of trusting a flag
                                     // that only one code path updates. Throttle so
