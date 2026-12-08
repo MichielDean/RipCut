@@ -328,14 +328,37 @@ mod tests {
         let path = dir.join("settings.json");
         let settings = Settings {
             hotkey: "Ctrl+Alt+B".into(),
+            hotkey_prev: "Ctrl+Shift+Left".into(),
+            hotkey_next: "Ctrl+Shift+Right".into(),
             history_limit: 42,
             skip_empty: false,
             start_minimized: true,
+            move_pasted_to_top: true,
         };
         settings.save(&path);
         let loaded = Settings::load(&path);
         assert_eq!(loaded.history_limit, 42);
         assert_eq!(loaded.hotkey, "Ctrl+Alt+B");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod letters {
+    use super::*;
+
+    #[test]
+    fn any_letter_hotkey_parses() {
+        for letter in 'a'..='z' {
+            let settings = Settings {
+                hotkey: format!("Ctrl+Shift+{}", letter.to_uppercase()),
+                ..Settings::default()
+            };
+            assert!(
+                settings.shortcut().is_some(),
+                "letter {} rejected",
+                letter
+            );
+        }
     }
 }
