@@ -29,9 +29,7 @@ export default function App() {
         }),
       );
       unlisteners.push(
-        await listen("paste-selected", () => {
-          setView(null);
-        }),
+        await listen("paste-selected", () => {}),
       );
       unlisteners.push(await listen("bezel-show", () => {}));
       unlisteners.push(await listen("bezel-step", () => {}));
@@ -44,27 +42,33 @@ export default function App() {
     return () => unlisteners.forEach((off) => off());
   }, []);
 
-  if (!view || view.items.length === 0) return null;
-
-  const tinted = view.store === "favorites";
+  const tinted = view?.store === "favorites";
+  const items = view?.items ?? [];
+  const selection = view?.selection ?? -1;
 
   return (
     <div className={tinted ? "bezel bezel-favorites" : "bezel"}>
-      <ul className="bezel-list">
-        {view.items.map((item, index) => (
-          <li
-            key={`${index}-${item.content.slice(0, 32)}`}
-            className={
-              index === view.selection
-                ? "bezel-item selected"
-                : "bezel-item"
-            }
-          >
-            <span className="bezel-pos">{index < 9 ? index + 1 : 0}</span>
-            <span className="bezel-text">{item.content}</span>
-          </li>
-        ))}
-      </ul>
+      <div className="bezel-title" data-tauri-drag-region>
+        <span className="bezel-title-name">RipCut</span>
+        <span className="bezel-title-store">
+          {tinted ? " ★ favorites" : " history"}
+        </span>
+      </div>
+      {items.length === 0 ? (
+        <div className="bezel-empty">Copy something — it will show up here.</div>
+      ) : (
+        <ul className="bezel-list">
+          {items.map((item, index) => (
+            <li
+              key={`${index}-${item.content.slice(0, 32)}`}
+              className={index === selection ? "bezel-item selected" : "bezel-item"}
+            >
+              <span className="bezel-pos">{index < 9 ? index + 1 : 0}</span>
+              <span className="bezel-text">{item.content}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
