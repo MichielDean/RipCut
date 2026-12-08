@@ -158,11 +158,16 @@ pub fn run() {
                     let last_paste = last_paste;
                     let overlay_visible = overlay_visible;
                     let shift_held = Arc::new(AtomicBool::new(false));
+                    let ctrl_held = Arc::new(AtomicBool::new(false));
                     let callback = move |event: Event| {
                         match event.event_type {
                             EventType::KeyPress(key) => {
                                 if matches!(key, Key::ShiftLeft | Key::ShiftRight) {
                                     shift_held.store(true, Ordering::SeqCst);
+                                    return;
+                                }
+                                if matches!(key, Key::ControlLeft | Key::ControlRight) {
+                                    ctrl_held.store(true, Ordering::SeqCst);
                                     return;
                                 }
                                 if !overlay_visible.load(Ordering::SeqCst) {
@@ -211,7 +216,18 @@ pub fn run() {
                                         }
                                     }
                                     Key::Space => {
-                                        if searching {
+                                        // chord abort: Ctrl+Shift+Space closes the bezel
+                                        let chord = ctrl_held.load(Ordering::SeqCst)
+                                            && shift_held.load(Ordering::SeqCst);
+                                        if chord {
+                                            log::debug!("chord+space -> abort bezel");
+                                            if let Some(window) =
+                                                app_handle.get_webview_window("main")
+                                            {
+                                                let _ = window.hide();
+                                            }
+                                            overlay_visible.store(false, Ordering::SeqCst);
+                                        } else if searching {
                                             let _ = state.push_search_char(' ');
                                             emit_view(&app_handle, &state);
                                         }
@@ -336,6 +352,10 @@ pub fn run() {
                             EventType::KeyRelease(key) => {
                                 if matches!(key, Key::ShiftLeft | Key::ShiftRight) {
                                     shift_held.store(false, Ordering::SeqCst);
+                                    return;
+                                }
+                                if matches!(key, Key::ControlLeft | Key::ControlRight) {
+                                    ctrl_held.store(false, Ordering::SeqCst);
                                     return;
                                 }
                                 if matches_chord_modifier(&key, release_key) {
