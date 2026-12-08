@@ -445,6 +445,9 @@ pub fn run() {
                                     let _ = window.emit(SHOW_EVENT, ());
                                     emit_view(app, &app.state::<AppState>());
                                     window.show().ok();
+                                    // no set_focus: the bezel is an overlay; it
+                                    // must never steal focus from the app the
+                                    // user is working in (dictation et al.)
                                     overlay_visible.store(true, Ordering::SeqCst);
                                 }
                             }
@@ -572,15 +575,14 @@ pub fn run() {
                 });
             }
 
-            // Start with the bezel visible (unless start-minimized) so an
-            // empty transparent window isn't all you get
+            // If the user opted to NOT start minimized, show the bezel — but
+            // still without stealing focus from the current window.
             if !settings.start_minimized {
                 let state: tauri::State<AppState> = app.state();
                 if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.center();
                     let _ = window.emit(VIEW_EVENT, state.view());
-                    let _ = window.emit(SHOW_EVENT, ());
                     window.show().ok();
-                    window.set_focus().ok();
                 }
             }
 
@@ -607,6 +609,8 @@ pub fn run() {
 fn write_selected_item(app: &tauri::AppHandle<tauri::Wry>, item: &state::HistoryItem) {
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
+    app.state::<state::AppState>()
+        .mark_self_paste(&item.content);
     app.clipboard()
         .write_text(item.content.clone())
         .map_err(|e| {

@@ -2,11 +2,7 @@
   background: rgba(52, 44, 12, 0.82);
   border-color: rgba(255, 214, 87, 0.14);
 }
-.bezel-favorites .bezel-pos {
-  color: rgba(255, 214, 87, 0.9);
-}
-
-:root {
+.bezel-favorites :root {
   --bezel-bg: rgba(18, 20, 24, 0.82);
   --bezel-border: rgba(255, 255, 255, 0.08);
   --item-muted: rgba(235, 235, 245, 0.55);
@@ -152,25 +148,6 @@ body.settings-open {
   }
 }
 
-.bezel-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  overflow-y: auto;
-  max-height: 420px;
-}
-
-.bezel-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  margin: 2px 4px;
-  border-radius: 8px;
-  cursor: default;
-  white-space: nowrap;
-}
-
 .bezel-item.selected {
   background: var(--selection);
   box-shadow: inset 0 0 0 1px var(--selection-ring);
@@ -185,32 +162,26 @@ body.settings-open {
   opacity: 0.9;
 }
 
-.bezel-text {
-  color: var(--item-text);
-  font-size: 15px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .bezel-item:not(.selected) .bezel-text {
   color: var(--item-muted);
 }
 
 /* thin, unobtrusive scrollbar */
 /* single-clipping page, flycut-style */
-/* single-clipping page, flycut-style */
+/* single-clipping page, flycut-style: no chrome, no scrollbars */
 .bezel-page {
   flex: 1;
-  overflow-y: auto;
-  margin: 4px 14px;
-  padding: 10px 12px;
-  background: rgba(255, 255, 255, 0.05);
-  border-radius: 8px;
+  overflow: hidden;
+  margin: 2px 14px 8px;
   color: var(--item-text);
   font-size: 15px;
-  line-height: 1.5;
+  line-height: 1.4;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.bezel-page::-webkit-scrollbar {
+  display: none;
 }
 
 .bezel-counter {

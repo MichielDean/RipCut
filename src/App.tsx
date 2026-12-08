@@ -89,9 +89,6 @@ export default function App() {
       ) : (
         <div className="bezel-page">{selected?.content}</div>
       )}
-      <div className="bezel-hint">
-        Tab search · ↑↓ walk · Enter paste · Esc close
-      </div>
     </div>
   );
 }
