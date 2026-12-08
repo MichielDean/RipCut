@@ -12,6 +12,30 @@ use tauri::{AppHandle, Emitter, Manager};
 const DEFAULT_MAX_ITEMS: usize = 100;
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 
+pub const DEBUG_LOG_FILE: &str = "ripcut-debug.log";
+
+/// Appends to a plain file next to the stores so diagnostics survive even
+/// when the log plugin cannot create its directory.
+pub fn debug_file_log(app: &AppHandle, message: &str) {
+    use std::io::Write;
+
+    if let Ok(dir) = app.path().app_data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let line = format!(
+            "[{}] {}",
+            chrono::Local::now().format("%H:%M:%S%.3f"),
+            message
+        );
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join(DEBUG_LOG_FILE))
+        {
+            let _ = writeln!(file, "{}", line);
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct HistoryItem {
     pub content: String,
