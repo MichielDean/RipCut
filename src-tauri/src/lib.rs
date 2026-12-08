@@ -412,6 +412,13 @@ pub fn run() {
                                     })()),
                                 );
                                 let _ = app_handle.emit(PASTE_EVENT, ());
+                                if app_handle
+                                    .state::<settings::Settings>()
+                                    .move_pasted_to_top
+                                {
+                                    app_handle.state::<AppState>().promote_pasted();
+                                    log::debug!("promoted pasted clip to top");
+                                }
                             }
                             None => {
                                 log::warn!("paste bridge: nothing selected");
@@ -467,27 +474,17 @@ pub fn run() {
                                     let visible = window.is_visible().unwrap_or(false);
                                     match role {
                                         1 => {
-                                            // walk back (or open)
+                                            // walk back — only pages an OPEN bezel
                                             if visible {
                                                 state.step_back();
                                                 emit_view(app, &state);
-                                            } else {
-                                                #[cfg(target_os = "windows")]
-                                                capture_foreground();
-                                                emit_view(app, &state);
-                                                window.show().ok();
                                             }
                                         }
                                         2 => {
-                                            // walk forward (or open)
+                                            // walk forward — only pages an OPEN bezel
                                             if visible {
                                                 state.step_forward();
                                                 emit_view(app, &state);
-                                            } else {
-                                                #[cfg(target_os = "windows")]
-                                                capture_foreground();
-                                                emit_view(app, &state);
-                                                window.show().ok();
                                             }
                                         }
                                         0 => {
