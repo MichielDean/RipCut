@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import HotkeyInput from "./HotkeyInput";
 
 interface Settings {
   hotkey: string;
@@ -63,27 +64,27 @@ export default function SettingsPage() {
 
       <label>
         Paste hotkey <span className="hint">(applies immediately)</span>
-        <input
+        <HotkeyInput
           value={hotkey}
-          onChange={(e) => setHotkey(e.target.value)}
+          onCommit={setHotkey}
           placeholder="Ctrl+Alt+B"
         />
       </label>
 
       <label>
         Walk-back hotkey <span className="hint">(applies immediately)</span>
-        <input
+        <HotkeyInput
           value={hotkeyPrev}
-          onChange={(e) => setHotkeyPrev(e.target.value)}
+          onCommit={setHotkeyPrev}
           placeholder="Ctrl+Shift+Left"
         />
       </label>
 
       <label>
         Walk-forward hotkey <span className="hint">(applies immediately)</span>
-        <input
+        <HotkeyInput
           value={hotkeyNext}
-          onChange={(e) => setHotkeyNext(e.target.value)}
+          onCommit={setHotkeyNext}
           placeholder="Ctrl+Shift+Right"
         />
       </label>
