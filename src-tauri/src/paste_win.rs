@@ -61,13 +61,13 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
         make_key(VIRTUAL_KEY(0x56), true),
         make_key(VK_CONTROL, true),
     ];
-    let sent = unsafe {
+    let sent: u32 = unsafe {
         SendInput(
             &events,
             std::mem::size_of::<INPUT>() as i32,
         )
     };
-    if sent != events.len().try_into().unwrap() {
+    if sent != events.len() as u32 {
         Err(format!(
             "SendInput delivered {sent}/4 events ({}); input may be blocked (UIPI)",
             restored
