@@ -122,7 +122,7 @@ pub fn run() {
             }
             let hotkey_desc = settings.hotkey.clone();
             let release_key = chord_release_key(&hotkey_desc);
-            let shortcut = settings.shortcut();
+            let _shortcut = settings.shortcut();
             app.manage(settings.clone());
 
             // Deterministic mode check: what URL is the webview actually wired to?
@@ -170,7 +170,12 @@ pub fn run() {
                                     ctrl_held.store(true, Ordering::SeqCst);
                                     return;
                                 }
-                                if !overlay_visible.load(Ordering::SeqCst) {
+                                // Gate on the real window state, not a flag
+                                let visible = app_handle
+                                    .get_webview_window("main")
+                                    .map(|window| window.is_visible().unwrap_or(false))
+                                    .unwrap_or(false);
+                                if !visible {
                                     return;
                                 }
                                 let state: tauri::State<AppState> = app_handle.state();
@@ -356,7 +361,8 @@ pub fn run() {
                                 }
                                 if matches!(key, Key::ControlLeft | Key::ControlRight) {
                                     ctrl_held.store(false, Ordering::SeqCst);
-                                    return;
+                                    // fall through: this may also be the chord
+                                    // release that triggers the paste
                                 }
                                 if matches_chord_modifier(&key, release_key) {
                                     // Paste whenever the bezel is open — query the
