@@ -5,12 +5,12 @@
 .bezel-favorites :root {
   --bezel-bg: rgba(18, 20, 24, 0.82);
   --bezel-border: rgba(255, 255, 255, 0.08);
-  --item-muted: rgba(214, 224, 240, 0.6);
+  --item-muted: #9fb0c8;
   --item-text: #e8eefb;
   --selection: rgba(64, 138, 255, 0.35);
   --selection-ring: rgba(84, 150, 255, 0.9);
   --accent: #7cb1ff;
-  font-family: "SF Mono", "Cascadia Code", "JetBrains Mono", ui-monospace, monospace;
+  font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, Menlo, monospace;
 }
 
 html,
@@ -57,10 +57,9 @@ body.settings-open {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 9px 14px 7px;
-  font-size: 11px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  padding: 10px 14px 8px;
+  font-size: 12px;
+  letter-spacing: 0.06em;
   color: var(--item-muted);
   border-bottom: 1px solid var(--bezel-border);
   user-select: none;
@@ -183,14 +182,14 @@ body.settings-open {
 .bezel-page {
   flex: 1;
   overflow: hidden;
-  margin: 2px 14px 8px;
-  padding: 10px 12px;
-  background: #171b22;
-  border-radius: 8px;
-  border-left: 3px solid var(--accent);
-  color: var(--item-text);
-  font-size: 15px;
-  line-height: 1.4;
+  margin: 0 12px 10px;
+  padding: 12px 14px;
+  background: #2d3442;
+  border-radius: 10px;
+  border-left: 4px solid var(--accent);
+  color: #f4f8ff;
+  font-size: 17px;
+  line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
 }
