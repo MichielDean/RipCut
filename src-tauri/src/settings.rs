@@ -243,6 +243,7 @@ mod tests {
             hotkey: "Ctrl+Alt+B".into(),
             history_limit: 42,
             skip_empty: false,
+            start_minimized: true,
         };
         settings.save(&path);
         let loaded = Settings::load(&path);

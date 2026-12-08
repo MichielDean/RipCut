@@ -349,10 +349,14 @@ pub fn run() {
             // Tray: show / clear / quit
             {
                 let show_item = MenuItemBuilder::with_id("show", "Show RipCut").build(app)?;
+                let settings_item =
+                    MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
                 let clear_item = MenuItemBuilder::with_id("clear", "Clear history").build(app)?;
                 let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
                 let menu = MenuBuilder::new(app)
                     .item(&show_item)
+                    .separator()
+                    .item(&settings_item)
                     .separator()
                     .item(&clear_item)
                     .separator()
@@ -379,6 +383,12 @@ pub fn run() {
                             "clear" => {
                                 state.clear_history();
                                 emit_view(app, &state);
+                            }
+                            "settings" => {
+                                if let Some(window) = app.get_webview_window("settings") {
+                                    window.show().ok();
+                                    window.set_focus().ok();
+                                }
                             }
                             "quit" => {
                                 app.exit(0);
@@ -409,6 +419,17 @@ pub fn run() {
                         }
                     })
                     .build(app)?;
+            }
+
+            // Settings window: hide on close, the app lives in the tray
+            if let Some(window) = app.get_webview_window("settings") {
+                let window_clone = window.clone();
+                window.on_window_event(move |event| {
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        let _ = window_clone.hide();
+                    }
+                });
             }
 
             // Closing the window hides it instead of quitting

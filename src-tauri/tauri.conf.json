@@ -18,6 +18,14 @@
         "decorations": false,
         "alwaysOnTop": true,
         "resizable": false
+      },
+      {
+        "label": "settings",
+        "title": "RipCut Settings",
+        "width": 420,
+        "height": 360,
+        "visible": false,
+        "resizable": false
       }
     ]
   },
