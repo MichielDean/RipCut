@@ -54,7 +54,8 @@ export default function SettingsPage() {
 
   return (
     <div className="settings">
-      <h2>RipCut Settings</h2>
+      <div className="settings-header"><h2>RipCut Settings</h2></div>
+      <div className="fields">
 
       <label>
         Paste hotkey <span className="hint">(applies immediately)</span>
@@ -102,9 +103,11 @@ export default function SettingsPage() {
         />
         Start minimized (bezel hidden; tray icon only)
       </label>
-
-      <button onClick={save}>Save</button>
-      {status && <div className="status">{status}</div>}
+      </div>
+      <div className="actions">
+        <button onClick={save}>Save</button>
+        {status && <div className="status">{status}</div>}
+      </div>
     </div>
   );
 }

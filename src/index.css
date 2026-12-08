@@ -1,37 +1,35 @@
-.bezel-favorites {
-  background: rgba(52, 44, 12, 0.82);
-  border-color: rgba(255, 214, 87, 0.14);
-}
-.bezel-favorites :root {
-  --bezel-bg: rgba(18, 20, 24, 0.82);
-  --bezel-border: rgba(122, 88, 40, 0.25);
-  --item-muted: #8a6f4e;
-  --item-text: #3a2c1c;
-  --selection: rgba(160, 95, 28, 0.3);
-  --selection-ring: rgba(84, 150, 255, 0.9);
-  --accent: #a05f1c;
+/* RipCut — single shared stylesheet.
+   Sections: 1) tokens 2) base 3) bezel (paste history) 4) search
+             5) settings 6) favorites tint */
+
+/* ── 1. tokens (walnut/cream, from the icon) ─────────────────────── */
+:root {
+  --panel: #f3e9d6;            /* parchment surface */
+  --card: #fdf9ef;             /* raised cream card */
+  --ink: #3a2c1c;              /* main text */
+  --ink-strong: #2c2318;
+  --ink-muted: #8a6f4e;
+  --accent: #a05f1c;           /* walnut */
+  --accent-strong: #965722;
+  --border: rgba(122, 88, 40, 0.25);
+  --title-ink: #6d4a1e;
   font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, Menlo, monospace;
 }
 
+/* ── 2. base ─────────────────────────────────────────────────────── */
 html,
 body {
   margin: 0;
   height: 100%;
-  /* macOS: translucent glass through the transparent window.
-     Windows: WebView2 renders transparent as black, so the body gets the
-     `win` class (set from the UA string) and paints solid instead. */
+  /* translucent glass per-se; Windows uses the `win` class below since
+     WebView2 renders transparent windows as black */
   background: rgba(243, 233, 214, 0.96);
   overflow: hidden;
 }
 
-/* Windows: opaque bezel (WebView2 can't do translucent cleanly) */
+/* Windows: opaque (WebView2 limitation), macOS keeps the alpha */
 body.win {
-  background: #f3e9d6;
-}
-
-body.win .bezel-title,
-body.win .bezel-search {
-  background: rgba(160, 95, 28, 0.08);
+  background: var(--panel);
 }
 
 #root {
@@ -40,6 +38,7 @@ body.win .bezel-search {
   flex-direction: column;
 }
 
+/* ── 3. bezel (paste history, flycut-style) ──────────────────────── */
 .bezel {
   height: 100%;
   display: flex;
@@ -47,12 +46,6 @@ body.win .bezel-search {
   overflow: hidden;
 }
 
-/* the settings window paints this same page; solid variant via a body class */
-body.settings-open {
-  background: #1b1e24;
-}
-
-/* title strip: the drag handle, replacing the hidden title bar */
 .bezel-title {
   display: flex;
   align-items: center;
@@ -60,155 +53,50 @@ body.settings-open {
   padding: 10px 14px 8px;
   font-size: 13px;
   letter-spacing: 0.04em;
-  color: var(--item-muted);
-  border-bottom: 1px solid var(--bezel-border);
-  user-select: none;
+  color: var(--ink-muted);
 }
 
 .bezel-title-name {
-  color: #6d4a1e;
+  color: var(--title-ink);
   font-weight: 700;
 }
 
 .bezel-title-store {
-  color: #8a6f4e;
-  opacity: 1;
+  color: var(--ink-muted);
 }
 
-.bezel-empty {
-  color: var(--item-muted);
-  font-size: 14px;
-  padding: 20px 16px;
+.bezel-counter {
+  margin-left: auto;
+  color: var(--panel);
+  background: var(--accent-strong);
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-weight: 700;
 }
 
-/* settings window */
-.settings {
-  height: 100vh;
-  box-sizing: border-box;
-  padding: 18px;
-  color: var(--item-text);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.settings h2 {
-  margin: 0 0 4px;
-  font-size: 15px;
-  color: var(--accent);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.settings label {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  font-size: 13px;
-}
-
-.settings .hint {
-  font-size: 11px;
-  color: var(--item-muted);
-}
-
-.settings input {
-  background: #fdf9ef;
-  color: var(--item-text);
-  border: 1px solid var(--bezel-border);
-  border-radius: 6px;
-  padding: 7px 9px;
-  font-family: inherit;
-  font-size: 14px;
-}
-
-.settings .check {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-}
-
-.settings button {
-  align-self: flex-start;
-  background: #2a4d8f;
-  color: #eaf1ff;
-  border: 0;
-  border-radius: 6px;
-  padding: 8px 22px;
-  font-size: 14px;
-  cursor: pointer;
-}
-
-.settings button:hover {
-  background: #3560b3;
-}
-
-.settings .status {
-  color: var(--item-muted);
-  font-size: 12px;
-}
-
-@keyframes bezel-in {
-  from {
-    opacity: 0;
-    transform: scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-.bezel-item.selected {
-  background: var(--selection);
-  box-shadow: inset 0 0 0 1px var(--selection-ring);
-}
-
-.bezel-pos {
-  color: var(--accent);
-  font-size: 13px;
-  font-weight: 600;
-  min-width: 14px;
-  text-align: right;
-  opacity: 0.9;
-}
-
-.bezel-item:not(.selected) .bezel-text {
-  color: var(--item-muted);
-}
-
-/* thin, unobtrusive scrollbar */
-/* single-clipping page, flycut-style */
-/* single-clipping page, flycut-style: no chrome, no scrollbars */
 .bezel-page {
   flex: 1;
   overflow: hidden;
   margin: 0 12px 10px;
   padding: 12px 14px;
-  background: #fdf9ef;
+  background: var(--card);
   border-radius: 10px;
   border-left: 4px solid var(--accent);
   box-shadow: 0 1px 3px rgba(122, 88, 40, 0.2);
-  color: #2c2318;
+  color: var(--ink-strong);
   font-size: 17px;
   line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
-.bezel-page::-webkit-scrollbar {
-  display: none;
+.bezel-empty {
+  color: var(--ink-muted);
+  font-size: 14px;
+  padding: 20px 16px;
 }
 
-.bezel-counter {
-  margin-left: auto;
-  color: #f3e9d6;
-  background: #965722;
-  padding: 1px 8px;
-  border-radius: 10px;
-  font-weight: 700;
-}
-
+/* ── 4. search ───────────────────────────────────────────────────── */
 .bezel-search {
   display: flex;
   gap: 8px;
@@ -219,9 +107,6 @@ body.settings-open {
   border-radius: 6px;
   font-size: 13px;
 }
-.bezel-search-text {
-  color: #3a2c1c;
-}
 
 .bezel-search-label {
   color: var(--accent);
@@ -231,7 +116,7 @@ body.settings-open {
 }
 
 .bezel-search-text {
-  color: var(--item-text);
+  color: var(--ink-strong);
 }
 
 .bezel-cursor {
@@ -244,10 +129,122 @@ body.settings-open {
   }
 }
 
-.bezel-hint {
-  padding: 5px 14px 9px;
-  font-size: 10.5px;
-  color: var(--item-muted);
-  opacity: 0.8;
-  letter-spacing: 0.04em;
+/* ── 5. settings (shares header/palette with the bezel) ──────────── */
+.settings {
+  height: 100vh;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px 10px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(160, 95, 28, 0.06);
+}
+
+.settings h2 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--title-ink);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.settings .fields {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+
+.settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.settings .hint {
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.settings input {
+  background: var(--card);
+  color: var(--ink-strong);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  outline: none;
+}
+
+.settings input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(160, 95, 28, 0.18);
+}
+
+.settings .check {
+  flex-direction: row;
+  align-items: center;
+  gap: 9px;
+  font-weight: 400;
+}
+
+.settings .check input {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+.settings .actions {
+  padding: 12px 16px 16px;
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings button {
+  background: var(--accent-strong);
+  color: var(--panel);
+  border: 0;
+  border-radius: 8px;
+  padding: 9px 26px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.settings button:hover {
+  background: var(--accent);
+}
+
+.settings .status {
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+/* ── 6. favorites tint (warm gold on the panel) ──────────────────── */
+.bezel.bezel-favorites {
+  background: rgba(243, 233, 214, 0.96);
+  border-left: 6px solid #d9a93f;
+}
+
+.bezel.bezel-favorites .bezel-title-store {
+  color: #b3862c;
+  font-weight: 700;
 }
