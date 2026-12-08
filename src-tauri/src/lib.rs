@@ -229,11 +229,16 @@ pub fn run() {
                                     if last.map(|t| now.duration_since(t).as_millis() < 400).unwrap_or(false) {
                                         return;
                                     }
-                                    let paste_now = app_handle
+                                    let visible = app_handle
                                         .get_webview_window("main")
                                         .map(|window| window.is_visible().unwrap_or(false))
                                         .unwrap_or(false);
-                                    if paste_now {
+                                    let _ = visible;
+                                    state::debug_file_log(
+                                        &app_handle,
+                                        &format!("release: chord modifier; bezel-visible={}", visible),
+                                    );
+                                    if visible {
                                         *last_paste.lock().unwrap() = Some(now);
                                         log::debug!("chord released with bezel open -> paste");
                                         if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
@@ -268,17 +273,20 @@ pub fn run() {
                                     item.content.chars().take(40).collect::<String>(),
                                     item.content.len()
                                 );
+                                state::debug_file_log(
+                                    &app_handle,
+                                    &format!("bridge: pasting item {:?}", item.content),
+                                );
                                 // hide first so focus returns to the app the
                                 // user came from, then send Ctrl+V there
                                 if let Some(window) = app_handle.get_webview_window("main") {
                                     let _ = window.hide();
                                 }
                                 write_selected_item(&app_handle, &item);
-                                if let Err(error) = simulate_paste() {
-                                    log::error!("paste failed: {error}");
-                                } else {
-                                    log::info!("paste keys sent");
-                                }
+                                state::debug_file_log(
+                                    &app_handle,
+                                    &format!("bridge: clipboard write done, simulating keys: {:?}", simulate_paste().map_err(|e| e.to_string())),
+                                );
                                 let _ = app_handle.emit(PASTE_EVENT, ());
                             }
                             None => {
