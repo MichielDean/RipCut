@@ -513,7 +513,12 @@ pub fn run() {
                                         ..Settings::default()
                                     }
                                     .shortcut()
-                                    .map(|candidate| candidate == *fired)
+                                    .map(|candidate| {
+                                        // HotKey equality includes its
+                                        // registration id; compare mods+key
+                                        candidate.mods == fired.mods
+                                            && candidate.key == fired.key
+                                    })
                                     .unwrap_or(false)
                                     .then_some(*r)
                                 })
