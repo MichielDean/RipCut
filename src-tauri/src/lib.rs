@@ -66,8 +66,11 @@ fn simulate_paste() -> Result<(), String> {
     // The user may still hold Shift; release it so the paste isn't
     // interpreted as a selection.
     let _ = enigo.key(Key::Shift, Direction::Release);
+    std::thread::sleep(std::time::Duration::from_millis(30));
     let _ = enigo.key(modifier, Direction::Press);
+    std::thread::sleep(std::time::Duration::from_millis(30));
     let _ = enigo.key(Key::Unicode('v'), Direction::Click);
+    std::thread::sleep(std::time::Duration::from_millis(30));
     let _ = enigo.key(modifier, Direction::Release);
     Ok(())
 }
@@ -213,6 +216,7 @@ pub fn run() {
                                     return;
                                 }
                                 if matches_chord_modifier(&key, release_key) {
+                                    log::debug!("chord modifier released");
                                     if overlay_visible.load(Ordering::SeqCst) {
                                         overlay_visible.store(false, Ordering::SeqCst);
                                         if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
@@ -238,20 +242,36 @@ pub fn run() {
 
                 std::thread::spawn(move || {
                     while rx.recv().is_ok() {
+                        log::debug!("paste bridge triggered");
                         let state: tauri::State<AppState> = app_handle.state();
                         match state.selected_item() {
                             Some(item) => {
+                                log::info!(
+                                    "pasting item: {:?} ({} bytes)",
+                                    item.content.chars().take(40).collect::<String>(),
+                                    item.content.len()
+                                );
+                                // hide first so focus returns to the app the
+                                // user came from, then send Ctrl+V there
+                                if let Some(window) = app_handle.get_webview_window("main") {
+                                    let _ = window.hide();
+                                }
                                 write_selected_item(&app_handle, &item);
                                 if let Err(error) = simulate_paste() {
                                     log::error!("paste failed: {error}");
+                                } else {
+                                    log::info!("paste keys sent");
+                                }
+                                let _ = app_handle.emit(PASTE_EVENT, ());
+                            }
+                            None => {
+                                log::warn!("paste bridge: nothing selected");
+                                if let Some(window) = app_handle.get_webview_window("main") {
+                                    let _ = window.hide();
                                 }
                             }
-                            None => {}
                         }
-                        if let Some(window) = app_handle.get_webview_window("main") {
-                            let _ = window.hide();
-                            let _ = window.emit(PASTE_EVENT, ());
-                        }
+                    }
                     }
                 });
             }
