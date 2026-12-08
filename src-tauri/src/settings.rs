@@ -17,6 +17,8 @@ pub struct Settings {
     pub history_limit: usize,
     /// Skip clips whose trim is empty.
     pub skip_empty: bool,
+    /// Start with the bezel window hidden (tray only). Default false.
+    pub start_minimized: bool,
 }
 
 impl Default for Settings {
@@ -29,6 +31,7 @@ impl Default for Settings {
             },
             history_limit: 100,
             skip_empty: true,
+            start_minimized: false,
         }
     }
 }
@@ -132,6 +135,7 @@ pub fn update_settings(
     settings: tauri::State<Settings>,
     new_hotkey: Option<String>,
     new_history_limit: Option<usize>,
+    new_start_minimized: Option<bool>,
 ) -> Result<Settings, String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
@@ -156,6 +160,9 @@ pub fn update_settings(
         updated.history_limit = limit.max(1);
         let state: tauri::State<crate::state::AppState> = app.state();
         state.set_limits(updated.history_limit);
+    }
+    if let Some(start_minimized) = new_start_minimized {
+        updated.start_minimized = start_minimized;
     }
     if let Some(path) = settings_path(&app) {
         updated.save(&path);

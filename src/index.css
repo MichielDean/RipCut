@@ -46,6 +46,8 @@ body {
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
   padding: 6px;
   animation: bezel-in 140ms ease-out;
+  /* no decorations, so the bezel itself is the drag handle */
+  -webkit-app-region: drag;
 }
 
 @keyframes bezel-in {

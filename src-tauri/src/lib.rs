@@ -309,6 +309,7 @@ pub fn run() {
                     .icon(default_icon.clone())
                     .menu(&menu)
                     .show_menu_on_left_click(false)
+                    .tooltip("RipCut")
                     .on_menu_event(move |app, event| {
                         let state: tauri::State<AppState> = app.state();
                         match event.id().as_ref() {
@@ -329,16 +330,40 @@ pub fn run() {
                             _ => {}
                         }
                     })
+                    .on_tray_icon_event(|tray, event| {
+                        // Left click shows the bezel; double click does the same
+                        // for users who expect app-launch behavior.
+                        let show = matches!(
+                            event,
+                            tauri::tray::TrayIconEvent::Click {
+                                button: tauri::tray::MouseButton::Left,
+                                button_state: tauri::tray::MouseButtonState::Up,
+                                ..
+                            }
+                        ) || matches!(event, tauri::tray::TrayIconEvent::DoubleClick { .. });
+                        if !show {
+                            return;
+                        }
+                        let app = tray.app_handle();
+                        let state: tauri::State<AppState> = app.state();
+                        emit_view(app, &state);
+                        if let Some(window) = app.get_webview_window("main") {
+                            window.show().ok();
+                            window.set_focus().ok();
+                        }
+                    })
                     .build(app)?;
             }
 
             // Closing the window hides it instead of quitting
             if let Some(window) = app.get_webview_window("main") {
-                // WebView2 fails with "Invalid window handle" when a window
-                // is created with visible:false, so create visible and hide
-                // immediately (Windows-only quirk).
-                #[cfg(target_os = "windows")]
-                let _ = window.hide();
+                // Windows-only quirk: WebView2 fails with "Invalid window
+                // handle" when a window is created with visible:false, so the
+                // window is always created visible, then hidden when the user
+                // asked for a minimized start.
+                if settings.start_minimized {
+                    let _ = window.hide();
+                }
                 let window_clone = window.clone();
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -346,6 +371,18 @@ pub fn run() {
                         let _ = window_clone.hide();
                     }
                 });
+            }
+
+            // Start with the bezel visible (unless start-minimized) so an
+            // empty transparent window isn't all you get
+            if !settings.start_minimized {
+                let state: tauri::State<AppState> = app.state();
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.emit(VIEW_EVENT, state.view());
+                    let _ = window.emit(SHOW_EVENT, ());
+                    window.show().ok();
+                    window.set_focus().ok();
+                }
             }
 
             // Start the clipboard watcher once the window exists
