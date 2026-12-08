@@ -115,6 +115,8 @@ impl Settings {
                 "down" => key = Some(Code::ArrowDown),
                 "home" => key = Some(Code::Home),
                 "end" => key = Some(Code::End),
+                "space" => key = Some(Code::Space),
+                "enter" | "return" => key = Some(Code::Enter),
                 "v" => key = Some(Code::KeyV),
                 "c" => key = Some(Code::KeyC),
                 "x" => key = Some(Code::KeyX),
@@ -206,6 +208,44 @@ pub fn update_settings(
         updated.save(&path);
     }
     Ok(updated.clone())
+}
+
+/// Suspend all global hotkey registration (used while the settings UI
+/// records a key press, so recording doesn't trigger the actions).
+#[tauri::command]
+pub fn suspend_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+    app.global_shortcut()
+        .unregister_all()
+        .map_err(|e| e.to_string())
+}
+
+/// Re-register the global hotkeys from the current settings.
+#[tauri::command]
+pub fn resume_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+    let settings = app.state::<Settings>();
+    app.global_shortcut()
+        .unregister_all()
+        .map_err(|e| e.to_string())?;
+    for desc in [
+        settings.hotkey.clone(),
+        settings.hotkey_prev.clone(),
+        settings.hotkey_next.clone(),
+    ] {
+        let parsed = Settings {
+            hotkey: desc.clone(),
+            ..Settings::default()
+        }
+        .shortcut()
+        .ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
+        app.global_shortcut()
+            .register(parsed)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 fn letter_code(letter: &str) -> Option<Code> {    if letter.len() == 1 {

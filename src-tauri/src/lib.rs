@@ -684,6 +684,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             state::get_view,
+            settings::suspend_global_hotkeys,
+            settings::resume_global_hotkeys,
             state::cancel_bezel,
             settings::get_settings,
             settings::update_settings,

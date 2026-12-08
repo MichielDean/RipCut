@@ -190,6 +190,14 @@ body.win {
   outline: none;
 }
 
+/* press-to-record hotkey inputs */
+.hotkey.recording {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(160, 95, 28, 0.22);
+  background: #fffaef;
+  cursor: pointer;
+}
+
 .settings input:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(160, 95, 28, 0.18);
