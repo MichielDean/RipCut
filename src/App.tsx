@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import SettingsPage from "./Settings";
 
 /**
  * The Bezel: a pure view of the Rust-owned store state.
@@ -18,6 +20,10 @@ export interface StoreView {
 
 export default function App() {
   const [view, setView] = useState<StoreView | null>(null);
+
+  if (getCurrentWebviewWindow().label === "settings") {
+    return <SettingsPage />;
+  }
 
   useEffect(() => {
     const unlisteners: Array<() => void> = [];

@@ -74,6 +74,71 @@ body {
   padding: 20px 16px;
 }
 
+/* settings window */
+.settings {
+  padding: 18px;
+  color: var(--item-text);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  color: var(--accent);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.settings .hint {
+  font-size: 11px;
+  color: var(--item-muted);
+}
+
+.settings input {
+  background: #101216;
+  color: var(--item-text);
+  border: 1px solid var(--bezel-border);
+  border-radius: 6px;
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 14px;
+}
+
+.settings .check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings button {
+  align-self: flex-start;
+  background: #2a4d8f;
+  color: #eaf1ff;
+  border: 0;
+  border-radius: 6px;
+  padding: 8px 22px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.settings button:hover {
+  background: #3560b3;
+}
+
+.settings .status {
+  color: var(--item-muted);
+  font-size: 12px;
+}
+
 @keyframes bezel-in {
   from {
     opacity: 0;
