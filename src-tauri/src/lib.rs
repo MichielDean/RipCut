@@ -13,6 +13,7 @@
 
 #[cfg(target_os = "windows")]
 mod paste_win;
+mod selftest;
 mod settings;
 mod state;
 
@@ -83,7 +84,38 @@ fn simulate_paste() -> Result<(), String> {
     Ok(())
 }
 
+use tauri_plugin_global_shortcut::Shortcut as PluginShortcut;
+
+/// Role resolution shared by the shortcut handler and the self-test: maps a
+/// fired shortcut to main(0)/prev(1)/next(2)/none(255) using current settings.
+pub fn resolve_role(fired: &PluginShortcut, settings: &settings::Settings) -> u8 {
+    [
+        (settings.hotkey.as_str(), 0u8),
+        (settings.hotkey_prev.as_str(), 1u8),
+        (settings.hotkey_next.as_str(), 2u8),
+    ]
+    .iter()
+    .find_map(|(desc, r)| {
+        Settings {
+            hotkey: desc.to_string(),
+            ..Settings::default()
+        }
+        .shortcut()
+        .map(|candidate| {
+            // HotKey equality includes its registration id; compare mods+key
+            candidate.mods == fired.mods && candidate.key == fired.key
+        })
+        .unwrap_or(false)
+        .then_some(*r)
+    })
+    .unwrap_or(255u8)
+}
+
 pub fn run() {
+    // SSH-testable integration mode: no GUI, no display required.
+    if std::env::args().any(|arg| arg == "--selftest") {
+        std::process::exit(selftest::run_selftest());
+    }
     let overlay_visible = Arc::new(AtomicBool::new(false));
     let paste_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>> =
         Arc::new(Mutex::new(None));
@@ -501,28 +533,7 @@ pub fn run() {
                                 // strand hotkeys saved after launch.
                                 let state: tauri::State<AppState> = app.state();
                                 let current = app.state::<settings::Settings>();
-                                let role = [
-                                    (current.hotkey.as_str(), 0u8),
-                                    (current.hotkey_prev.as_str(), 1u8),
-                                    (current.hotkey_next.as_str(), 2u8),
-                                ]
-                                .iter()
-                                .find_map(|(desc, r)| {
-                                    Settings {
-                                        hotkey: (*desc).to_string(),
-                                        ..Settings::default()
-                                    }
-                                    .shortcut()
-                                    .map(|candidate| {
-                                        // HotKey equality includes its
-                                        // registration id; compare mods+key
-                                        candidate.mods == fired.mods
-                                            && candidate.key == fired.key
-                                    })
-                                    .unwrap_or(false)
-                                    .then_some(*r)
-                                })
-                                .unwrap_or(255u8);
+                                let role = resolve_role(&fired, &current);
                                 if role == 255u8 {
                                     return;
                                 }

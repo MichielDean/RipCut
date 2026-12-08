@@ -228,7 +228,6 @@ impl Default for AppState {
 }
 
 impl AppState {
-    #[cfg(test)]
     pub fn with_limits(history_limit: usize) -> Self {
         Self {
             history: Mutex::new(StoreState::new(history_limit.max(1))),
@@ -516,7 +515,7 @@ impl AppState {
     }
 
     /// The currently selected item, honoring the search query.
-    fn search_selected_item(&self) -> Option<HistoryItem> {
+    pub(crate) fn search_selected_item(&self) -> Option<HistoryItem> {
         let active = self.active();
         let mut search = self.search.lock().unwrap();
         let store = self.store_of(active);
@@ -580,8 +579,7 @@ impl AppState {
         }
     }
 
-    #[cfg(test)]
-    pub fn view_items_for_test(&self, store: Store) -> Vec<HistoryItem> {
+    pub fn view_items_of(&self, store: Store) -> Vec<HistoryItem> {
         self.store_of(store).items.iter().cloned().collect()
     }
 }
@@ -780,13 +778,13 @@ mod tests {
         s2.set_persist_path(path.clone());
         s2.load_persisted();
         let restored: Vec<String> = s2
-            .view_items_for_test(Store::History)
+            .view_items_of(Store::History)
             .iter()
             .map(|i| i.content.clone())
             .collect();
         assert_eq!(restored, vec!["h2", "h1"]);
         let favs: Vec<String> = s2
-            .view_items_for_test(Store::Favorites)
+            .view_items_of(Store::Favorites)
             .iter()
             .map(|i| i.content.clone())
             .collect();
