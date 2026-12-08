@@ -190,12 +190,75 @@ body.win {
   outline: none;
 }
 
-/* press-to-record hotkey inputs */
-.hotkey.recording {
+/* press-to-record hotkey rows (Discord/VS Code style pill) */
+.hotkey-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  position: relative;
+}
+
+.hotkey-row .hotkey-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  min-width: 150px;
+}
+
+.hotkey-pill {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--card);
+  color: var(--ink-strong);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  font-family: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  outline: none;
+  text-align: left;
+}
+
+.hotkey-pill:hover {
+  border-color: var(--accent);
+}
+
+.hotkey-value {
+  font-weight: 600;
+}
+
+.hotkey-glyph {
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.hotkey-pill.hotkey-recording {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(160, 95, 28, 0.22);
-  background: #fffaef;
-  cursor: pointer;
+  background: #fff8e8;
+  animation: recording-pulse 1.2s ease-in-out infinite;
+}
+
+.hotkey-pill.hotkey-recording .hotkey-value {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.hotkey-caption {
+  display: block;
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+@keyframes recording-pulse {
+  50% {
+    background: #fbeccd;
+  }
 }
 
 .settings input:focus {
@@ -225,7 +288,7 @@ body.win {
   gap: 12px;
 }
 
-.settings button {
+.settings .actions button {
   background: var(--accent-strong);
   color: var(--panel);
   border: 0;
@@ -237,7 +300,7 @@ body.win {
   font-family: inherit;
 }
 
-.settings button:hover {
+.settings .actions button:hover {
   background: var(--accent);
 }
 

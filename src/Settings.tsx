@@ -65,28 +65,25 @@ export default function SettingsPage() {
       <label>
         Paste hotkey <span className="hint">(applies immediately)</span>
         <HotkeyInput
+          label="Paste hotkey"
           value={hotkey}
-          onCommit={setHotkey}
-          placeholder="Ctrl+Alt+B"
-        />
+          onCommit={setHotkey}        />
       </label>
 
       <label>
         Walk-back hotkey <span className="hint">(applies immediately)</span>
         <HotkeyInput
+          label="Walk-back hotkey"
           value={hotkeyPrev}
-          onCommit={setHotkeyPrev}
-          placeholder="Ctrl+Shift+Left"
-        />
+          onCommit={setHotkeyPrev}        />
       </label>
 
       <label>
         Walk-forward hotkey <span className="hint">(applies immediately)</span>
         <HotkeyInput
+          label="Walk-forward hotkey"
           value={hotkeyNext}
-          onCommit={setHotkeyNext}
-          placeholder="Ctrl+Shift+Right"
-        />
+          onCommit={setHotkeyNext}        />
       </label>
 
       <label>

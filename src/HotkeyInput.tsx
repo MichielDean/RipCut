@@ -2,38 +2,32 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 /**
- * Press-to-record hotkey input: focus to start recording, press the key
- * combination (modifiers + key), Escape cancels, Backspace clears.
- * Global hotkeys are suspended while recording so the combo doesn't fire
- * the real action, and re-armed when recording ends.
+ * Press-to-record hotkey control, following the standard keybind-editor
+ * pattern (Discord/VS Code/GitHub): a pill showing the current combo with
+ * an edit glyph; click to record; the pill pulses "Press keys…" and a
+ * caption reminds you Esc cancels / Backspace clears. Global hotkeys are
+ * suspended while recording so the combo doesn't fire the real action,
+ * and re-armed when recording ends.
  */
 export default function HotkeyInput({
+  label,
   value,
   onCommit,
-  placeholder,
+  pending,
 }: {
+  label: string;
   value: string;
   onCommit: (hotkey: string) => void;
-  placeholder: string;
+  pending?: string;
 }) {
   const [recording, setRecording] = useState(false);
-  const [staged, setStaged] = useState<string | null>(null);
+  const [display, setDisplay] = useState<string | null>(null);
   const onBlurFinish = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (!recording) return;
 
     invoke("suspend_global_hotkeys").catch(() => {});
-
-    const describe = (event: KeyboardEvent): string | null => {
-      if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) {
-        return null;
-      }
-      const parts = stagedModifiers(event);
-      const key = keyName(event.key);
-      if (key === null) return "__cancel__";
-      return parts.length ? `${parts.join("+")}+${key}` : key;
-    };
 
     const stagedModifiers = (event: KeyboardEvent): string[] => {
       const parts: string[] = [];
@@ -59,55 +53,42 @@ export default function HotkeyInput({
       return null;
     };
 
+    const describe = (event: KeyboardEvent): string | null => {
+      if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return null;
+      const parts = stagedModifiers(event);
+      const key = keyName(event.key);
+      if (key === null) return "__cancel__";
+      return parts.length ? `${parts.join("+")}+${key}` : key;
+    };
+
     const finish = (result: string) => {
-      if (result === "__enter_confirmed__") {
-        // a bare Enter confirms whatever was staged before
-        setRecording(false);
-        invoke("resume_global_hotkeys").catch(() => {});
-        if (staged && staged.includes("+")) {
-          onCommit(staged);
-        }
-        setStaged(null);
-        return;
-      }
       setRecording(false);
-      invoke("resume_global_hotkeys").catch(() => {});
-      setStaged(null);
       onBlurFinish.current = null;
+      invoke("resume_global_hotkeys").catch(() => {});
       if (result === "__clear__") {
         onCommit("");
-      } else if (result === "__cancel__" || result === null) {
-        // keep the previous value
-      } else if (result.includes("+")) {
+      } else if (result !== "__cancel__" && result && result.includes("+")) {
         onCommit(result);
-      } else if (result) {
-        // a lone key with no modifier: reject the combo
-        onCommit(value === result ? value : value);
       }
+      setDisplay(null);
     };
-    // expose finish for blur handling
     onBlurFinish.current = () => finish("__cancel__");
 
     const onKey = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      if (event.key === "Enter") {
-        finish("__enter_confirmed__");
-        return;
-      }
       if (event.key === "Escape") {
         finish("__cancel__");
         return;
       }
       if (event.key === "Backspace") {
-        // clear to empty (caller decides what empty means)
         finish("__clear__");
         return;
       }
       const described = describe(event);
       if (described === null) {
-        // only modifiers so far: keep waiting, stage the display
-        setStaged(stagedModifiers(event).join("\u2026"));
+        // modifiers only so far: stage the partial combo in the pill
+        setDisplay(stagedModifiers(event).join("+") + "+…");
         return;
       }
       finish(described);
@@ -120,25 +101,34 @@ export default function HotkeyInput({
       window.removeEventListener("keyup", blockEvent, true);
       invoke("resume_global_hotkeys").catch(() => {});
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recording]);
-
-  const display = recording
-    ? staged ?? value
-    : value;
+  }, [recording, onCommit]);
 
   return (
-    <input
-      readOnly
-      className={recording ? "hotkey recording" : "hotkey"}
-      value={display}
-      placeholder={placeholder}
-      onFocus={() => setRecording(true)}
-      onBlur={() => onBlurFinish.current?.()}
-    />
+    <div className="hotkey-row">
+      <span className="hotkey-label">{label}</span>
+      <button
+        type="button"
+        className={
+          recording ? "hotkey-pill hotkey-recording" : "hotkey-pill"
+        }
+        onClick={() => {
+          if (recording) {
+            onBlurFinish.current?.();
+          } else {
+            setRecording(true);
+          }
+        }}
+      >
+        <span className="hotkey-value">
+          {recording ? display ?? pending ?? "Press keys…" : value}
+        </span>
+        <span className="hotkey-glyph">{recording ? "⏺" : "✎"}</span>
+      </button>
+      {recording && (
+        <div className="hotkey-caption">Press keys · Esc cancel · ⌫ clear</div>
+      )}
+    </div>
   );
 }
 
-const blockEvent = (event: KeyboardEvent) => {
-  event.preventDefault();
-};
+const blockEvent = (event: KeyboardEvent) => event.preventDefault();
