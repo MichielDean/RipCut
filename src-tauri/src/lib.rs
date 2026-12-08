@@ -80,6 +80,23 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState::default())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(
+            // Console + persistent file, so SSH-only machines can be
+            // diagnosed without a console window.
+            tauri_plugin_log::Builder::new()
+                .level(if cfg!(debug_assertions) {
+                    log::LevelFilter::Debug
+                } else {
+                    log::LevelFilter::Info
+                })
+                .targets([
+                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
+                    tauri_plugin_log::Target::new(
+                        tauri_plugin_log::TargetKind::LogDir { file_name: Some("ripcut".into()) },
+                    ),
+                ])
+                .build(),
+        )
         .setup(move |app| {
             let app_handle = app.handle().clone();
 
@@ -96,6 +113,8 @@ pub fn run() {
             let release_key = chord_release_key(&hotkey_desc);
             let shortcut = settings.shortcut();
             app.manage(settings.clone());
+
+            log::info!("settings loaded: hotkey={:?} history-limit={}", hotkey_desc, settings.history_limit);
 
             // State wiring: history limit, persistence, clipping dir
             {
@@ -145,11 +164,12 @@ pub fn run() {
                                         emit_view(&app_handle, &state);
                                     }
                                     Key::KeyS => {
-                                        let saved = state.save_selected_to_file(shift);
-                                        eprintln!(
-                                            "clipping saved: {:?}",
-                                            saved.map(|p| p.display().to_string())
-                                        );
+                                        match state.save_selected_to_file(shift) {
+                                            Some(path) => {
+                                                log::info!("clipping saved: {}", path.display())
+                                            }
+                                            None => log::error!("clipping save failed"),
+                                        }
                                         emit_view(&app_handle, &state);
                                     }
                                     Key::Num0 => state.jump(9),
@@ -197,7 +217,7 @@ pub fn run() {
                         }
                     };
                     if let Err(error) = listen(callback) {
-                        eprintln!("failed to listen to keyboard events: {:?}", error);
+                        log::error!("failed to listen to keyboard events: {error:?}");
                     }
                 });
             }
@@ -215,7 +235,7 @@ pub fn run() {
                             Some(item) => {
                                 write_selected_item(&app_handle, &item);
                                 if let Err(error) = simulate_paste() {
-                                    eprintln!("paste failed: {error}");
+                                    log::error!("paste failed: {error}");
                                 }
                             }
                             None => {}
@@ -254,9 +274,10 @@ pub fn run() {
                         .build(),
                 )?;
                 app.global_shortcut().register(shortcut)?;
+                log::info!("global shortcut registered");
             } else {
-                eprintln!(
-                    "unrecognized hotkey {:?} in settings; falling back to disabled",
+                log::error!(
+                    "unrecognized hotkey {:?} in settings; global shortcut disabled",
                     hotkey_desc
                 );
             }
@@ -302,6 +323,11 @@ pub fn run() {
 
             // Closing the window hides it instead of quitting
             if let Some(window) = app.get_webview_window("main") {
+                // WebView2 fails with "Invalid window handle" when a window
+                // is created with visible:false, so create visible and hide
+                // immediately (Windows-only quirk).
+                #[cfg(target_os = "windows")]
+                let _ = window.hide();
                 let window_clone = window.clone();
                 window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -336,6 +362,8 @@ fn write_selected_item(app: &tauri::AppHandle<tauri::Wry>, item: &state::History
 
     app.clipboard()
         .write_text(item.content.clone())
-        .map_err(|e| eprintln!("failed to write clipboard: {e}"))
+        .map_err(|e| {
+            log::error!("failed to write clipboard: {e}");
+        })
         .ok();
 }
