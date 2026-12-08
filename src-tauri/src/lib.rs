@@ -487,15 +487,31 @@ pub fn run() {
                                 {
                                     return;
                                 }
-                                // which shortcut fired?
-                                let mut role = 255u8;
-                                for (candidate, r) in &shortcuts_for_handler {
-                                    if candidate == fired {
-                                        role = *r;
-                                        break;
-                                    }
-                                }
+                                // which shortcut fired? Resolve against the
+                                // CURRENT settings — a runtime snapshot would
+                                // strand hotkeys saved after launch.
                                 let state: tauri::State<AppState> = app.state();
+                                let current = app.state::<settings::Settings>();
+                                let role = [
+                                    (current.hotkey.as_str(), 0u8),
+                                    (current.hotkey_prev.as_str(), 1u8),
+                                    (current.hotkey_next.as_str(), 2u8),
+                                ]
+                                .iter()
+                                .find_map(|(desc, r)| {
+                                    Settings {
+                                        hotkey: (*desc).to_string(),
+                                        ..Settings::default()
+                                    }
+                                    .shortcut()
+                                    .map(|candidate| candidate == *fired)
+                                    .unwrap_or(false)
+                                    .then_some(*r)
+                                })
+                                .unwrap_or(255u8);
+                                if role == 255u8 {
+                                    return;
+                                }
                                 if let Some(window) = app.get_webview_window("main") {
                                     let visible = window.is_visible().unwrap_or(false);
                                     match role {
