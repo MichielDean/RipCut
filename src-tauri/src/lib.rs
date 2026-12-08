@@ -114,6 +114,14 @@ pub fn run() {
             let shortcut = settings.shortcut();
             app.manage(settings.clone());
 
+            // Deterministic mode check: what URL is the webview actually wired to?
+            let config = app.config();
+            log::info!(
+                "frontend: dev_url={:?} frontend_dist={:?}",
+                config.build.dev_url,
+                config.build.frontend_dist
+            );
+
             log::info!("settings loaded: hotkey={:?} history-limit={}", hotkey_desc, settings.history_limit);
 
             // State wiring: history limit, persistence, clipping dir
