@@ -362,17 +362,25 @@ pub fn cancel_bezel(app: AppHandle) {
 pub fn watch_clipboard(app: AppHandle, event_name: &str) {
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
+    log::info!("clipboard watcher online");
     let mut last: Option<String> = None;
     loop {
-        if let Ok(current) = app.clipboard().read_text() {
-            let text = current.trim_end_matches('\n').to_string();
-            if !text.trim().is_empty() && last.as_ref() != Some(&text) {
-                let state: tauri::State<AppState> = app.state();
-                if state.push_history(text.clone()) {
-                    let _ = app.emit(event_name, state.view());
+        match app.clipboard().read_text() {
+            Ok(current) => {
+                let text = current.trim_end_matches('\n').to_string();
+                log::debug!("watcher read: {} bytes", text.len());
+                if !text.trim().is_empty() && last.as_ref() != Some(&text) {
+                    let state: tauri::State<AppState> = app.state();
+                    if state.push_history(text.clone()) {
+                        log::info!("captured clip ({} bytes)", text.len());
+                        let _ = app.emit(event_name, state.view());
+                    }
                 }
+                last = Some(text);
             }
-            last = Some(text);
+            Err(error) => {
+                log::error!("clipboard read failed: {error}");
+            }
         }
         std::thread::sleep(POLL_INTERVAL);
     }
