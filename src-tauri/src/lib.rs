@@ -216,9 +216,15 @@ pub fn run() {
                                     return;
                                 }
                                 if matches_chord_modifier(&key, release_key) {
-                                    log::debug!("chord modifier released");
-                                    if overlay_visible.load(Ordering::SeqCst) {
-                                        overlay_visible.store(false, Ordering::SeqCst);
+                                    // Paste whenever the bezel is open — query the
+                                    // window directly instead of trusting a flag
+                                    // that only one code path updates.
+                                    let paste_now = app_handle
+                                        .get_webview_window("main")
+                                        .map(|window| window.is_visible().unwrap_or(false))
+                                        .unwrap_or(false);
+                                    if paste_now {
+                                        log::debug!("chord released with bezel open -> paste");
                                         if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
                                             let _ = tx.send(());
                                         }
