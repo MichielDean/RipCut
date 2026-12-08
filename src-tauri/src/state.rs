@@ -368,7 +368,10 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {
         match app.clipboard().read_text() {
             Ok(current) => {
                 let text = current.trim_end_matches('\n').to_string();
-                log::debug!("watcher read: {} bytes", text.len());
+                let changed = last.as_ref() != Some(&text);
+                if changed {
+                    log::debug!("watcher read: {} bytes", text.len());
+                }
                 if !text.trim().is_empty() && last.as_ref() != Some(&text) {
                     let state: tauri::State<AppState> = app.state();
                     if state.push_history(text.clone()) {
