@@ -28,7 +28,7 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
     let restored = if raw == 0 {
         String::from("no-captured-window")
     } else {
-        let hwnd = windows::Win32::Foundation::HWND(raw as *mut core::ffi::c_void);
+        let hwnd = windows::Win32::Foundation::HWND(raw as isize);
         unsafe {
             if IsWindow(hwnd).as_bool() {
                 SetForegroundWindow(hwnd);
