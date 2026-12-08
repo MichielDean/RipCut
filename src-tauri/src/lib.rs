@@ -143,8 +143,12 @@ pub fn run() {
                 let overlay_visible = overlay_visible.clone();
                 let paste_tx = paste_tx.clone();
                 let app_handle = app_handle.clone();
+                let last_paste: Arc<Mutex<Option<std::time::Instant>>> =
+                    Arc::new(Mutex::new(None));
 
                 std::thread::spawn(move || {
+                    let last_paste = last_paste;
+                    let overlay_visible = overlay_visible;
                     let shift_held = Arc::new(AtomicBool::new(false));
                     let callback = move |event: Event| {
                         match event.event_type {
@@ -218,12 +222,19 @@ pub fn run() {
                                 if matches_chord_modifier(&key, release_key) {
                                     // Paste whenever the bezel is open — query the
                                     // window directly instead of trusting a flag
-                                    // that only one code path updates.
+                                    // that only one code path updates. Throttle so
+                                    // our own synthetic key events don't re-trigger.
+                                    let now = std::time::Instant::now();
+                                    let last = last_paste.lock().unwrap().clone();
+                                    if last.map(|t| now.duration_since(t).as_millis() < 400).unwrap_or(false) {
+                                        return;
+                                    }
                                     let paste_now = app_handle
                                         .get_webview_window("main")
                                         .map(|window| window.is_visible().unwrap_or(false))
                                         .unwrap_or(false);
                                     if paste_now {
+                                        *last_paste.lock().unwrap() = Some(now);
                                         log::debug!("chord released with bezel open -> paste");
                                         if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
                                             let _ = tx.send(());
