@@ -17,10 +17,21 @@ html,
 body {
   margin: 0;
   height: 100%;
-  /* the window surface IS the panel; alpha works through the transparent
-     window even where backdrop-filter is unsupported (WebView2) */
+  /* macOS: translucent glass through the transparent window.
+     Windows: WebView2 renders transparent as black, so the body gets the
+     `win` class (set from the UA string) and paints solid instead. */
   background: rgba(16, 18, 24, 0.84);
   overflow: hidden;
+}
+
+/* Windows: opaque bezel (WebView2 can't do translucent cleanly) */
+body.win {
+  background: #1b1e24;
+}
+
+body.win .bezel-title,
+body.win .bezel-search {
+  background: rgba(255, 255, 255, 0.04);
 }
 
 #root {
