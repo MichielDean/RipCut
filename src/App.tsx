@@ -1,96 +1,64 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
-import type { HistoryItem } from "./types";
 
 /**
- * The Bezel: a semi-transparent overlay showing clipboard history.
- * Rust drives the lifecycle:
- *   "bezel-show"    → reset selection to the newest item, we're visible
- *   "bezel-cycle"   → step backward one position
- *   "bezel-hide"    → cancel without pasting
- *   "paste-selected"→ the modifier chord was released; paste the selection
- *   "history-updated" → new items arrived while the bezel is open
+ * The Bezel: a pure view of the Rust-owned store state.
+ * Lifecycle events (all driven in Rust):
+ *   "bezel-show"       → bezel is visible, selection reset
+ *   "bezel-step"       → selection moved back one position
+ *   "paste-selected"   → chord released, item pasted, bezel hides
+ *   "view-updated"     → { store, items, selection } snapshot
  */
+export interface StoreView {
+  store: "history" | "favorites";
+  items: { content: string }[];
+  selection: number;
+}
+
 export default function App() {
-  const [items, setItems] = useState<HistoryItem[]>([]);
-  const [selection, setSelection] = useState(0);
-  const [visible, setVisible] = useState(false);
+  const [view, setView] = useState<StoreView | null>(null);
 
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
 
     const wire = async () => {
       unlisteners.push(
-        await listen<HistoryItem[]>("history-updated", (event) => {
-          setItems(event.payload ?? []);
-        }),
-      );
-      unlisteners.push(
-        await listen("bezel-show", (event) => {
-          const initial = (event as unknown as { payload?: HistoryItem[] }).payload;
-          if (Array.isArray(initial)) setItems(initial);
-          setSelection(0);
-          setVisible(true);
-        }),
-      );
-      unlisteners.push(
-        await listen("bezel-cycle", () => {
-          setSelection((current) => {
-            const next = current + 1;
-            if (next >= items.length) return current;
-            return next;
-          });
-        }),
-      );
-      unlisteners.push(
-        await listen("bezel-hide", () => {
-          setVisible(false);
+        await listen<StoreView>("view-updated", (event) => {
+          setView(event.payload);
         }),
       );
       unlisteners.push(
         await listen("paste-selected", () => {
-          setVisible(false);
+          setView(null);
         }),
       );
+      unlisteners.push(await listen("bezel-show", () => {}));
+      unlisteners.push(await listen("bezel-step", () => {}));
 
-      // Pull initial history on load
-      const history = await invoke<HistoryItem[]>("get_history");
-      setItems(history);
+      const initial = await invoke<StoreView>("get_view");
+      setView(initial);
     };
     wire();
 
     return () => unlisteners.forEach((off) => off());
-    // items is read inside bezel-cycle; keep it fresh without re-adding listeners
-  }, [items.length]);
+  }, []);
 
-  // Number keys 1-9/0 jump to that position, like Flycut
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (!visible) return;
-      if (event.key === "Escape") {
-        setVisible(false);
-        return;
-      }
-      const digit = Number(event.key);
-      if (!Number.isNaN(digit) && digit > 0) {
-        const position = digit === 0 ? 9 : digit - 1;
-        setSelection(position);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [visible]);
+  if (!view || view.items.length === 0) return null;
 
-  if (!visible) return null;
+  const tinted = view.store === "favorites";
 
   return (
-    <div className="bezel">
+    <div className={tinted ? "bezel bezel-favorites" : "bezel"}>
       <ul className="bezel-list">
-        {items.map((item, index) => (
+        {view.items.map((item, index) => (
           <li
             key={`${index}-${item.content.slice(0, 32)}`}
-            className={index === selection ? "bezel-item selected" : "bezel-item"}
+            className={
+              index === view.selection
+                ? "bezel-item selected"
+                : "bezel-item"
+            }
           >
             <span className="bezel-pos">{index < 9 ? index + 1 : 0}</span>
             <span className="bezel-text">{item.content}</span>

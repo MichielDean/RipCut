@@ -17,15 +17,34 @@ Tauri 2 + Rust + React.
 ## Status
 
 - [x] Cycling chord (global shortcut → show/cycle, modifier release → paste)
-- [x] Bezel UI (translucent, blurred, highlighted selection)
+- [x] Bezel UI (translucent, blurred, highlighted selection, yellow tint for favorites)
 - [x] Background clipboard watcher with dedupe (text)
-- [x] Tray icon with Show/Quit
-- [ ] Configurable hotkey (currently hard-coded Cmd/Ctrl+Shift+V)
-- [ ] Favorites store (Flycut's `F`/`Shift+F` bezel behavior)
-- [ ] Save clipping to file (Flycut's `S` key)
+- [x] **Configurable hotkey** — settings JSON at the app config dir (`hotkey` field,
+      e.g. `"Ctrl+Alt+B"`); change takes effect live via the settings command
+- [x] **Favorites store** — `F` switches store in the bezel, `Shift+F` moves the
+      displayed item to favorites (Flycut parity)
+- [x] **Save to file** — `S` writes the displayed item to `~/Desktop/Clipping
+      <timestamp>.txt`; `Shift+S` also removes it from the store
+- [x] **Persistence** — history + favorites survive restarts (JSON in the app data dir)
+- [x] Number keys 1–9/0 jump to a position; Esc cancels
+- [ ] Preferences window (config file + commands exist; UI pending)
 - [ ] Image / file capture, rich-format restore
 - [ ] Wayland fallback paths (X11 is the current Linux target)
-- [ ] Windows/macOS smoke tests (developed on Linux first for the toolchain)
+- [ ] macOS/Windows smoke tests (compiled and unit-tested on Linux; needs hands-on runs)
+
+## The bezel keys
+
+| Key | Action |
+|---|---|
+| chord repeat (`Ctrl/Cmd+Shift+V`) | step back one position |
+| release modifiers | paste the selected item |
+| `1`–`9`, `0` | jump to that position (0 = 10th) |
+| `F` | toggle history ↔ favorites (favorites is yellow-tinted) |
+| `Shift+F` | move displayed item to favorites |
+| `S` | save displayed item as a Desktop clipping file |
+| `Shift+S` | same + remove from store |
+| `Esc` | cancel |
+
 
 ## Development
 
