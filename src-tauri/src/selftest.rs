@@ -101,7 +101,7 @@ pub fn run_selftest() -> i32 {
     check!(
         "cmd-based hotkey releases paste on cmd keyup",
         matches!(
-            chord_release_key(&settings_with("Cmd+Shift+V", "", "")),
+            chord_release_key("Cmd+Shift+V"),
             rdev::Key::MetaLeft | rdev::Key::MetaRight
         ),
         "chord_release_key(Cmd+Shift+V)"
