@@ -174,6 +174,7 @@ pub struct AppState {
     favorites: Mutex<StoreState>,
     active: Mutex<Store>,
     search: Mutex<Search>,
+    self_paste: Mutex<SelfPaste>,
     persist_path: Mutex<Option<PathBuf>>,
     save_dir: Mutex<Option<PathBuf>>,
 }
@@ -182,6 +183,11 @@ struct Search {
     active: bool,
     query: String,
     selection: usize,
+}
+
+struct SelfPaste {
+    content: Option<String>,
+    at: Option<std::time::Instant>,
 }
 
 impl Default for Search {
@@ -201,6 +207,7 @@ impl Default for AppState {
             favorites: Mutex::new(StoreState::new(DEFAULT_MAX_ITEMS)),
             active: Mutex::new(Store::History),
             search: Mutex::new(Search::default()),
+            self_paste: Mutex::new(SelfPaste { content: None, at: None }),
             persist_path: Mutex::new(None),
             save_dir: Mutex::new(None),
         }
@@ -215,6 +222,7 @@ impl AppState {
             favorites: Mutex::new(StoreState::new(history_limit.max(1))),
             active: Mutex::new(Store::History),
             search: Mutex::new(Search::default()),
+            self_paste: Mutex::new(SelfPaste { content: None, at: None }),
             persist_path: Mutex::new(None),
             save_dir: Mutex::new(None),
         }
@@ -324,6 +332,24 @@ impl AppState {
 
     /// Items of the active store that survive the active query. Selection
     /// indexes into this filtered list while searching.
+
+    /// Record a paste this app itself performed, so the watcher can skip it.
+    pub fn mark_self_paste(&self, content: &str) {
+        let mut s = self.self_paste.lock().unwrap();
+        s.content = Some(content.to_string());
+        s.at = Some(std::time::Instant::now());
+    }
+
+    /// True when `text` matches a clip this app pasted within the last
+    /// 1.5 seconds.
+    pub fn is_recent_self_paste(&self, text: &str) -> bool {
+        let s = self.self_paste.lock().unwrap();
+        matches!(
+            (&s.content, &s.at),
+            (Some(c), Some(at))
+                if *c == text && at.elapsed().as_millis() < 1500
+        )
+    }
 
     /// Walk one step back in the active store. While searching, steps through
     /// matches only.
@@ -576,12 +602,16 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {
                 let changed = last.as_ref() != Some(&text);
                 if changed {
                     log::debug!("watcher read: {} bytes", text.len());
-                }
-                if !text.trim().is_empty() && last.as_ref() != Some(&text) {
+                    // Self-capture guard: skip clips this app itself just
+                    // pasted, so our own paste doesn't pollute the history
+                    // (or collide with tools like dictation that also use
+                    // the clipboard).
                     let state: tauri::State<AppState> = app.state();
-                    if state.push_history(text.clone()) {
-                        log::info!("captured clip ({} bytes)", text.len());
-                        let _ = app.emit(event_name, state.view());
+                    if !state.is_recent_self_paste(&text) && !text.trim().is_empty() {
+                        if state.push_history(text.clone()) {
+                            log::info!("captured clip ({} bytes)", text.len());
+                            let _ = app.emit(event_name, state.view());
+                        }
                     }
                 }
                 last = Some(text);

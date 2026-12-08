@@ -31,7 +31,7 @@ impl Default for Settings {
             },
             history_limit: 100,
             skip_empty: true,
-            start_minimized: false,
+            start_minimized: true,
         }
     }
 }
