@@ -355,6 +355,7 @@ pub fn run() {
                                 }
                             }
                             EventType::KeyRelease(key) => {
+                                log::debug!("rdev keyrelease: {key:?}");
                                 if matches!(key, Key::ShiftLeft | Key::ShiftRight) {
                                     shift_held.store(false, Ordering::SeqCst);
                                     return;
@@ -489,6 +490,7 @@ pub fn run() {
                     app.handle().plugin(
                         tauri_plugin_global_shortcut::Builder::new()
                             .with_handler(move |app, fired, event| {
+                                log::debug!("shortcut handler fired: {fired:?} {event:?}");
                                 if event.state()
                                     != tauri_plugin_global_shortcut::ShortcutState::Pressed
                                 {
