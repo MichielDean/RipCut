@@ -58,20 +58,21 @@ body.settings-open {
   align-items: center;
   gap: 8px;
   padding: 10px 14px 8px;
-  font-size: 12px;
-  letter-spacing: 0.06em;
+  font-size: 13px;
+  letter-spacing: 0.04em;
   color: var(--item-muted);
   border-bottom: 1px solid var(--bezel-border);
   user-select: none;
 }
 
 .bezel-title-name {
-  color: var(--accent);
-  font-weight: 600;
+  color: #1a2230;
+  font-weight: 700;
 }
 
 .bezel-title-store {
-  opacity: 0.8;
+  color: #4a5568;
+  opacity: 1;
 }
 
 .bezel-empty {
@@ -201,8 +202,11 @@ body.settings-open {
 
 .bezel-counter {
   margin-left: auto;
-  color: var(--accent);
-  font-weight: 600;
+  color: #1a2230;
+  background: rgba(37, 99, 235, 0.12);
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-weight: 700;
 }
 
 .bezel-search {
