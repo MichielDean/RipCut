@@ -3,6 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 interface Settings {
   hotkey: string;
+  hotkey_prev: string;
+  hotkey_next: string;
   history_limit: number;
   skip_empty: boolean;
   start_minimized: boolean;
@@ -10,6 +12,8 @@ interface Settings {
 
 export default function SettingsPage() {
   const [hotkey, setHotkey] = useState("Ctrl+Shift+V");
+  const [hotkeyPrev, setHotkeyPrev] = useState("Ctrl+Shift+Left");
+  const [hotkeyNext, setHotkeyNext] = useState("Ctrl+Shift+Right");
   const [historyLimit, setHistoryLimit] = useState(100);
   const [startMinimized, setStartMinimized] = useState(false);
   const [status, setStatus] = useState("");
@@ -23,6 +27,8 @@ export default function SettingsPage() {
     invoke<Settings>("get_settings")
       .then((s) => {
         setHotkey(s.hotkey);
+        setHotkeyPrev(s.hotkey_prev);
+        setHotkeyNext(s.hotkey_next);
         setHistoryLimit(s.history_limit);
         setStartMinimized(s.start_minimized);
       })
@@ -33,6 +39,8 @@ export default function SettingsPage() {
     try {
       const updated = await invoke<Settings>("update_settings", {
         newHotkey: hotkey,
+        newHotkeyPrev: hotkeyPrev,
+        newHotkeyNext: hotkeyNext,
         newHistoryLimit: historyLimit,
         newStartMinimized: startMinimized,
       });
@@ -54,6 +62,24 @@ export default function SettingsPage() {
           value={hotkey}
           onChange={(e) => setHotkey(e.target.value)}
           placeholder="Ctrl+Alt+B"
+        />
+      </label>
+
+      <label>
+        Walk-back hotkey <span className="hint">(applies immediately)</span>
+        <input
+          value={hotkeyPrev}
+          onChange={(e) => setHotkeyPrev(e.target.value)}
+          placeholder="Ctrl+Shift+Left"
+        />
+      </label>
+
+      <label>
+        Walk-forward hotkey <span className="hint">(applies immediately)</span>
+        <input
+          value={hotkeyNext}
+          onChange={(e) => setHotkeyNext(e.target.value)}
+          placeholder="Ctrl+Shift+Right"
         />
       </label>
 

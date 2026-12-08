@@ -29,6 +29,7 @@ use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 use state::AppState;
+use settings::Settings;
 
 const VIEW_EVENT: &str = "view-updated";
 const SHOW_EVENT: &str = "bezel-show";
@@ -424,43 +425,111 @@ pub fn run() {
                 });
             }
 
-            // Global shortcut: first press shows the bezel, repeat presses step back
-            if let Some(shortcut) = shortcut {
-                app.handle().plugin(
-                    tauri_plugin_global_shortcut::Builder::new()
-                        .with_handler(move |app, _shortcut, event| {
-                            if event.state()
-                                != tauri_plugin_global_shortcut::ShortcutState::Pressed
-                            {
-                                return;
-                            }
-                            if let Some(window) = app.get_webview_window("main") {
-                                if window.is_visible().unwrap_or(false) {
-                                    app.state::<AppState>().step_back();
-                                    let _ = window.emit(STEP_EVENT, ());
-                                    emit_view(app, &app.state::<AppState>());
-                                } else {
-                                    #[cfg(target_os = "windows")]
-                                    capture_foreground();
-                                    let _ = window.emit(SHOW_EVENT, ());
-                                    emit_view(app, &app.state::<AppState>());
-                                    window.show().ok();
-                                    // no set_focus: the bezel is an overlay; it
-                                    // must never steal focus from the app the
-                                    // user is working in (dictation et al.)
-                                    overlay_visible.store(true, Ordering::SeqCst);
+            // Global shortcuts: main chord (show/cycle), walk-back, walk-forward
+            {
+                let shortcuts: Vec<(tauri_plugin_global_shortcut::Shortcut, u8)> = [
+                    (&settings.hotkey, 0u8),
+                    (&settings.hotkey_prev, 1u8),
+                    (&settings.hotkey_next, 2u8),
+                ]
+                .iter()
+                .filter_map(|(desc, role)| {
+                    let parsed = Settings {
+                        hotkey: (*desc).clone(),
+                        ..Settings::default()
+                    }
+                    .shortcut()?;
+                    Some((parsed, *role))
+                })
+                .collect();
+
+                let register_errors: Vec<String> = {
+                    let shortcuts_for_handler = shortcuts.clone();
+                    let mut errors = Vec::new();
+                    app.handle().plugin(
+                        tauri_plugin_global_shortcut::Builder::new()
+                            .with_handler(move |app, fired, event| {
+                                if event.state()
+                                    != tauri_plugin_global_shortcut::ShortcutState::Pressed
+                                {
+                                    return;
                                 }
-                            }
-                        })
-                        .build(),
-                )?;
-                app.global_shortcut().register(shortcut)?;
-                log::info!("global shortcut registered");
-            } else {
-                log::error!(
-                    "unrecognized hotkey {:?} in settings; global shortcut disabled",
-                    hotkey_desc
-                );
+                                // which shortcut fired?
+                                let mut role = 255u8;
+                                for (candidate, r) in &shortcuts_for_handler {
+                                    if candidate == fired {
+                                        role = *r;
+                                        break;
+                                    }
+                                }
+                                let state: tauri::State<AppState> = app.state();
+                                if let Some(window) = app.get_webview_window("main") {
+                                    let visible = window.is_visible().unwrap_or(false);
+                                    match role {
+                                        1 => {
+                                            // walk back (or open)
+                                            if visible {
+                                                state.step_back();
+                                                emit_view(app, &state);
+                                            } else {
+                                                #[cfg(target_os = "windows")]
+                                                capture_foreground();
+                                                emit_view(app, &state);
+                                                window.show().ok();
+                                            }
+                                        }
+                                        2 => {
+                                            // walk forward (or open)
+                                            if visible {
+                                                state.step_forward();
+                                                emit_view(app, &state);
+                                            } else {
+                                                #[cfg(target_os = "windows")]
+                                                capture_foreground();
+                                                emit_view(app, &state);
+                                                window.show().ok();
+                                            }
+                                        }
+                                        0 => {
+                                            // main chord: show the bezel; repeat presses cycle
+                                            if visible {
+                                                state.step_back();
+                                                let _ = window.emit(STEP_EVENT, ());
+                                                emit_view(app, &state);
+                                            } else {
+                                                #[cfg(target_os = "windows")]
+                                                capture_foreground();
+                                                let _ = window.emit(SHOW_EVENT, ());
+                                                emit_view(app, &state);
+                                                window.show().ok();
+                                                // no set_focus: the bezel is an overlay; it
+                                                // must never steal focus (dictation et al.)
+                                                overlay_visible.store(true, Ordering::SeqCst);
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            })
+                            .build(),
+                    )?;
+                    for (shortcut, _) in &shortcuts {
+                        if let Err(e) = app.global_shortcut().register(shortcut.clone()) {
+                            errors.push(format!("{:?}: {e}", shortcut));
+                        }
+                    }
+                    errors
+                };
+                if register_errors.is_empty() {
+                    log::info!(
+                        "global shortcuts registered: main={:?} prev={:?} next={:?}",
+                        settings.hotkey,
+                        settings.hotkey_prev,
+                        settings.hotkey_next
+                    );
+                } else {
+                    log::error!("some global shortcuts failed to register: {register_errors:?}");
+                }
             }
 
             // Tray: show / clear / quit

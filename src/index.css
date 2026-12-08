@@ -4,12 +4,12 @@
 }
 .bezel-favorites :root {
   --bezel-bg: rgba(18, 20, 24, 0.82);
-  --bezel-border: rgba(255, 255, 255, 0.08);
-  --item-muted: #5b6472;
-  --item-text: #232a35;
-  --selection: rgba(64, 138, 255, 0.35);
+  --bezel-border: rgba(122, 88, 40, 0.25);
+  --item-muted: #8a6f4e;
+  --item-text: #3a2c1c;
+  --selection: rgba(160, 95, 28, 0.3);
   --selection-ring: rgba(84, 150, 255, 0.9);
-  --accent: #2563eb;
+  --accent: #a05f1c;
   font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", Consolas, Menlo, monospace;
 }
 
@@ -20,18 +20,18 @@ body {
   /* macOS: translucent glass through the transparent window.
      Windows: WebView2 renders transparent as black, so the body gets the
      `win` class (set from the UA string) and paints solid instead. */
-  background: rgba(244, 246, 250, 0.94);
+  background: rgba(243, 233, 214, 0.96);
   overflow: hidden;
 }
 
 /* Windows: opaque bezel (WebView2 can't do translucent cleanly) */
 body.win {
-  background: #eef1f7;
+  background: #f3e9d6;
 }
 
 body.win .bezel-title,
 body.win .bezel-search {
-  background: rgba(15, 23, 42, 0.06);
+  background: rgba(160, 95, 28, 0.08);
 }
 
 #root {
@@ -66,12 +66,12 @@ body.settings-open {
 }
 
 .bezel-title-name {
-  color: #1a2230;
+  color: #6d4a1e;
   font-weight: 700;
 }
 
 .bezel-title-store {
-  color: #4a5568;
+  color: #8a6f4e;
   opacity: 1;
 }
 
@@ -113,7 +113,7 @@ body.settings-open {
 }
 
 .settings input {
-  background: #101216;
+  background: #fdf9ef;
   color: var(--item-text);
   border: 1px solid var(--bezel-border);
   border-radius: 6px;
@@ -185,11 +185,11 @@ body.settings-open {
   overflow: hidden;
   margin: 0 12px 10px;
   padding: 12px 14px;
-  background: #ffffff;
+  background: #fdf9ef;
   border-radius: 10px;
   border-left: 4px solid var(--accent);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.15);
-  color: #1a2230;
+  box-shadow: 0 1px 3px rgba(122, 88, 40, 0.2);
+  color: #2c2318;
   font-size: 17px;
   line-height: 1.45;
   white-space: pre-wrap;
@@ -202,8 +202,8 @@ body.settings-open {
 
 .bezel-counter {
   margin-left: auto;
-  color: #1a2230;
-  background: rgba(37, 99, 235, 0.12);
+  color: #f3e9d6;
+  background: #965722;
   padding: 1px 8px;
   border-radius: 10px;
   font-weight: 700;
@@ -215,12 +215,12 @@ body.settings-open {
   align-items: baseline;
   margin: 2px 14px 0;
   padding: 6px 10px;
-  background: rgba(37, 99, 235, 0.09);
+  background: rgba(160, 95, 28, 0.1);
   border-radius: 6px;
   font-size: 13px;
 }
 .bezel-search-text {
-  color: #1a2230;
+  color: #3a2c1c;
 }
 
 .bezel-search-label {
