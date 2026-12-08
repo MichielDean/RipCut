@@ -14,10 +14,14 @@ use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 pub struct Settings {
     /// Chord description, e.g. "Cmd+Shift+V" / "Ctrl+Shift+V".
     pub hotkey: String,
+    /// Walk back through history (global), e.g. "Ctrl+Shift+Left".
+    pub hotkey_prev: String,
+    /// Walk forward through history (global), e.g. "Ctrl+Shift+Right".
+    pub hotkey_next: String,
     pub history_limit: usize,
     /// Skip clips whose trim is empty.
     pub skip_empty: bool,
-    /// Start with the bezel window hidden (tray only). Default false.
+    /// Start with the bezel window hidden (tray only). Default true.
     pub start_minimized: bool,
 }
 
@@ -31,6 +35,8 @@ impl Default for Settings {
             },
             history_limit: 100,
             skip_empty: true,
+            hotkey_prev: "Ctrl+Shift+Left".to_string(),
+            hotkey_next: "Ctrl+Shift+Right".to_string(),
             start_minimized: true,
         }
     }
@@ -100,6 +106,12 @@ impl Settings {
                 "ctrl" | "control" => modifiers |= Modifiers::CONTROL,
                 "shift" => modifiers |= Modifiers::SHIFT,
                 "alt" | "option" => modifiers |= Modifiers::ALT,
+                "left" => key = Some(Code::ArrowLeft),
+                "right" => key = Some(Code::ArrowRight),
+                "up" => key = Some(Code::ArrowUp),
+                "down" => key = Some(Code::ArrowDown),
+                "home" => key = Some(Code::Home),
+                "end" => key = Some(Code::End),
                 "v" => key = Some(Code::KeyV),
                 "c" => key = Some(Code::KeyC),
                 "x" => key = Some(Code::KeyX),
@@ -127,34 +139,53 @@ pub fn get_settings(settings: tauri::State<Settings>) -> Settings {
     (*settings).clone()
 }
 
-/// Update settings and persist them. A changed hotkey takes effect immediately
-/// (re-registering the global shortcut); other fields apply on next use.
+/// Update settings and persist them. Changed hotkeys take effect immediately
+/// (re-registering the global shortcuts); other fields apply on next use.
 #[tauri::command]
 pub fn update_settings(
     app: tauri::AppHandle,
     settings: tauri::State<Settings>,
     new_hotkey: Option<String>,
+    new_hotkey_prev: Option<String>,
+    new_hotkey_next: Option<String>,
     new_history_limit: Option<usize>,
     new_start_minimized: Option<bool>,
 ) -> Result<Settings, String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
     let mut updated = (*settings).clone();
-    if let Some(hotkey) = new_hotkey {
-        let candidate = Settings {
-            hotkey,
-            ..updated.clone()
-        };
-        let parsed = candidate
+    let dirty_hotkeys = new_hotkey.is_some() || new_hotkey_prev.is_some() || new_hotkey_next.is_some();
+    for (field, value) in [
+        (&mut updated.hotkey, new_hotkey),
+        (&mut updated.hotkey_prev, new_hotkey_prev),
+        (&mut updated.hotkey_next, new_hotkey_next),
+    ] {
+        if let Some(value) = value {
+            Settings {
+                hotkey: value.clone(),
+                ..Settings::default()
+            }
             .shortcut()
-            .ok_or_else(|| format!("unrecognized hotkey {:?}", candidate.hotkey))?;
+            .ok_or_else(|| format!("unrecognized hotkey {:?}", value))?;
+            *field = value;
+        }
+    }
+    if dirty_hotkeys {
+        // re-register all three from the updated settings
         app.global_shortcut()
             .unregister_all()
             .map_err(|e| e.to_string())?;
-        app.global_shortcut()
-            .register(parsed)
-            .map_err(|e| e.to_string())?;
-        updated.hotkey = candidate.hotkey;
+        for desc in [&updated.hotkey, &updated.hotkey_prev, &updated.hotkey_next] {
+            let parsed = Settings {
+                hotkey: desc.clone(),
+                ..Settings::default()
+            }
+            .shortcut()
+            .ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
+            app.global_shortcut()
+                .register(parsed)
+                .map_err(|e| e.to_string())?;
+        }
     }
     if let Some(limit) = new_history_limit {
         updated.history_limit = limit.max(1);
