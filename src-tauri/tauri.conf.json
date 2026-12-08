@@ -15,7 +15,6 @@
         "width": 480,
         "height": 560,
         "visible": true,
-        "transparent": true,
         "decorations": false,
         "alwaysOnTop": true,
         "resizable": false
