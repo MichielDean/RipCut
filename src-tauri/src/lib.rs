@@ -11,8 +11,13 @@
 //!   Shift+S                    → same, and remove it from the store ("save & delete")
 //!   Esc                        → cancel
 
+#[cfg(target_os = "windows")]
+mod paste_win;
 mod settings;
 mod state;
+
+#[cfg(target_os = "windows")]
+use paste_win::{capture_foreground, restore_and_send_ctrl_v};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -285,7 +290,12 @@ pub fn run() {
                                 write_selected_item(&app_handle, &item);
                                 state::debug_file_log(
                                     &app_handle,
-                                    &format!("bridge: clipboard write done, simulating keys: {:?}", simulate_paste().map_err(|e| e.to_string())),
+                                    &format!("bridge: clipboard write done, pasting: {:?}", (|| {
+                                        #[cfg(target_os = "windows")]
+                                        { restore_and_send_ctrl_v() }
+                                        #[cfg(not(target_os = "windows"))]
+                                        { simulate_paste() }
+                                    })()),
                                 );
                                 let _ = app_handle.emit(PASTE_EVENT, ());
                             }
@@ -316,6 +326,8 @@ pub fn run() {
                                     let _ = window.emit(STEP_EVENT, ());
                                     emit_view(app, &app.state::<AppState>());
                                 } else {
+                                    #[cfg(target_os = "windows")]
+                                    capture_foreground();
                                     let _ = window.emit(SHOW_EVENT, ());
                                     emit_view(app, &app.state::<AppState>());
                                     window.show().ok();
