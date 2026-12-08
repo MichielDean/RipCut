@@ -295,7 +295,10 @@ pub fn run() {
                     .item(&quit_item)
                     .build()?;
 
+                let default_icon =
+                    app.default_window_icon().expect("window icon missing from bundle");
                 let _tray = TrayIconBuilder::new()
+                    .icon(default_icon.clone())
                     .menu(&menu)
                     .show_menu_on_left_click(false)
                     .on_menu_event(move |app, event| {
