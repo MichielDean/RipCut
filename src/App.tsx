@@ -22,14 +22,18 @@ export default function App() {
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
 
+    // Poll the Rust-owned state: deterministic under all event-bus failure modes
+    const poll = setInterval(() => {
+      invoke<StoreView>("get_view")
+        .then((snapshot) => setView(snapshot))
+        .catch(() => {});
+    }, 400);
+
     const wire = async () => {
       unlisteners.push(
         await listen<StoreView>("view-updated", (event) => {
           setView(event.payload);
         }),
-      );
-      unlisteners.push(
-        await listen("paste-selected", () => {}),
       );
       unlisteners.push(await listen("bezel-show", () => {}));
       unlisteners.push(await listen("bezel-step", () => {}));
@@ -39,7 +43,10 @@ export default function App() {
     };
     wire();
 
-    return () => unlisteners.forEach((off) => off());
+    return () => {
+      clearInterval(poll);
+      unlisteners.forEach((off) => off());
+    };
   }, []);
 
   const tinted = view?.store === "favorites";
