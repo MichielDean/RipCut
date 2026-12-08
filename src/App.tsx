@@ -16,6 +16,8 @@ export interface StoreView {
   store: "history" | "favorites";
   items: { content: string }[];
   selection: number;
+  searching: boolean;
+  query: string;
 }
 
 export default function App() {
