@@ -1,0 +1,15 @@
+# dependencies
+node_modules/
+
+# build
+dist/
+src-tauri/target/
+
+# editor
+.idea/
+.vscode/
+*.swp
+
+# env
+.env
+.env.*
