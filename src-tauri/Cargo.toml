@@ -8,6 +8,13 @@ repository = ""
 edition = "2021"
 rust-version = "1.77.2"
 
+[features]
+default = ["custom-protocol"]
+# Always-on so debug builds behave exactly like release builds (embedded
+# frontend, no dev-server dependency). `tauri dev` would disable this, but we
+# don't use that workflow.
+custom-protocol = ["tauri/custom-protocol"]
+
 [lib]
 name = "ripcut_lib"
 # Desktop-only: the mobile crate-types (staticlib/cdylib) make the linker
