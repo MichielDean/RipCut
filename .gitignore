@@ -13,3 +13,4 @@ src-tauri/target/
 # env
 .env
 .env.*
+.test-machines.env
