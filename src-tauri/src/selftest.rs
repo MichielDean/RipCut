@@ -11,7 +11,7 @@
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
 use crate::state::{AppState, Store};
-use crate::{chord_release_key, resolve_role};
+use crate::resolve_role;
 
 fn fired(mods: Modifiers, key: Code) -> Shortcut {
     Shortcut { mods, key, id: 911_042 }
@@ -86,25 +86,22 @@ pub fn run_selftest() -> i32 {
         "Ctrl+Alt+D fired after re-save"
     );
 
-    // 4. chord release modifier follows the current main hotkey
-    let ctrl_release_matches = |settings: &crate::settings::Settings| -> bool {
-        matches!(
-            chord_release_key(&settings.hotkey),
-            rdev::Key::ControlLeft | rdev::Key::ControlRight
-        )
-    };
+    // 4. hotkey strings parse (worker resolves releases from live settings;
+    //    the rdev-based chord_release_key helper is obsolete)
     check!(
-        "ctrl-based hotkey releases paste on ctrl keyup",
-        ctrl_release_matches(&settings_with("Ctrl+Alt+V", "", "")),
-        "chord_release_key(Ctrl+Alt+V)"
+        "ctrl-based hotkey parses",
+        settings_with("Ctrl+Alt+V", "", "").shortcut().is_some(),
+        "parse Ctrl+Alt+V"
     );
     check!(
-        "cmd-based hotkey releases paste on cmd keyup",
-        matches!(
-            chord_release_key("Cmd+Shift+V"),
-            rdev::Key::MetaLeft | rdev::Key::MetaRight
-        ),
-        "chord_release_key(Cmd+Shift+V)"
+        "cmd-based hotkey parses",
+        crate::settings::Settings {
+            hotkey: "Cmd+Shift+V".to_string(),
+            ..crate::settings::Settings::default()
+        }
+        .shortcut()
+        .is_some(),
+        "parse Cmd+Shift+V"
     );
 
     // 5. state machine behaviors

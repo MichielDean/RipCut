@@ -12,6 +12,12 @@
 //!   Esc                        → cancel
 
 #[cfg(target_os = "windows")]
+mod keyhook;
+#[cfg(not(target_os = "windows"))]
+pub mod keyhook_placeholder;
+
+#[cfg(not(target_os = "windows"))]
+use keyhook_placeholder as keyhook;
 mod paste_win;
 mod selftest;
 mod settings;
@@ -23,7 +29,6 @@ use paste_win::{capture_foreground, restore_and_send_ctrl_v};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rdev::{listen, Event, EventType, Key};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager};
@@ -43,25 +48,6 @@ fn emit_view(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
         let _ = window.center();
         let _ = window.emit(VIEW_EVENT, state.view());
     }
-}
-
-/// The rdev key of the configured chord's release key (Cmd on macOS when the
-/// hotkey uses Cmd/Super, else Ctrl).
-fn chord_release_key(hotkey: &str) -> Key {
-    let uses_super = hotkey
-        .split('+')
-        .any(|t| matches!(t.trim().to_ascii_lowercase().as_str(), "cmd" | "meta" | "super"));
-    let right = |left: Key| if left == Key::MetaLeft { Key::MetaRight } else { Key::ControlRight };
-    if uses_super {
-        right(Key::MetaLeft)
-    } else {
-        right(Key::ControlLeft)
-    }
-}
-
-fn matches_chord_modifier(key: &Key, release: Key) -> bool {
-    let left = if release == Key::MetaRight { Key::MetaLeft } else { Key::ControlLeft };
-    *key == release || *key == left
 }
 
 fn simulate_paste() -> Result<(), String> {
@@ -181,7 +167,7 @@ pub fn run() {
                 settings.save(&path);
             }
             let hotkey_desc = settings.hotkey.clone();
-            let _release_key_unused = ();
+            
             let _shortcut = settings.shortcut();
             app.manage(settings.clone());
 
@@ -206,339 +192,189 @@ pub fn run() {
                 state.set_save_dir(settings::clipping_dir());
             }
 
-            // rdev listener: chord release + bezel keys (digits, F, S, Esc).
-            //
-            // The callback MUST stay microsecond-cheap: Windows silently
-            // removes a low-level keyboard hook whose callback exceeds
-            // LowLevelHooksTimeout ("works, then stops working"). So the
-            // callback only forwards the event over a channel and a worker
-            // thread does all the real handling.
+            // Keyboard hook: installs a minimal low-level hook and a worker
+            // that handles chord release + bezel keys (digits, F, S, Esc).
             {
-                let (event_tx, event_rx) =
-                    std::sync::mpsc::channel::<rdev::Event>();
-                let event_tx = Arc::new(event_tx);
-
+                // Hook thread -> worker thread: one physical key event each.
+                let (event_tx, event_rx) = std::sync::mpsc::channel::<keyhook::KeyEvent>();
                 let overlay_visible = overlay_visible.clone();
                 let paste_tx = paste_tx.clone();
                 let paste_armed = paste_armed.clone();
-                let app_handle_for_listener = app_handle.clone();
                 let app_handle = app_handle.clone();
-                let last_paste: Arc<Mutex<Option<std::time::Instant>>> =
-                    Arc::new(Mutex::new(None));
+                let hook_app_handle = app_handle.clone();
 
                 std::thread::spawn(move || {
-                    let app_handle = app_handle_for_listener;
-                    let app_handle = app_handle.clone();
-                    let callback = move |event: Event| {
-                        // one lock-free send; the worker does the rest
-                        let _ = event_tx.send(event);
-                    };
-                    std::thread::spawn(move || {
-                        if let Err(error) = listen(callback) {
-                            state::debug_file_log(
-                                &app_handle,
-                                &format!("rdev listen failed: {error:?}"),
-                            );
-                            log::error!("failed to listen to keyboard events: {error:?}");
-                        }
-                    });
-                });
-
-                std::thread::spawn(move || {
-                    let last_paste = last_paste;
                     let overlay_visible = overlay_visible;
                     let shift_held = Arc::new(AtomicBool::new(false));
                     let ctrl_held = Arc::new(AtomicBool::new(false));
-                    let on_event = move |event: Event| {
-                        match event.event_type {
-                            EventType::KeyPress(key) => {
-                                #[cfg(debug_assertions)]
-                                state::debug_file_log(
-                                    &app_handle,
-                                    &format!("keypress event: {key:?}"),
-                                );
-                                if matches!(key, Key::ShiftLeft | Key::ShiftRight) {
-                                    shift_held.store(true, Ordering::SeqCst);
+                    let on_event = move |event: keyhook::KeyEvent| {
+                        let keyhook::KeyEvent { is_press, vk } = event;
+
+                        if keyhook::vk::is_modifier(vk) {
+                            if is_press && (vk == keyhook::vk::SHIFT_L || vk == keyhook::vk::SHIFT_R) {
+                                shift_held.store(true, Ordering::SeqCst);
+                            } else if is_press && (vk == keyhook::vk::CTRL_L || vk == keyhook::vk::CTRL_R) {
+                                ctrl_held.store(true, Ordering::SeqCst);
+                            } else if !is_press && (vk == keyhook::vk::SHIFT_L || vk == keyhook::vk::SHIFT_R) {
+                                shift_held.store(false, Ordering::SeqCst);
+                            }
+
+                            // ctrl keyup falls through as the chord release
+                            // (only when the configured chord uses Ctrl)
+                            let is_ctrl_up = !is_press
+                                && (vk == keyhook::vk::CTRL_L || vk == keyhook::vk::CTRL_R);
+                            let chord_uses_ctrl = is_ctrl_up
+                                && crate::state::debug_file_log_enabled();
+                            if !chord_uses_ctrl {
+                                return;
+                            }
+                            let uses_ctrl = app_handle
+                                .state::<settings::Settings>()
+                                .hotkey
+                                .to_lowercase()
+                                .split('+')
+                                .any(|t| matches!(t.trim(), "ctrl" | "control"));
+                            if !uses_ctrl {
+                                return;
+                            }
+                            state::debug_file_log(&app_handle, "chord ctrl released");
+                            if !paste_armed.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            paste_armed.store(false, Ordering::SeqCst);
+                            if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
+                                let _ = tx.send(());
+                            }
+                            return;
+                        }
+
+                        if !is_press {
+                            return;
+                        }
+
+                        // Gate on the real window state, not a flag
+                        let visible = app_handle
+                            .get_webview_window("main")
+                            .map(|window| window.is_visible().unwrap_or(false))
+                            .unwrap_or(false);
+                        if !visible {
+                            return;
+                        }
+                        let state: tauri::State<AppState> = app_handle.state();
+                        let shift = shift_held.load(Ordering::SeqCst);
+                        let searching = state.view().searching;
+                        match vk {
+                            keyhook::vk::ESC => {
+                                if searching {
+                                    // Esc exits search first, leaves the bezel open
+                                    let _ = state.clear_search();
+                                    emit_view(&app_handle, &state);
                                     return;
                                 }
-                                if matches!(key, Key::ControlLeft | Key::ControlRight) {
-                                    ctrl_held.store(true, Ordering::SeqCst);
-                                    log::debug!("rdev keypress: {key:?}");
-                                    return;
+                                if let Some(window) = app_handle.get_webview_window("main") {
+                                    let _ = window.hide();
                                 }
-                                if key == Key::Space {
-                                    state::debug_file_log(
-                                        &app_handle,
-                                        &format!(
-                                            "space keypress: ctrl={} shift={} overlay={}",
-                                            ctrl_held.load(Ordering::SeqCst),
-                                            shift_held.load(Ordering::SeqCst),
-                                            overlay_visible.load(Ordering::SeqCst)
-                                        ),
-                                    );
+                                overlay_visible.store(false, Ordering::SeqCst);
+                            }
+                            keyhook::vk::TAB => {
+                                state::debug_file_log(&app_handle, "TAB pressed -> toggling search");
+                                let _ = state.toggle_search();
+                                // searching is sticky: releasing the chord
+                                // must not paste (that's Tab's whole purpose)
+                                paste_armed.store(false, Ordering::SeqCst);
+                                emit_view(&app_handle, &state);
+                            }
+                            keyhook::vk::RETURN => {
+                                state::debug_file_log(&app_handle, "ENTER pressed in bezel");
+                                if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
+                                    let _ = tx.send(());
                                 }
-                                // Gate on the real window state, not a flag
-                                let visible = app_handle
-                                    .get_webview_window("main")
-                                    .map(|window| window.is_visible().unwrap_or(false))
-                                    .unwrap_or(false);
-                                if !visible {
-                                    return;
-                                }
-                                let state: tauri::State<AppState> = app_handle.state();
-                                let shift = shift_held.load(Ordering::SeqCst);
-                                let searching = state.view().searching;
-                                match key {
-                                    Key::Escape => {
-                                        if searching {
-                                            // Esc exits search first, leaves the bezel open
-                                            let _ = state.clear_search();
-                                            emit_view(&app_handle, &state);
-                                            return;
-                                        }
-                                        if let Some(window) = app_handle.get_webview_window("main")
-                                        {
-                                            let _ = window.hide();
-                                        }
-                                        overlay_visible.store(false, Ordering::SeqCst);
-                                    }
-                                    Key::Tab => {
-                                        state::debug_file_log(&app_handle, "TAB pressed -> toggling search");
-                                        let _ = state.toggle_search();
-                                        // searching is sticky: releasing the chord
-                                        // must not paste (that's Tab's whole purpose)
-                                        paste_armed.store(false, Ordering::SeqCst);
-                                        emit_view(&app_handle, &state);
-                                    }
-                                    Key::Return => {
-                                        state::debug_file_log(&app_handle, "ENTER pressed in bezel");
-                                        // paste the selected (possibly searched) item
-                                        if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
-                                            let _ = tx.send(());
-                                        }
-                                        overlay_visible.store(false, Ordering::SeqCst);
-                                    }
-                                    Key::UpArrow => {
-                                        state.step_forward();
-                                        emit_view(&app_handle, &state);
-                                    }
-                                    Key::DownArrow => {
-                                        state.step_back();
-                                        emit_view(&app_handle, &state);
-                                    }
-                                    Key::Backspace => {
-                                        if searching {
-                                            let _ = state.pop_search_char();
-                                            emit_view(&app_handle, &state);
-                                        }
-                                    }
-                                    Key::Space => {
-                                        // chord abort: Ctrl+Shift+Space closes the bezel
-                                        let chord = ctrl_held.load(Ordering::SeqCst)
-                                            && shift_held.load(Ordering::SeqCst);
-                                        if chord {
-                                            log::debug!("chord+space -> abort bezel");
-                                            state::debug_file_log(
-                                                &app_handle,
-                                                "chord+space -> abort bezel",
-                                            );
-                                            // disarm: the upcoming modifier release
-                                            // must NOT paste an aborted selection
-                                            paste_armed.store(false, Ordering::SeqCst);
-                                            if let Some(window) =
-                                                app_handle.get_webview_window("main")
-                                            {
-                                                let _ = window.hide();
-                                            }
-                                            overlay_visible.store(false, Ordering::SeqCst);
-                                        } else if searching {
-                                            let _ = state.push_search_char(' ');
-                                            emit_view(&app_handle, &state);
-                                        }
-                                    }
-                                    Key::KeyF => {
-                                        if searching {
-                                            let _ = state.push_search_char('f');
-                                        } else if shift {
-                                            let _ = state.favorite_selected();
-                                        } else {
-                                            let _ = state.toggle_store();
-                                        }
-                                        emit_view(&app_handle, &state);
-                                    }
-                                    Key::KeyS => {
-                                        if searching {
-                                            let _ = state.push_search_char('s');
-                                        } else {
-                                            match state.save_selected_to_file(shift) {
-                                                Some(path) => {
-                                                    log::info!("clipping saved: {}", path.display())
-                                                }
-                                                None => log::error!("clipping save failed"),
-                                            }
-                                        }
-                                        emit_view(&app_handle, &state);
-                                    }
-                                    key @ (Key::KeyA
-                                    | Key::KeyB
-                                    | Key::KeyC
-                                    | Key::KeyD
-                                    | Key::KeyE
-                                    | Key::KeyG
-                                    | Key::KeyH
-                                    | Key::KeyI
-                                    | Key::KeyJ
-                                    | Key::KeyK
-                                    | Key::KeyL
-                                    | Key::KeyM
-                                    | Key::KeyN
-                                    | Key::KeyO
-                                    | Key::KeyP
-                                    | Key::KeyQ
-                                    | Key::KeyR
-                                    | Key::KeyT
-                                    | Key::KeyU
-                                    | Key::KeyV
-                                    | Key::KeyW
-                                    | Key::KeyX
-                                    | Key::KeyY
-                                    | Key::KeyZ) => {
-                                        if searching {
-                                            let letter = match key {
-                                                Key::KeyA => 'a',
-                                                Key::KeyB => 'b',
-                                                Key::KeyC => 'c',
-                                                Key::KeyD => 'd',
-                                                Key::KeyE => 'e',
-                                                Key::KeyG => 'g',
-                                                Key::KeyH => 'h',
-                                                Key::KeyI => 'i',
-                                                Key::KeyJ => 'j',
-                                                Key::KeyK => 'k',
-                                                Key::KeyL => 'l',
-                                                Key::KeyM => 'm',
-                                                Key::KeyN => 'n',
-                                                Key::KeyO => 'o',
-                                                Key::KeyP => 'p',
-                                                Key::KeyQ => 'q',
-                                                Key::KeyR => 'r',
-                                                Key::KeyT => 't',
-                                                Key::KeyU => 'u',
-                                                Key::KeyW => 'w',
-                                                Key::KeyX => 'x',
-                                                Key::KeyY => 'y',
-                                                Key::KeyZ => 'z',
-                                                _ => '*',
-                                            };
-                                            let _ = state.push_search_char(letter);
-                                            state::debug_file_log(&app_handle, &format!("search char {}", letter));
-                                            emit_view(&app_handle, &state);
-                                        }
-                                    }
-                                    Key::Num0 => {
-                                        if searching {
-                                            let _ = state.push_search_char('0');
-                                        } else {
-                                            state.jump(9);
-                                        }
-                                        emit_view(&app_handle, &state);
-                                    }
-                                    key @ (Key::Num1
-                                    | Key::Num2
-                                    | Key::Num3
-                                    | Key::Num4
-                                    | Key::Num5
-                                    | Key::Num6
-                                    | Key::Num7
-                                    | Key::Num8
-                                    | Key::Num9) => {
-                                        let digit = match key {
-                                            Key::Num1 => 1,
-                                            Key::Num2 => 2,
-                                            Key::Num3 => 3,
-                                            Key::Num4 => 4,
-                                            Key::Num5 => 5,
-                                            Key::Num6 => 6,
-                                            Key::Num7 => 7,
-                                            Key::Num8 => 8,
-                                            Key::Num9 => 9,
-                                            _ => 0,
-                                        };
-                                        if searching {
-                                            let _ = state.push_search_char(std::char::from_digit(digit, 10).unwrap());
-                                        } else {
-                                            state.jump(digit as usize - 1);
-                                        }
-                                        emit_view(&app_handle, &state);
-                                    }
-                                    _ => {}
+                                overlay_visible.store(false, Ordering::SeqCst);
+                            }
+                            keyhook::vk::UP => {
+                                state.step_forward();
+                                emit_view(&app_handle, &state);
+                            }
+                            keyhook::vk::DOWN => {
+                                state.step_back();
+                                emit_view(&app_handle, &state);
+                            }
+                            keyhook::vk::BACKSPACE => {
+                                if searching {
+                                    let _ = state.pop_search_char();
+                                    emit_view(&app_handle, &state);
                                 }
                             }
-                            EventType::KeyRelease(key) => {
-                                log::debug!("rdev keyrelease: {key:?}");
-                                if matches!(key, Key::ShiftLeft | Key::ShiftRight) {
-                                    shift_held.store(false, Ordering::SeqCst);
-                                    return;
-                                }
-                                if matches!(key, Key::ControlLeft | Key::ControlRight) {
-                                    ctrl_held.store(false, Ordering::SeqCst);
-                                    // fall through: this may also be the chord
-                                    // release that triggers the paste
-                                }
-                                // The release key follows the CURRENT paste
-                                // hotkey's modifier (a saved hotkey must take
-                                // effect immediately).
-                                let release_now = app_handle
-                                    .state::<settings::Settings>()
-                                    .hotkey
-                                    .clone();
-                                if matches_chord_modifier(&key, chord_release_key(&release_now)) {
-                                    // Paste-on-release only when armed by the
-                                    // main chord (walk-key releases must never paste)
-                                    if !paste_armed.load(Ordering::SeqCst) {
-                                        return;
-                                    }
+                            keyhook::vk::SPACE => {
+                                // chord abort: Ctrl+Shift+Space closes the bezel
+                                let chord = ctrl_held.load(Ordering::SeqCst)
+                                    && shift_held.load(Ordering::SeqCst);
+                                if chord {
+                                    state::debug_file_log(&app_handle, "chord+space -> abort bezel");
                                     paste_armed.store(false, Ordering::SeqCst);
-                                    // Paste whenever the bezel is open — query the
-                                    // window directly instead of trusting a flag
-                                    // that only one code path updates. Throttle so
-                                    // our own synthetic key events don't re-trigger.
-                                    let now = std::time::Instant::now();
-                                    let last = last_paste.lock().unwrap().clone();
-                                    if last.map(|t| now.duration_since(t).as_millis() < 400).unwrap_or(false) {
-                                        return;
+                                    if let Some(window) = app_handle.get_webview_window("main") {
+                                        let _ = window.hide();
                                     }
-                                    let visible = app_handle
-                                        .get_webview_window("main")
-                                        .map(|window| window.is_visible().unwrap_or(false))
-                                        .unwrap_or(false);
-                                    let _ = visible;
-                                    #[cfg(debug_assertions)]
-                                    state::debug_file_log(
-                                        &app_handle,
-                                        &format!("release: chord modifier; bezel-visible={}", visible),
-                                    );
-                                    if visible {
-                                        *last_paste.lock().unwrap() = Some(now);
-                                        log::debug!("chord released with bezel open -> paste");
-                                        if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
-                                            let _ = tx.send(());
-                                        }
-                                    }
+                                    overlay_visible.store(false, Ordering::SeqCst);
+                                } else if searching {
+                                    let _ = state.push_search_char(' ');
+                                    emit_view(&app_handle, &state);
                                 }
+                            }
+                            keyhook::vk::A..=keyhook::vk::Z => {
+                                let letter = (vk as u8 - b'A' + b'a') as char;
+                                if searching {
+                                    let _ = state.push_search_char(letter);
+                                } else if letter == 'f' && shift {
+                                    let _ = state.favorite_selected();
+                                } else if letter == 's' {
+                                    match state.save_selected_to_file(shift) {
+                                        Some(path) => log::info!("clipping saved: {}", path.display()),
+                                        None => log::error!("clipping save failed"),
+                                    }
+                                } else if letter == 'f' {
+                                    let _ = state.toggle_store();
+                                }
+                                emit_view(&app_handle, &state);
+                            }
+                            vk if keyhook::vk::digit(vk).is_some() => {
+                                let digit = keyhook::vk::digit(vk).unwrap() as usize;
+                                if searching {
+                                    let _ = state.push_search_char(std::char::from_digit(digit as u32, 10).unwrap());
+                                } else {
+                                    state.jump(digit);
+                                }
+                                emit_view(&app_handle, &state);
                             }
                             _ => {}
                         }
                     };
-                    // worker: one event at a time, outside the rdev callback
-                    // (hook callbacks must never block — Windows silently
-                    // removes a low-level hook on callback timeout)
+                    // one event at a time, outside the hook callback (hook
+                    // callbacks must never block — Windows silently removes
+                    // a slow low-level hook)
                     while let Ok(event) = event_rx.recv() {
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             on_event(event)
                         }));
                     }
                 });
+
+                // keyboard hook thread: forwards physical keys; injected keys
+                // (our own paste simulation) are filtered out by the hook
+                {
+                    let app_handle = hook_app_handle;
+                    std::thread::spawn(move || match keyhook::install() {
+                        Ok(rx) => {
+                            while let Ok(event) = rx.recv() {
+                                let _ = event_tx.send(event);
+                            }
+                        }
+                        Err(error) => {
+                            state::debug_file_log(&app_handle, &format!("keyboard hook install failed: {error}"));
+                            log::error!("keyboard hook install failed: {error}");
+                        }
+                    });
+                }
             }
 
             // Paste bridge: on chord release, write the selected item and paste it.

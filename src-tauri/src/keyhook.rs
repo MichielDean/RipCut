@@ -1,0 +1,111 @@
+//! A minimal, Windows-only WH_KEYBOARD_LL hook.
+//!
+//! Unlike rdev, the hook callback does nothing but forward a message — no
+//! keystroke-name lookups inside the callback (the classic cause of Windows
+//! silently removing low-level hooks mid-session). Injected keys (our own
+//! paste simulation, SendKeys-based tools) are filtered out.
+
+use std::sync::mpsc;
+
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Input::KeyboardAndMouse::KBDLLHOOKSTRUCT;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK, HOOKPROC, MSG,
+    WH_KEYBOARD_LL,
+};
+
+pub struct KeyEvent {
+    pub is_press: bool,
+    pub vk: u32,
+}
+
+static mut SENDER: Option<mpsc::Sender<KeyEvent>> = None;
+
+unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code as u32 == HC_ACTION {
+        let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let is_up = (kb.flags & 0x0080) != 0; // LLKHF_UP
+        let is_injected = (kb.flags & 0x0010) != 0; // LLKHF_INJECTED
+        if !is_injected {
+            let event = KeyEvent {
+                is_press: !is_up,
+                vk: kb.vkCode,
+            };
+            if let Some(sender) = &SENDER {
+                // one non-blocking send: hook callbacks must never stall
+                let _ = sender.send(event);
+            }
+        }
+    }
+    CallNextHookEx(None, code as i32, wparam, lparam)
+}
+
+const HOOKPROC: unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT = raw_callback;
+
+/// Installs the keyboard hook and pumps messages on the calling thread
+/// (blocks forever). Events are forwarded to the returned receiver.
+/// Injected keys (our own paste simulation) are filtered out.
+pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
+    use windows::Win32::Foundation::HWND;
+
+    let (tx, rx) = mpsc::channel::<KeyEvent>();
+    unsafe {
+        SENDER = Some(tx);
+        let hook: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(HOOKPROC), None, 0);
+        if hook.is_err() {
+            return Err(format!("SetWindowsHookExW failed: {:?}", hook.err()));
+        }
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}
+    }
+    Ok(rx)
+}
+
+/// Virtual-key classification used by the event handler.
+pub mod vk {
+    pub const SHIFT_L: u32 = 0xA0;
+    pub const SHIFT_R: u32 = 0xA1;
+    pub const CTRL_L: u32 = 0xA2;
+    pub const CTRL_R: u32 = 0xA3;
+    pub const ALT_L: u32 = 0xA4;
+    pub const ALT_R: u32 = 0xA5;
+    pub const LWIN: u32 = 0x5B;
+    pub const ESC: u32 = 0x1B;
+    pub const TAB: u32 = 0x09;
+    pub const RETURN: u32 = 0x0D;
+    pub const BACKSPACE: u32 = 0x08;
+    pub const SPACE: u32 = 0x20;
+    pub const PAGE_UP: u32 = 0x21;
+    pub const PAGE_DOWN: u32 = 0x22;
+    pub const END: u32 = 0x23;
+    pub const HOME: u32 = 0x24;
+    pub const LEFT: u32 = 0x25;
+    pub const UP: u32 = 0x26;
+    pub const RIGHT: u32 = 0x27;
+    pub const DOWN: u32 = 0x28;
+    pub const A: u32 = 0x41;
+    pub const Z: u32 = 0x5A;
+    pub const N0: u32 = 0x30;
+    pub const N9: u32 = 0x39;
+
+    pub fn is_modifier(vk: u32) -> bool {
+        matches!(vk, SHIFT_L | SHIFT_R | CTRL_L | CTRL_R | ALT_L | ALT_R | LWIN)
+    }
+
+    /// A-Z virtual key to its letter, or None.
+    pub fn letter(vk: u32) -> Option<char> {
+        if (A..=Z).contains(&vk) {
+            Some((vk as u8 - b'A' + b'a') as char)
+        } else {
+            None
+        }
+    }
+
+    pub fn digit(vk: u32) -> Option<u32> {
+        if (N0..=N9).contains(&vk) {
+            Some(vk - N0)
+        } else {
+            None
+        }
+    }
+}
