@@ -196,6 +196,10 @@ pub fn run() {
                     let callback = move |event: Event| {
                         match event.event_type {
                             EventType::KeyPress(key) => {
+                                state::debug_file_log(
+                                    &app_handle,
+                                    &format!("keypress event: {key:?}"),
+                                );
                                 if matches!(key, Key::ShiftLeft | Key::ShiftRight) {
                                     shift_held.store(true, Ordering::SeqCst);
                                     return;
