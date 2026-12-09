@@ -129,6 +129,10 @@ pub fn run() {
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest::run_selftest());
     }
+    // Keyboard hook FIRST, before any Tauri machinery: installs on a dedicated
+    // pumping thread (mirrors the proven standalone hook binary).
+    let hook_rx_preinstall = keyhook::install().ok();
+    let (event_tx, event_rx) = std::sync::mpsc::channel::<keyhook::KeyEvent>();
     let overlay_visible = Arc::new(AtomicBool::new(false));
     let paste_armed = Arc::new(AtomicBool::new(false));
     let paste_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>> =
@@ -195,30 +199,35 @@ pub fn run() {
             // Keyboard hook: installs a minimal low-level hook and a worker
             // that handles chord release + bezel keys (digits, F, S, Esc).
             {
-                // Hook thread -> worker thread: one physical key event each.
-                let (event_tx, event_rx) = std::sync::mpsc::channel::<keyhook::KeyEvent>();
+                // Bridge: hook events -> worker thread. The hook was installed
+                // at startup (run()); if that failed, retry here.
+                let event_tx_bridge = event_tx.clone();
+                let startup_rx = hook_rx_preinstall;
+                std::thread::spawn(move || {
+                    let rx: Option<std::sync::mpsc::Receiver<keyhook::KeyEvent>> = match startup_rx {
+                        Some(rx) => Some(rx),
+                        None => match keyhook::install() {
+                            Ok(rx) => Some(rx),
+                            Err(error) => {
+                                log::error!("keyboard hook install failed: {error}");
+                                None
+                            }
+                        },
+                    };
+                    if let Some(rx) = rx {
+                        while let Ok(event) = rx.recv() {
+                            let _ = event_tx_bridge.send(event);
+                        }
+                    }
+                });
+
+                // Worker: consumes hook events
                 let overlay_visible = overlay_visible.clone();
                 let paste_tx = paste_tx.clone();
                 let paste_armed = paste_armed.clone();
                 let app_handle = app_handle.clone();
 
-                // keyboard hook: installed on the main thread of the app —
-                // Tauri's event loop pumps messages for it there
-                match keyhook::install() {
-                    Ok(rx) => {
-                        let event_tx = event_tx.clone();
-                        std::thread::spawn(move || {
-                            while let Ok(event) = rx.recv() {
-                                log::debug!("hook bridge forwarded vk={:x} press={}", event.vk, event.is_press);
-                                let _ = event_tx.send(event);
-                            }
-                        });
-                    }
-                    Err(error) => {
-                        state::debug_file_log(&app_handle, &format!("keyboard hook install failed: {error}"));
-                        log::error!("keyboard hook install failed: {error}");
-                    }
-                }
+                let overlay_visible = overlay_visible;
 
                 std::thread::spawn(move || {
                     log::info!("keyboard worker thread started");
