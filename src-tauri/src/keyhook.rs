@@ -21,6 +21,7 @@ pub struct KeyEvent {
 static mut SENDER: Option<mpsc::Sender<KeyEvent>> = None;
 
 unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    log::debug!("hook callback entered code={code} wp={:x}", wparam.0);
     if code as u32 == HC_ACTION {
         let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
         log::debug!("hook cb code={code} vk={:x} flags={:x}", kb.vkCode, kb.flags.0);
@@ -58,7 +59,13 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                 let _ = ready_tx.send(Ok(()));
                 log::info!("keyboard hook installed, pumping messages");
                 let mut message = MSG::default();
-                while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}
+                loop {
+                    let r = GetMessageW(&mut message, HWND::default(), 0, 0);
+                    if !r.as_bool() {
+                        log::info!("hook pump exited: {r:?}");
+                        break;
+                    }
+                }
             }
             Err(e) => {
                 let _ = ready_tx.send(Err(format!("SetWindowsHookExW failed: {e}")));
