@@ -1,106 +1,109 @@
-//! A minimal, Windows-only WH_KEYBOARD_LL hook.
+//! RipCut keyboard input: a helper daemon owns the WH_KEYBOARD_LL hook and
+//! streams (is_press, vk) events to this process over 127.0.0.1:45721.
 //!
-//! Unlike rdev, the hook callback does nothing but forward a message — no
-//! keystroke-name lookups inside the callback (the classic cause of Windows
-//! silently removing low-level hooks mid-session). Injected keys (our own
-//! paste simulation, SendKeys-based tools) are filtered out.
+//! Why a separate process: LL-hook callbacks are delivered only to the
+//! message queue of the installing thread, and inside the Tauri app process
+//! that queue never receives them (verified against a tauri-free standalone
+//! build that receive events reliably). The daemon binary is the proven
+//! form; this module brokers the connection and re-launches the daemon.
 
 use std::sync::mpsc;
 
-fn raw_log(msg: &str) {
-    use std::io::Write;
-    if let Some(base) = std::env::var_os("APPDATA") {
-        let dir = std::path::PathBuf::from(base).join("app.ripcut.desktop");
-        let _ = std::fs::create_dir_all(&dir);
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("app-hook.log")) {
-            let _ = writeln!(f, "{}", msg);
-        }
-    }
-}
-
-use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, HC_ACTION, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT,
-    KBDLLHOOKSTRUCT_FLAGS, WH_KEYBOARD_LL,
-};
+#[cfg(target_os = "windows")]
+pub const DAEMON_PORT: u16 = 45721;
+#[cfg(target_os = "windows")]
+pub const DAEMON_PROC: &str = "hookdaemon.exe";
 
 pub struct KeyEvent {
     pub is_press: bool,
     pub vk: u32,
 }
 
-static mut SENDER: Option<mpsc::Sender<KeyEvent>> = None;
+#[cfg(target_os = "windows")]
+pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
+    let (tx, rx) = mpsc::channel::<KeyEvent>();
 
-unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code as u32 == HC_ACTION {
-        let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
-        raw_log(&format!("keyhook: cb vk={:x} flags={:x}", kb.vkCode, kb.flags.0));
-        log::debug!("hook cb vk={:x} up={:x}", kb.vkCode, kb.flags.0);
-        log::debug!("hook cb code={code} vk={:x} flags={:x}", kb.vkCode, kb.flags.0);
-        let is_up = kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080) != KBDLLHOOKSTRUCT_FLAGS(0); // LLKHF_UP
-        // Injected keys (the e2e harness's own chords, SendInput paste) are
-        // kept: the worker only acts while the bezel is visible and the
-        // clipboard watcher ignores the app's own pastes.
-        let event = KeyEvent {
-            is_press: !is_up,
-            vk: kb.vkCode,
-        };
-        if let Some(sender) = &SENDER {
-            // one non-blocking send: hook callbacks must never stall
-            let _ = sender.send(event);
+    // The broker must own the port; retry briefly in case the previous app
+    // instance is dying and holds it.
+    let bound = std::thread::spawn(move || -> Result<(), String> {
+        let mut bound = false;
+        for _ in 0..20 {
+            match std::net::TcpListener::bind(("127.0.0.1", DAEMON_PORT)) {
+                Ok(listener) => {
+                    bound = true;
+                    for stream in listener.incoming().flatten() {
+                        let tx = tx.clone();
+                        std::thread::spawn(move || {
+                            use std::io::{BufRead, BufReader};
+                            let reader = BufReader::new(stream);
+                            for line in reader.lines().map_while(Result::ok) {
+                                let mut parts = line.split_whitespace();
+                                let is_press = parts.next() == Some("1");
+                                let vk = parts.next().and_then(|v| v.parse::<u32>().ok());
+                                if let Some(vk) = vk {
+                                    let _ = tx.send(KeyEvent { is_press, vk });
+                                }
+                            }
+                            // daemon lost its stream (app restart or daemon
+                            // exit) — it reconnects to the next listener
+                        });
+                    }
+                    break;
+                }
+                Err(e) if bound == false => {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    if e.kind() != std::io::ErrorKind::AddrInUse {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        if !bound {
+            return Err(format!("hook broker could not bind 127.0.0.1:{DAEMON_PORT}"));
+        }
+        Ok(())
+    });
+
+    // (Re)launch the hook daemon: leftovers first, then a fresh one from the
+    // executable's own directory.
+    let exe_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(DAEMON_PROC).to_string_lossy().into_owned()));
+    if let Some(path) = exe_path {
+        if std::path::Path::new(&path).exists() {
+            let _ = std::process::Command::new("taskkill").args(["/F", "/IM", DAEMON_PROC]).output();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            match std::process::Command::new(&path).spawn() {
+                Ok(child) => {
+                    std::mem::forget(child);
+                    log::info!("hook daemon launched: {path}");
+                }
+                Err(e) => {
+                    log::error!("hook daemon launch failed: {e}");
+                    return Err(format!("hook daemon launch failed: {e}"));
+                }
+            }
+        } else {
+            return Err(format!("hook daemon missing: {path}"));
         }
     }
-    CallNextHookEx(None, code as i32, wparam, lparam)
-}
-/// Installs the keyboard hook on a dedicated thread that pumps messages
-/// (identical to the standalone hookstandalone.exe test, which is proven to
-/// receive events). Returns the receiver immediately.
-pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::GetMessageW;
-    use windows::Win32::UI::WindowsAndMessaging::MSG;
 
-    let (tx, rx) = mpsc::channel::<KeyEvent>();
-    let (ready_tx, ready_rx) = mpsc::channel::<bool>();
-
-    std::thread::spawn(move || unsafe {
-        let hmod = GetModuleHandleW(None).unwrap_or_default();
-        let hook: HHOOK = SetWindowsHookExW(
-            WH_KEYBOARD_LL,
-            Some(raw_callback),
-            windows::Win32::Foundation::HINSTANCE(hmod.0),
-            0,
-        )
-        .unwrap_or_default();
-        let ok = !hook.is_invalid();
-        raw_log(&format!("keyhook: install at-startup ok={ok}"));
-        log::info!("keyboard hook install at-startup ok={ok}");
-        let _ = ready_tx.send(ok);
-        if !ok {
-            return;
-        }
-        std::mem::forget(hook);
-        let mut message = MSG::default();
-        let mut pumps = 0u32;
-        loop {
-            let r = GetMessageW(&mut message, HWND::default(), 0, 0);
-            pumps += 1;
-            if pumps <= 5 {
-                raw_log(&format!("keyhook: pump #{} r={r:?}", pumps));
-            }
-            if !r.as_bool() {
-                log::info!("hook pump exited after {pumps} messages");
-                break;
-            }
-        }
-    });
-    let _ = ready_rx.recv();
-    log::info!("keyboard hook install returned");
+    bound
+        .join()
+        .unwrap_or_else(|_| Err("hook broker thread panicked".to_string()))?;
     Ok(rx)
 }
+
+#[cfg(not(target_os = "windows"))]
+pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
+    let (_tx, rx) = mpsc::channel::<KeyEvent>();
+    Ok(rx)
+}
+
 /// Virtual-key classification used by the event handler.
-pub mod vk {    pub const SHIFT_L: u32 = 0xA0;
+pub mod vk {
+    pub const SHIFT_L: u32 = 0xA0;
     pub const SHIFT_R: u32 = 0xA1;
     pub const CTRL_L: u32 = 0xA2;
     pub const CTRL_R: u32 = 0xA3;

@@ -49,5 +49,5 @@ lto = true
 strip = true
 
 [[bin]]
-name = "hookstandalone"
-path = "src/hookstandalone.rs"
+name = "hookdaemon"
+path = "src/hookdaemon.rs"
