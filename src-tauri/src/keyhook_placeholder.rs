@@ -22,7 +22,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     let (tx, rx) = mpsc::channel::<KeyEvent>();
 
     std::thread::spawn(move || {
-        let event_tap = CGEventTap::new(
+        let event_tap = unsafe { CGEventTap::new(
             CGEventTapLocation::Session,
             CGEventTapPlacement::HeadInsertEventTap,
             CGEventTapOptions::ListenOnly,
@@ -42,13 +42,15 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
             },
         )
         .map_err(|_| "CGEventTap::new failed (Accessibility permission?)".to_string())
-            .expect("CGEventTap::new failed");
+        .expect("CGEventTap::new failed");
 
         let runloop_source = event_tap
             .mach_port
             .create_runloop_source(0)
             .expect("create_runloop_source failed");
-        CFRunLoop::get_current().add_source(&runloop_source, kCFRunLoopCommonModes);
+        unsafe {
+            CFRunLoop::get_current().add_source(&runloop_source, kCFRunLoopCommonModes);
+        }
         event_tap.enable();
 
         CFRunLoop::run_current();
@@ -260,7 +262,7 @@ pub mod vk {
 
         let key = CFString::new("AXTrustedCheckOptionPrompt");
         let value = CFBoolean::true_value();
-        let options = CFDictionary::from_CFType_pairs(&[(key.as_conforming_Type(), value.as_conforming_Type())]);
+        let options = CFDictionary::from_CFType_pairs(&[(key, value)]);
 
         unsafe {
             let _ = AXIsProcessTrustedWithOptions(
