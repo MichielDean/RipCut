@@ -61,12 +61,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
 
     std::thread::spawn(move || unsafe {
         SENDER = Some(tx);
-        match SetWindowsHookExW(
-            WH_KEYBOARD_LL,
-            Some(raw_callback),
-            Some(std::ptr::null_mut()),
-            0,
-        ) {
+        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(raw_callback), None, 0) {
             Ok(_hook) => {
                 // _hook must stay bound for this thread's lifetime: the
                 // hook lives exactly as long as its installing thread.
