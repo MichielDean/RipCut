@@ -117,6 +117,7 @@ pub fn run() {
         std::process::exit(selftest::run_selftest());
     }
     let overlay_visible = Arc::new(AtomicBool::new(false));
+    let paste_armed = Arc::new(AtomicBool::new(false));
     let paste_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>> =
         Arc::new(Mutex::new(None));
 
@@ -182,6 +183,7 @@ pub fn run() {
             {
                 let overlay_visible = overlay_visible.clone();
                 let paste_tx = paste_tx.clone();
+                let paste_armed = paste_armed.clone();
                 let app_handle = app_handle.clone();
                 let last_paste: Arc<Mutex<Option<std::time::Instant>>> =
                     Arc::new(Mutex::new(None));
@@ -405,6 +407,12 @@ pub fn run() {
                                     .hotkey
                                     .clone();
                                 if matches_chord_modifier(&key, chord_release_key(&release_now)) {
+                                    // Paste-on-release only when armed by the
+                                    // main chord (walk-key releases must never paste)
+                                    if !paste_armed.load(Ordering::SeqCst) {
+                                        return;
+                                    }
+                                    paste_armed.store(false, Ordering::SeqCst);
                                     // Paste whenever the bezel is open — query the
                                     // window directly instead of trusting a flag
                                     // that only one code path updates. Throttle so
@@ -517,7 +525,7 @@ pub fn run() {
                 .collect();
 
                 let register_errors: Vec<String> = {
-                    let shortcuts_for_handler = shortcuts.clone();
+                    let _shortcuts_for_handler = shortcuts.clone();
                     let mut errors = Vec::new();
                     app.handle().plugin(
                         tauri_plugin_global_shortcut::Builder::new()
@@ -569,6 +577,7 @@ pub fn run() {
                                                 // no set_focus: the bezel is an overlay; it
                                                 // must never steal focus (dictation et al.)
                                                 overlay_visible.store(true, Ordering::SeqCst);
+                                                paste_armed.store(true, Ordering::SeqCst);
                                             }
                                         }
                                         _ => {}
