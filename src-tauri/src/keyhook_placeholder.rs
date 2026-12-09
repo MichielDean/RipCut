@@ -79,6 +79,19 @@ pub mod vk {
         matches!(vk, SHIFT_L | SHIFT_R | CTRL_L | CTRL_R | ALT_L | ALT_R | LWIN | 56 | 59)
     }
 
+    pub const A: u32 = 0x41;
+    pub const Z: u32 = 0x5A;
+    pub const N0: u32 = 0x30;
+    pub const N9: u32 = 0x39;
+
+    pub fn digit(vk: u32) -> Option<u32> {
+        if (N0..=N9).contains(&vk) {
+            Some(vk - N0)
+        } else {
+            None
+        }
+    }
+
     /// Translate a mac hardware keycode into the simplified vk space.
     pub fn mac_keycode_to_vk(code: u16) -> u32 {
         match code {
@@ -107,7 +120,7 @@ pub mod vk {
                     (38, 'j'), (40, 'k'), (45, 'n'), (46, 'm'),
                 ];
                 if let Some((_, ch)) = ansi.iter().find(|(c, _)| *c == code) {
-                    (*ch as u32).to_ascii_uppercase()
+                    ((*ch as u8) + b'A' - b'a') as u32
                 } else {
                     0
                 }
