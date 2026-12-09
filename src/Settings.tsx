@@ -20,6 +20,7 @@ export default function SettingsPage() {
   const [startMinimized, setStartMinimized] = useState(false);
   const [movePastedToTop, setMovePastedToTop] = useState(true);
   const [status, setStatus] = useState("");
+  const [updateStatus, setUpdateStatus] = useState("");
 
   useEffect(() => {
     document.body.classList.add("settings-open");
@@ -38,6 +39,23 @@ export default function SettingsPage() {
       })
       .catch(() => setStatus("failed to load settings"));
   }, []);
+
+  const checkUpdate = async () => {
+    setUpdateStatus("Checking for updates…");
+    try {
+      const version = await invoke<string>("check_update");
+      if (version) {
+        setUpdateStatus(
+          `Version ${version} available — installing now. The app will restart.`,
+        );
+        await invoke("install_update");
+      } else {
+        setUpdateStatus("RipCut is up to date.");
+      }
+    } catch (error) {
+      setUpdateStatus(`Update check failed: ${String(error)}`);
+    }
+  };
 
   const save = async () => {
     try {
@@ -113,6 +131,11 @@ export default function SettingsPage() {
           onChange={(e) => setMovePastedToTop(e.target.checked)}
         />
         Move pasted item to top of history
+      </label>
+
+      <label className="check">
+        <button onClick={checkUpdate}>Check for updates</button>
+        {updateStatus && <div className="status">{updateStatus}</div>}
       </label>
       </div>
       <div className="actions">
