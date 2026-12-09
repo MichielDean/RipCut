@@ -42,19 +42,158 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
+#[cfg(target_os = "macos")]
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+
 use state::AppState;
 use settings::Settings;
+
+#[cfg(target_os = "macos")]
+use serde_json::json;
 
 const VIEW_EVENT: &str = "view-updated";
 const SHOW_EVENT: &str = "bezel-show";
 const STEP_EVENT: &str = "bezel-step";
 const PASTE_EVENT: &str = "paste-selected";
 
-fn emit_view(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
+pub(crate) fn emit_view(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     if let Some(window) = app.get_webview_window("main") {
         // The bezel is a fixed overlay: always centered before becoming visible
         let _ = window.center();
         let _ = window.emit(VIEW_EVENT, state.view());
+    }
+}
+
+/// Managed handle to the paste-bridge trigger channel; the focused bezel's
+/// Enter (mac) and the e2e server both send through it.
+pub struct PasteTx(pub Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>);
+
+/// Runs a window operation on the main thread. macOS HIToolbox (TSM input
+/// source queries during show/hide/focus) asserts the main queue and
+/// segfaults when those run from a worker thread.
+#[cfg(target_os = "macos")]
+fn with_main_window<F>(app: &tauri::AppHandle<tauri::Wry>, op: &'static str, run: F)
+where
+    F: FnOnce(tauri::WebviewWindow<tauri::Wry>) + Send + 'static,
+{
+    if let Some(window) = app.get_webview_window("main") {
+        if let Err(e) = app.run_on_main_thread(move || run(window)) {
+            log::error!("main-thread {op} failed: {e}");
+        }
+    }
+}
+
+/// E2E command server, mac only (see the gating comment in run()).
+/// Commands (one per line):
+///   SHOW | BACK | FORWARD | PASTE | ABORT | HIDE | VIEW | SEARCH <text>
+#[cfg(target_os = "macos")]
+fn e2e_server(
+    app: tauri::AppHandle<tauri::Wry>,
+    overlay_visible: Arc<AtomicBool>,
+    paste_armed: Arc<AtomicBool>,
+    paste_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>,
+) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = match std::net::TcpListener::bind(("127.0.0.1", 45722)) {
+        Ok(l) => l,
+        Err(e) => {
+            log::error!("e2e server bind failed: {e}");
+            return;
+        }
+    };
+    for stream in listener.incoming().flatten() {
+        let app = app.clone();
+        let overlay_visible = overlay_visible.clone();
+        let paste_armed = paste_armed.clone();
+        let paste_tx = paste_tx.clone();
+        std::thread::spawn(move || {
+            let mut writer = match stream.try_clone() {
+                Ok(w) => w,
+                Err(_) => return,
+            };
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                let cmd = line.trim().to_string();
+                log::info!("e2e cmd: {cmd}");
+                let state: tauri::State<AppState> = app.state();
+                match cmd.split_once(' ').unwrap_or((cmd.as_str(), "")) {
+                    ("SHOW", _) => {
+                        emit_view(&app, &state);
+                        with_main_window(&app, "show", |window| {
+                            window.center().ok();
+                            window.show().ok();
+                            window.set_focus().ok();
+                        });
+                        overlay_visible.store(true, Ordering::SeqCst);
+                        paste_armed.store(true, Ordering::SeqCst);
+                        let _ = writeln!(writer, "ok");
+                    }
+                    ("BACK", _) | ("FORWARD", _) => {
+                        if cmd.starts_with("FORWARD") {
+                            state.step_forward();
+                        } else {
+                            state.step_back();
+                        }
+                        emit_view(&app, &state);
+                        let _ = writeln!(writer, "ok");
+                    }
+                    ("PASTE", _) => {
+                        if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
+                            let _ = tx.send(());
+                        }
+                        let _ = writeln!(writer, "ok");
+                    }
+                    ("ABORT", _) => {
+                        paste_armed.store(false, Ordering::SeqCst);
+                        with_main_window(&app, "abort-hide", |window| {
+                            let _ = window.hide();
+                        });
+                        overlay_visible.store(false, Ordering::SeqCst);
+                        state::debug_file_log(&app, "e2e abort -> hide bezel");
+                        let _ = writeln!(writer, "ok");
+                    }
+                    ("HIDE", _) => {
+                        with_main_window(&app, "hide", |window| {
+                            let _ = window.hide();
+                        });
+                        overlay_visible.store(false, Ordering::SeqCst);
+                        let _ = writeln!(writer, "ok");
+                    }
+                    ("SEARCH", text) => {
+                        let _ = state.toggle_search();
+                        for c in text.chars() {
+                            let _ = state.push_search_char(c);
+                        }
+                        with_main_window(&app, "search-show", |window| {
+                            window.center().ok();
+                            window.show().ok();
+                            window.set_focus().ok();
+                        });
+                        overlay_visible.store(true, Ordering::SeqCst);
+                        paste_armed.store(true, Ordering::SeqCst);
+                        emit_view(&app, &state);
+                        let _ = writeln!(writer, "ok");
+                    }
+                    ("VIEW", _) => {
+                        let view = state.view();
+                        let visible = app
+                            .get_webview_window("main")
+                            .map(|w| w.is_visible().unwrap_or(false))
+                            .unwrap_or(false);
+                        let json = json!({
+                            "visible": visible,
+                            "view": view,
+                        });
+                        let _ = writeln!(writer, "{json}");
+                    }
+                    _ => {
+                        let _ = writeln!(writer, "unknown");
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -133,6 +272,39 @@ fn install_panic_logging() {
 
 pub fn run() {
     install_panic_logging();
+    // E2E helper: report Accessibility trust for THIS binary and exit.
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|arg| arg == "--e2e-trusted") {
+        let trusted = unsafe { AXIsProcessTrusted() };
+        println!("trusted={}", trusted);
+        std::process::exit(0);
+    }
+    // Shows the console Accessibility prompt ("RipCut would like to control
+    // this computer") — the one grant a fresh build cannot do without a
+    // single human Allow click on the Mac.
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|arg| arg == "--e2e-prompt") {
+        keyhook::accessibility_prompt();
+        std::process::exit(0);
+    }
+    // E2E diagnostic trace: record the raw argv of every helper invocation so
+    // a fall-through to the full app is explainable from logs alone.
+    if std::env::args().any(|a| a.starts_with("--e2e")) {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(
+            std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join("ripcut/e2e-args.txt"))
+                .unwrap_or_else(|| std::path::PathBuf::from("/tmp/ripcut-e2e-args.txt")),
+        ) {
+            let _ = writeln!(
+                f,
+                "[{}] {:?} exe={:?}",
+                chrono::Local::now().format("%H:%M:%S%.3f"),
+                std::env::args().collect::<Vec<String>>(),
+                std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            );
+        }
+    }
     // SSH-testable integration mode: no GUI, no display required.
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest::run_selftest());
@@ -144,19 +316,32 @@ pub fn run() {
         keyhook::vk::post_chord(chord.trim_start_matches("--e2e-chord="));
         std::process::exit(0);
     }
+    // Modifier helpers: the harness controls which chord is held, e.g.
+    //   --e2e-holdpress=Ctrl+Shift   --e2e-modup=Shift+Ctrl
+    // (order matters: the worker fires chord-release on the ctrl/cmd keyup)
     #[cfg(target_os = "macos")]
-    if std::env::args().any(|arg| arg == "--e2e-holdpress") {
-        keyhook::vk::holdpress("Cmd+Shift");
+    if let Some(arg) = std::env::args().find(|a| a.starts_with("--e2e-holdpress")) {
+        let mods = arg.split_once('=').map(|(_, v)| v).unwrap_or("");
+        keyhook::vk::holdpress(mods);
         std::process::exit(0);
     }
     #[cfg(target_os = "macos")]
-    if std::env::args().any(|arg| arg == "--e2e-modup") {
-        keyhook::vk::modup("Cmd+Shift");
+    if let Some(arg) = std::env::args().find(|a| a.starts_with("--e2e-modup")) {
+        let mods = arg.split_once('=').map(|(_, v)| v).unwrap_or("");
+        keyhook::vk::modup(mods);
         std::process::exit(0);
     }
     #[cfg(target_os = "macos")]
     if let Some(key) = std::env::args().filter(|a| a.starts_with("--e2e-tap=")).next() {
         keyhook::vk::tap_keycode((key.trim_start_matches("--e2e-tap=").parse::<i64>().unwrap_or(0)) as u16);
+        std::process::exit(0);
+    }
+    // Taps a key WITH modifier flags, e.g. --e2e-tap-in=Ctrl+Shift+123 (left
+    // arrow under a held chord) — the flag mask must be correct for the
+    // global-shortcut layer (Carbon) to match registered hotkeys.
+    #[cfg(target_os = "macos")]
+    if let Some(arg) = std::env::args().filter(|a| a.starts_with("--e2e-tap-in=")).next() {
+        keyhook::vk::tap_key_in(arg.trim_start_matches("--e2e-tap-in="));
         std::process::exit(0);
     }
     // Keyboard hook installs before Tauri machinery. Daemon mode (default):
@@ -199,6 +384,7 @@ pub fn run() {
         )
         .setup(move |app| {
             let app_handle = app.handle().clone();
+            app.manage(PasteTx(paste_tx.clone()));
 
             // Settings: loaded before anything they configure
             let settings_path = settings::settings_path(&app_handle);
@@ -212,6 +398,19 @@ pub fn run() {
             let hotkey_desc = settings.hotkey.clone();
             
             let _shortcut = settings.shortcut();
+
+            // Accessibility: report trust; the grant is raised via System
+            // Settings (+ > /Applications/RipCut.app). The in-process
+            // AXIsProcessTrustedWithOptions prompt crashes inside
+            // HIServices/objc in this Tauri context — don't call it.
+            #[cfg(target_os = "macos")]
+            {
+                let trusted = unsafe { AXIsProcessTrusted() };
+                state::debug_file_log(&app_handle, &format!("setup: trusted={trusted}"));
+                if !trusted {
+                    log::warn!("not Accessibility-trusted; keyboard events will be dropped until granted");
+                }
+            }
             app.manage(settings.clone());
 
             // Deterministic mode check: what URL is the webview actually wired to?
@@ -450,18 +649,38 @@ pub fn run() {
                                 );
                                 // hide first so focus returns to the app the
                                 // user came from, then send Ctrl+V there
+                                #[cfg(target_os = "macos")]
+                                with_main_window(&app_handle, "bridge-hide", |window| {
+                                    let _ = window.hide();
+                                });
+                                #[cfg(not(target_os = "macos"))]
                                 if let Some(window) = app_handle.get_webview_window("main") {
                                     let _ = window.hide();
                                 }
                                 write_selected_item(&app_handle, &item);
+                                // the paste simulation itself: mac runs it on
+                                // the main thread (enigo touches HIToolbox
+                                // input-source state, which asserts the main
+                                // queue and segfaults from a worker thread)
+                                #[cfg(target_os = "macos")]
+                                {
+                                    use std::sync::mpsc;
+                                    let (tx, rx) = mpsc::channel::<Result<(), String>>();
+                                    if let Err(e) = app_handle.run_on_main_thread(move || {
+                                        let _ = tx.send(simulate_paste());
+                                    }) {
+                                        log::error!("main-thread paste hop failed: {e}");
+                                    }
+                                    let result = rx.recv().unwrap_or_else(|e| Err(format!("paste recv: {e}")));
+                                    state::debug_file_log(
+                                        &app_handle,
+                                        &format!("bridge: clipboard write done, pasting: {result:?}"),
+                                    );
+                                }
+                                #[cfg(target_os = "windows")]
                                 state::debug_file_log(
                                     &app_handle,
-                                    &format!("bridge: clipboard write done, pasting: {:?}", (|| {
-                                        #[cfg(target_os = "windows")]
-                                        { restore_and_send_ctrl_v() }
-                                        #[cfg(not(target_os = "windows"))]
-                                        { simulate_paste() }
-                                    })()),
+                                    &format!("bridge: clipboard write done, pasting: {:?}", restore_and_send_ctrl_v()),
                                 );
                                 let _ = app_handle.emit(PASTE_EVENT, ());
                                 if app_handle
@@ -474,6 +693,11 @@ pub fn run() {
                             }
                             None => {
                                 log::warn!("paste bridge: nothing selected");
+                                #[cfg(target_os = "macos")]
+                                with_main_window(&app_handle, "bridge-hide-none", |window| {
+                                    let _ = window.hide();
+                                });
+                                #[cfg(not(target_os = "macos"))]
                                 if let Some(window) = app_handle.get_webview_window("main") {
                                     let _ = window.hide();
                                 }
@@ -483,6 +707,11 @@ pub fn run() {
                     }
                 });
             }
+
+            // e2e server copies (taken before the handler moves the arcs)
+            #[cfg(target_os = "macos")]
+            let (e2e_overlay, e2e_paste_armed, e2e_paste_tx) =
+                (overlay_visible.clone(), paste_armed.clone(), paste_tx.clone());
 
             // Global shortcuts: main chord (show/cycle), walk-back, walk-forward
             {
@@ -552,8 +781,14 @@ pub fn run() {
                                                 let _ = window.emit(SHOW_EVENT, ());
                                                 emit_view(app, &state);
                                                 window.show().ok();
-                                                // no set_focus: the bezel is an overlay; it
-                                                // must never steal focus (dictation et al.)
+                                                // no set_focus on windows: the bezel is an
+                                                // overlay; it must never steal focus.
+                                                // On mac the bezel is FOCUSED (Flycut
+                                                // model): the webview owns bezel keys
+                                                // because this machine's CGEventTap
+                                                // never delivers keyboard events.
+                                                #[cfg(target_os = "macos")]
+                                                window.set_focus().ok();
                                                 overlay_visible.store(true, Ordering::SeqCst);
                                                 paste_armed.store(true, Ordering::SeqCst);
                                             }
@@ -714,6 +949,24 @@ pub fn run() {
                 });
             }
 
+            // E2E driver: a loopback-only command server that exercises the
+            // same bezel code paths the keyboard would. macOS event taps
+            // never deliver keyboard events from synthetic CGEvent posts on
+            // this machine (verified via ripcut-tap.log), and Carbon
+            // hotkeys do not fire for them either — so over SSH the harness
+            // cannot drive hotkeys. Gated by a marker file, loopback only.
+            #[cfg(target_os = "macos")]
+            if std::env::var_os("HOME")
+                .map(|h| std::path::PathBuf::from(h).join("ripcut/.e2e"))
+                .map(|p| p.exists())
+                .unwrap_or(false)
+            {
+                log::info!("e2e server starting on 127.0.0.1:45722");
+                std::thread::spawn(move || e2e_server(
+                    app_handle, e2e_overlay, e2e_paste_armed, e2e_paste_tx,
+                ));
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -721,6 +974,12 @@ pub fn run() {
             settings::suspend_global_hotkeys,
             settings::resume_global_hotkeys,
             state::cancel_bezel,
+            state::bezel_step,
+            state::bezel_jump,
+            state::bezel_search_toggle,
+            state::bezel_search_char,
+            state::bezel_search_back,
+            state::paste_selected,
             settings::get_settings,
             settings::update_settings,
         ])

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -22,10 +22,58 @@ export interface StoreView {
 
 export default function App() {
   const [view, setView] = useState<StoreView | null>(null);
+  const viewRef = useRef<StoreView | null>(null);
+  viewRef.current = view;
 
   if (getCurrentWebviewWindow().label === "settings") {
     return <SettingsPage />;
   }
+
+  useEffect(() => {
+    // Focused bezel (mac, Flycut model): the webview owns bezel keys while
+    // focused. Mapping mirrors the windows worker-tap behavior.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const send = (cmd: string, args?: Record<string, unknown>) => {
+        e.preventDefault();
+        invoke(cmd, args ?? {}).catch(() => {});
+      };
+      switch (e.key) {
+        case "Escape":
+          send("cancel_bezel");
+          return;
+        case "ArrowUp":
+        case "ArrowRight":
+          send("bezel_step", { direction: "forward" });
+          return;
+        case "ArrowDown":
+        case "ArrowLeft":
+          send("bezel_step", { direction: "back" });
+          return;
+        case "Enter":
+          send("paste_selected");
+          return;
+        case "Tab":
+          send("bezel_search_toggle");
+          return;
+        case "Backspace":
+          send("bezel_search_back");
+          return;
+        default:
+          if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            const searching = viewRef.current?.searching === true;
+            if (/[0-9]/.test(e.key) && !searching) {
+              send("bezel_jump", { digit: Number(e.key) });
+            } else if (searching) {
+              send("bezel_search_char", { ch: e.key });
+            }
+          }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
 
   useEffect(() => {
     const unlisteners: Array<() => void> = [];
