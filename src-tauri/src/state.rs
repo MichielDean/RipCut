@@ -611,6 +611,60 @@ pub fn cancel_bezel(app: AppHandle) {
     }
 }
 
+// ── Flycut-style focused bezel: the WEBVIEW owns bezel keys while focused ──
+// The frontend dispatches these on keydown; each mirrors the worker-tap
+// behavior so mac and windows keep one shared store implementation.
+
+#[tauri::command]
+pub fn bezel_step(app: AppHandle, direction: String) {
+    let state: tauri::State<AppState> = app.state();
+    if direction == "forward" {
+        state.step_forward();
+    } else {
+        state.step_back();
+    }
+    crate::emit_view(&app, &state);
+}
+
+#[tauri::command]
+pub fn bezel_jump(app: AppHandle, digit: usize) {
+    let state: tauri::State<AppState> = app.state();
+    state.jump(digit);
+    crate::emit_view(&app, &state);
+}
+
+#[tauri::command]
+pub fn bezel_search_toggle(app: AppHandle) {
+    let state: tauri::State<AppState> = app.state();
+    let _ = state.toggle_search();
+    crate::emit_view(&app, &state);
+}
+
+#[tauri::command]
+pub fn bezel_search_char(app: AppHandle, ch: String) {
+    let state: tauri::State<AppState> = app.state();
+    if let Some(c) = ch.chars().next() {
+        let _ = state.push_search_char(c);
+    }
+    crate::emit_view(&app, &state);
+}
+
+#[tauri::command]
+pub fn bezel_search_back(app: AppHandle) {
+    let state: tauri::State<AppState> = app.state();
+    let _ = state.pop_search_char();
+    crate::emit_view(&app, &state);
+}
+
+/// Enter in the focused bezel: paste through the shared bridge (clipboard
+/// write + paste simulation + hide). Identical to the chord-release path.
+#[tauri::command]
+pub fn paste_selected(paste: tauri::State<crate::PasteTx>) {
+    if let Some(tx) = paste.0.lock().unwrap().as_ref() {
+        let _ = tx.send(());
+    }
+}
+
 /// Poll the clipboard for new text entries, deduplicating.
 pub fn watch_clipboard(app: AppHandle, event_name: &str) {
     use tauri_plugin_clipboard_manager::ClipboardExt;

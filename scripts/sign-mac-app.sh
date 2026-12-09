@@ -1,74 +1,60 @@
 #!/bin/bash
-# RipCut mac app: bundle + self-signed code-signing certificate (stable TCC
-# identity) + launch. Fully SSH-automatable; no GUI needed.
+# RipCut mac app: bundle + stable self-signed code-signing identity +
+# install to /Applications. Fully SSH-automatable; no GUI needed.
+# TCC keys Accessibility on this signing identity, so ONE human grant in
+# System Settings > Privacy & Security > Accessibility survives rebuilds.
 set -u
-KEYCHAIN_NAME="ripcut-dev.keychain"
-KEYCHAIN="$HOME/Library/Keychains/$KEYCHAIN_NAME"
+
 KC_PASSWORD="ripcut-dev-keychain"
-CERT_EMAIL="ripcut@local.dev"
 CERT_NAME="RipCut Dev"
-WORKDIR=$(mktemp -d)
+KC="$HOME/Library/Keychains/ripcut-dev.keychain-db"
 APP="/Applications/RipCut.app"
 SRC_EXE="$HOME/ripcut/src-tauri/target/release/ripcut"
 
 log() { printf '%s\n' "$*"; }
 
-# 1. keychain (script-controlled password, no GUI prompts)
-if [ ! -f "$KEYCHAIN" ]; then
-  security create-keychain -p "$KC_PASSWORD" "$KEYCHAIN_NAME" 2>/dev/null
-fi
-security unlock-keychain -p "$KC_PASSWORD" "$KEYCHAIN_NAME"
-security set-keychain-settings -t 3600 -u "$KEYCHAIN_NAME"
-log "keychain ready"
-# make it a default search path so codesign finds it
-security list-keychains | grep -q "$KEYCHAIN" &&
-  security list-keychains -d user -s "$KEYCHAIN" \
-    $(security list-keychains -d user | tr -d '"') || true
-security unlock-keychain -p "$KC_PASSWORD" "$KEYCHAIN_NAME"
+# 1. keychain
+[ -f "$KC" ] || security create-keychain -p "$KC_PASSWORD" ripcut-dev.keychain
+security unlock-keychain -p "$KC_PASSWORD" "$KC"
+security set-keychain-settings -t 3600 -u ripcut-dev.keychain
+# make it part of the default search path exactly once
+security list-keychains -d user | grep -q ripcut-dev.keychain &&
+  security list-keychains -d user \
+    -s "$KC" $(security list-keychains -d user | grep -v ripcut-dev | tr -d '"' | tr '\n' ' ')
 
-# 2. certificate (code signing, 10 years)
-if [ "$(security find-identity -v -p codesigning "$KEYCHAIN_NAME" 2>/dev/null | grep -cE "[0-9]+ valid identities found")" = "0" ]; then
-  cat > "$WORKDIR/openssl.cnf" << "CNF"
+# 2. cert: create it fresh each run ONLY when absent (LibreSSL-safe:
+# explicit OIDs, because this mac's LibreSSL 3.3 fails on the name "codeSigning")
+if ! security find-certificate -c "$CERT_NAME" "$KC" >/dev/null 2>&1; then
+  WORK=$(mktemp -d)
+  cat > "$WORK/ext.cnf" <<'CNF'
 [req]
-distinguished_name = dn
-x509_extensions = v3_req
+distinguished_name = req_d
 prompt = no
-[dn]
+[req_d]
 CN = RipCut Dev
 O = RipCut
-[v3_req]
-extendedKeyUsage = codeSigning, digitalSignature
+[ v3_req ]
+extendedKeyUsage = 1.3.6.1.5.5.7.3.3, 1.3.6.1.5.5.7.3.1
 keyUsage = digitalSignature, keyCertSign
 basicConstraints = critical, CA:FALSE
 CNF
-  openssl genrsa -out "$WORKDIR/ripcut.key" 2048 2>/dev/null
-  openssl req -new -x509 -key "$WORKDIR/ripcut.key" -out "$WORKDIR/ripcut.cer" \
-    -days 3650 -config "$WORKDIR/openssl.cnf" -subj "/CN=$CERT_NAME/O=RipCut" \
-    2>/dev/null
-  openssl pkcs12 -export -out "$WORKDIR/ripcut.p12" \
-    -inkey "$WORKDIR/ripcut.key" -in "$WORKDIR/ripcut.cer" \
-    -name "$CERT_NAME" -passout pass:ripcut-p12 2>/dev/null
-  security import "$WORKDIR/ripcut.p12" -k "$KEYCHAIN_NAME" \
-    -P "ripcut-p12" -T /usr/bin/codesign
-  # allow codesign to use the key without prompting
+  /usr/bin/openssl req -new -x509 -key "$WORK/k.pem" -out "$WORK/c.pem" \
+    -days 3650 -config "$WORK/ext.cnf" -extensions v3_req
+  /usr/bin/openssl pkcs12 -export -out "$WORK/c.p12" \
+    -inkey "$WORK/k.pem" -in "$WORK/c.pem" -name "$CERT_NAME" \
+    -passout pass:ripcut-p12
+  security unlock-keychain -p "$KC_PASSWORD" "$KC"
+  security import "$WORK/c.p12" -k "$KC" -P ripcut-p12 -T /usr/bin/codesign
   security set-key-partition-list -S apple-tool:,apple: \
-    -k "$KC_PASSWORD" "$KEYCHAIN_NAME" > /dev/null 2>&1
-  # codeSigning EKU makes find-identity list it as codesigning-valid
-  log "certificate created"
+    -k "$KC_PASSWORD" "$KC" > /dev/null 2>&1
+  log "cert created inside keychain $KC"
+  rm -rf "$WORK"
 fi
-security list-keychains -d user |
-  grep -q "$KEYCHAIN" || {
-    security list-keychains -d user -s "$KEYCHAIN" \
-      "/Users/user/Library/Keychains/login.keychain-db"
-  }
-log "identities: $(security find-identity -v -p codesigning "$KEYCHAIN_NAME" 2>&1 | grep -c valid identities found)"
-
 
 # 3. bundle
-mkdir -p "$APP/Contents/MacOS" 2>/dev/null || {
-  sudo mkdir -p "$APP/Contents/MacOS" 2>/dev/null || true
-}
-cp "$SRC_EXE" "$APP/Contents/MacOS/RipCut" || exit 1
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS"
+cp "$SRC_EXE" "$APP/Contents/MacOS/RipCut"
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0">
@@ -82,13 +68,14 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-# 4. sign with the stable identity
-codesign --force --sign "$CERT_NAME" --keychain "$KEYCHAIN_NAME" "$APP" 2>&1 | head -2
-codesign -dv "$APP" 2>&1 | grep -iE "Authority|Identifier" | head -4
+# 4. sign with the stable identity (trust settings are NOT required here;
+# an unlocked keychain is enough, which keeps this fully non-interactive)
+security unlock-keychain -p "$KC_PASSWORD" "$KC"
+codesign --force --sign "$CERT_NAME" --keychain "$KC" "$APP" 2>&1 | head -2
+codesign -dv "$APP" 2>&1 | grep -iE "Authority|Identifier" | head -2
 
-# 5. launch (TCC prompt fires here if permission not yet granted)
+# 5. launch through the GUI session (open, not a direct spawn)
 open "$APP"
 sleep 5
-pgrep -x RipCut | head -1 >/dev/null && log "RipCut running" || log "RipCut NOT running"
-log "done — if prompted on screen, click Allow / Open"
-rm -rf "$WORKDIR"
+pgrep -x RipCut >/dev/null && log "RipCut running from $APP" || log "RipCut NOT running"
+log "done — grant once in System Settings > Privacy & Security > Accessibility"
