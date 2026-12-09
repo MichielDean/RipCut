@@ -8,9 +8,8 @@
 use std::sync::mpsc;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::Input::KeyboardAndMouse::KBDLLHOOKSTRUCT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK, HOOKPROC, MSG,
+    CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT, MSG,
     WH_KEYBOARD_LL,
 };
 
@@ -51,10 +50,8 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     let (tx, rx) = mpsc::channel::<KeyEvent>();
     unsafe {
         SENDER = Some(tx);
-        let hook: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(HOOKPROC), None, 0);
-        if hook.is_err() {
-            return Err(format!("SetWindowsHookExW failed: {:?}", hook.err()));
-        }
+        let hook: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(raw_callback), None, 0)
+            .map_err(|e| format!("SetWindowsHookExW failed: {e}"))?;
         let mut message = MSG::default();
         while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}
     }
