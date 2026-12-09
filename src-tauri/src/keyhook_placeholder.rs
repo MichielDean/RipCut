@@ -151,7 +151,7 @@ pub mod vk {
             if i + 1 < parts.len() {
                 let vk = translate(part);
                 if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
-                    source.as_consume_Type(),
+                    source,
                 ) {
                     e.post(core_graphics::event::CGEventTapLocation::HID);
                 }
