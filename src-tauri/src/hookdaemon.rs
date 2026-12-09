@@ -124,3 +124,9 @@ fn main() {
     #[cfg(target_os = "windows")]
     win_impl::run();
 }
+
+// Non-windows stub so the lib target compiles everywhere.
+#[cfg(not(target_os = "windows"))]
+pub mod inapp {
+    pub fn run(_forward: Box<dyn Fn(bool, u32) + Send + 'static>) {}
+}
