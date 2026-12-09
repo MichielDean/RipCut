@@ -264,11 +264,10 @@ pub mod vk {
 
         let key = CFString::new("AXTrustedCheckOptionPrompt");
         let value = CFBoolean::true_value();
-        let options = CFDictionary::from_CFType_pairs(&[(key, value)]);
-
         unsafe {
+            let options_ref = &options;
             let _ = AXIsProcessTrustedWithOptions(
-                options.as_void_ptr() as *const std::ffi::c_void,
+                options_ref as *const _ as *const std::ffi::c_void,
             );
         }
     }
