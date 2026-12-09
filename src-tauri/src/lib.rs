@@ -337,6 +337,13 @@ pub fn run() {
                                             && shift_held.load(Ordering::SeqCst);
                                         if chord {
                                             log::debug!("chord+space -> abort bezel");
+                                            state::debug_file_log(
+                                                &app_handle,
+                                                "chord+space -> abort bezel",
+                                            );
+                                            // disarm: the upcoming modifier release
+                                            // must NOT paste an aborted selection
+                                            paste_armed.store(false, Ordering::SeqCst);
                                             if let Some(window) =
                                                 app_handle.get_webview_window("main")
                                             {
