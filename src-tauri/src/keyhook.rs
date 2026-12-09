@@ -9,7 +9,8 @@ use std::sync::mpsc;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT,
+    CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK, HWND,
+    KBDLLHOOKSTRUCT,
     KBDLLHOOKSTRUCT_FLAGS, MSG, WH_KEYBOARD_LL,
 };
 
@@ -41,23 +42,34 @@ unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM
 
 const HOOKPROC: unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT = raw_callback;
 
-/// Installs the keyboard hook and pumps messages on the calling thread
-/// (blocks forever). Events are forwarded to the returned receiver.
-/// Injected keys (our own paste simulation) are filtered out.
+/// Installs the keyboard hook on a dedicated pump thread and returns
+/// immediately. Events are forwarded to the returned receiver.
+/// Injected keys (our own paste simulation) are forwarded like the rest.
 pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
-    use windows::Win32::Foundation::HWND;
-
     let (tx, rx) = mpsc::channel::<KeyEvent>();
-    unsafe {
+    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+
+    std::thread::spawn(move || unsafe {
         SENDER = Some(tx);
-        let hook: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(raw_callback), None, 0)
-            .map_err(|e| format!("SetWindowsHookExW failed: {e}"))?;
-        let mut message = MSG::default();
-        while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}
-    }
+        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(raw_callback), None, 0) {
+            Ok(_hook) => {
+                // _hook must stay bound for this thread's lifetime: the
+                // hook lives exactly as long as its installing thread.
+                let _ = ready_tx.send(Ok(()));
+                log::info!("keyboard hook installed, pumping messages");
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(format!("SetWindowsHookExW failed: {e}")));
+            }
+        }
+    });
+    ready_rx
+        .recv()
+        .map_err(|_| "hook thread ended before install".to_string())??;
     Ok(rx)
 }
-
 /// Virtual-key classification used by the event handler.
 pub mod vk {
     pub const SHIFT_L: u32 = 0xA0;
