@@ -252,6 +252,7 @@ pub fn run() {
                     let on_event = move |event: Event| {
                         match event.event_type {
                             EventType::KeyPress(key) => {
+                                #[cfg(debug_assertions)]
                                 state::debug_file_log(
                                     &app_handle,
                                     &format!("keypress event: {key:?}"),
@@ -512,6 +513,7 @@ pub fn run() {
                                         .map(|window| window.is_visible().unwrap_or(false))
                                         .unwrap_or(false);
                                     let _ = visible;
+                                    #[cfg(debug_assertions)]
                                     state::debug_file_log(
                                         &app_handle,
                                         &format!("release: chord modifier; bezel-visible={}", visible),
