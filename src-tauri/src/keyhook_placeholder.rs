@@ -1,4 +1,4 @@
-//! macOS keyhook: CGEventTap listening for keyboard events. Requires
+//! macOS keyhook: CGEventTap listening for keyboard events Requires
 //! Accessibility permission (granted on the test Mac).
 
 use std::sync::mpsc;
@@ -41,12 +41,13 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                 None
             },
         )
-        .map_err(|_| "CGEventTap::new failed (Accessibility permission?)".to_string())?;
+        .map_err(|_| "CGEventTap::new failed (Accessibility permission?)".to_string())
+            .expect("CGEventTap::new failed");
 
         let runloop_source = event_tap
             .mach_port
             .create_runloop_source(0)
-            .map_err(|_| "create_runloop_source failed".to_string())?;
+            .expect("create_runloop_source failed");
         CFRunLoop::get_current().add_source(&runloop_source, kCFRunLoopCommonModes);
         event_tap.enable();
 
