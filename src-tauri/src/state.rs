@@ -14,8 +14,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(400);
 
 pub const DEBUG_LOG_FILE: &str = "ripcut-debug.log";
 
-/// Appends to a plain file next to the stores so diagnostics survive even
-/// when the log plugin cannot create its directory.
+/// Debug-file no-op guard: kept for readability in callers.
+pub fn debug_file_log_enabled() -> bool {
+    true
+}
 pub fn debug_file_log(app: &AppHandle, message: &str) {
     use std::io::Write;
 
