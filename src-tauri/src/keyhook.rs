@@ -56,12 +56,19 @@ const HOOKPROC: unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT = raw_
 /// immediately. Events are forwarded to the returned receiver.
 /// Injected keys (our own paste simulation) are forwarded like the rest.
 pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+
     let (tx, rx) = mpsc::channel::<KeyEvent>();
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
 
     std::thread::spawn(move || unsafe {
         SENDER = Some(tx);
-        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(raw_callback), None, 0) {
+        match SetWindowsHookExW(
+            WH_KEYBOARD_LL,
+            Some(raw_callback),
+            GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?,
+            0,
+        ) {
             Ok(_hook) => {
                 // _hook must stay bound for this thread's lifetime: the
                 // hook lives exactly as long as its installing thread.
