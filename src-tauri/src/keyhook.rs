@@ -21,7 +21,16 @@ pub struct KeyEvent {
 static mut SENDER: Option<mpsc::Sender<KeyEvent>> = None;
 
 unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    log::debug!("hook callback entered code={code} wp={:x}", wparam.0);
+    {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(
+            std::env::var_os("APPDATA")
+                .map(|p| std::path::PathBuf::from(p).join("app.ripcut.desktop").join("hook-cb.log"))
+                .unwrap_or_else(|| std::path::PathBuf::from("hook-cb.log")),
+        ) {
+            let _ = writeln!(f, "cb code={code} wp={:x} t={:?}", wparam.0, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()));
+        }
+    }
     if code as u32 == HC_ACTION {
         let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
         log::debug!("hook cb code={code} vk={:x} flags={:x}", kb.vkCode, kb.flags.0);
