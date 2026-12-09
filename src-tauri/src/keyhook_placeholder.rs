@@ -14,16 +14,15 @@ pub struct KeyEvent {
     pub vk: u32,
 }
 
-/// Installs the event tap and pumps the run loop on a detached thread.
-/// Forwards keydown/keyup/flags-changed events to the receiver.
+/// Installs the event tap on a dedicated thread whose own run loop pumps the
+/// tap's mach-port source (SkyLight delivers tap data to that run loop; it
+/// must not run on the app's main/AppKit thread — a main-thread tap crashed
+/// inside SkyLight processEventTapData on macOS 27.2.1).
 pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     let (tx, rx) = mpsc::channel::<KeyEvent>();
 
-    // Attach + pump the tap on the SAME thread: the runloop source belongs to
-    // the thread that runs it. Creating the tap on the caller thread but
-    // running a fresh thread's runloop delivered nothing.
-    let handle = std::thread::Builder::new().name("keyhook-tap".into()).spawn(move || {
-        let event_tap = match CGEventTap::new(
+    std::thread::spawn(move || {
+        let event_tap = CGEventTap::new(
             CGEventTapLocation::Session,
             CGEventTapPlacement::HeadInsertEventTap,
             CGEventTapOptions::ListenOnly,
@@ -37,40 +36,26 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                     event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
                 let _ = tx.send(KeyEvent {
                     is_press: matches!(event_type, CGEventType::KeyDown),
-                    vk: vk::mac_keycode_to_vk(keycode as u16),
+                    vk: keycode as u32,
                 });
                 None
             },
-        ) {
-            Ok(tap) => tap,
-            Err(_) => {
-                eprintln!("keyhook: CGEventTap::new failed (accessibility permission?)");
-                return;
-            }
-        };
+        )
+        .map_err(|_| "CGEventTap::new failed (Accessibility permission?)".to_string())?;
 
-        let runloop_source = match event_tap.mach_port.create_runloop_source(0) {
-            Ok(source) => source,
-            Err(_) => {
-                eprintln!("keyhook: create_runloop_source failed");
-                return;
-            }
-        };
-        unsafe {
-            CFRunLoop::get_current().add_source(&runloop_source, kCFRunLoopCommonModes);
-        }
+        let runloop_source = event_tap
+            .mach_port
+            .create_runloop_source(0)
+            .map_err(|_| "create_runloop_source failed".to_string())?;
+        CFRunLoop::get_current().add_source(&runloop_source, kCFRunLoopCommonModes);
         event_tap.enable();
-        CFRunLoop::run_current();
-    })
-    .map_err(|e| format!("keyhook thread spawn failed: {e}"))?;
 
-    std::mem::forget(handle); // tap lives for the process lifetime, by design
+        CFRunLoop::run_current();
+    });
+
     Ok(rx)
 }
 
-/// Virtual-key classification. Mac hardware keycodes are translated into the
-/// same simplified space the Windows worker uses, so chord logic is shared.
-/// Command maps onto the ctrl slot (the mac chord uses Cmd, not Ctrl).
 pub mod vk {
     pub const SHIFT_L: u32 = 0xA0;
     pub const SHIFT_R: u32 = 0xA1;
