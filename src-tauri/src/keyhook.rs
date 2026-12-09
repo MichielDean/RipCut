@@ -40,33 +40,50 @@ unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM
     }
     CallNextHookEx(None, code as i32, wparam, lparam)
 }
-/// Installs the keyboard hook on the CALLING thread (the Tauri main thread,
-/// whose event loop pumps messages) and returns immediately.
-/// Events are forwarded to the returned receiver.
+/// Installs the keyboard hook on a dedicated thread that pumps messages
+/// (identical to the standalone hookstandalone.exe test, which is proven to
+/// receive events). Returns the receiver immediately.
 pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetMessageW;
 
     let (tx, rx) = mpsc::channel::<KeyEvent>();
+    let (ready_tx, ready_rx) = mpsc::channel::<bool>();
 
-    unsafe {
-        SENDER = Some(tx);
+    std::thread::spawn(move || unsafe {
         let hmod = GetModuleHandleW(None).unwrap_or_default();
-        let _hook: HHOOK = SetWindowsHookExW(
+        let hook: HHOOK = SetWindowsHookExW(
             WH_KEYBOARD_LL,
             Some(raw_callback),
             windows::Win32::Foundation::HINSTANCE(hmod.0),
             0,
         )
-        .map_err(|e| format!("SetWindowsHookExW failed: {e}"))?;
-        // _hook lives for the process lifetime; the main thread keeps pumping.
-        std::mem::forget(_hook);
-        log::info!("keyboard hook installed on main thread ok");
-    }
+        .unwrap_or_default();
+        let ok = !hook.is_invalid();
+        log::info!("keyboard hook install at-startup ok={ok}");
+        let _ = ready_tx.send(ok);
+        if !ok {
+            return;
+        }
+        std::mem::forget(hook);
+        let mut message = MSG::default();
+        let mut pumps = 0u32;
+        loop {
+            let r = GetMessageW(&mut message, HWND::default(), 0, 0);
+            pumps += 1;
+            if !r.as_bool() {
+                log::info!("hook pump exited after {pumps} messages");
+                break;
+            }
+        }
+    });
+    let _ = ready_rx.recv();
+    log::info!("keyboard hook install returned");
     Ok(rx)
 }
 /// Virtual-key classification used by the event handler.
-pub mod vk {
-    pub const SHIFT_L: u32 = 0xA0;
+pub mod vk {    pub const SHIFT_L: u32 = 0xA0;
     pub const SHIFT_R: u32 = 0xA1;
     pub const CTRL_L: u32 = 0xA2;
     pub const CTRL_R: u32 = 0xA3;
