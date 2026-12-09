@@ -253,7 +253,7 @@ pub mod vk {
     /// this computer") if the app is not yet trusted. The user clicks
     /// Allow/Enable in System Settings; no manual list editing needed.
     pub fn accessibility_prompt() {
-        #[link(name = "ApplicationServices")]
+        #[link(name = "ApplicationServices", kind = "framework")]
         extern "C" {
             fn AXIsProcessTrustedWithOptions(options: *const std::ffi::c_void) -> bool;
         }
