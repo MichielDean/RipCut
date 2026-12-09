@@ -59,7 +59,12 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
 /// Command maps onto the ctrl slot (the mac chord uses Cmd, not Ctrl).
 pub mod vk {
     pub const SHIFT_L: u32 = 0xA0;
-    pub const CMD_AS_CTRL: u32 = 0xA2; // command maps here
+    pub const SHIFT_R: u32 = 0xA1;
+    pub const CTRL_L: u32 = 0xA2; // command maps here on mac
+    pub const CTRL_R: u32 = 0xA3; // right command
+    pub const ALT_L: u32 = 0xA4; // option
+    pub const ALT_R: u32 = 0xA5; // right option
+    pub const LWIN: u32 = 0x5B;
     pub const LEFT: u32 = 0x25;
     pub const UP: u32 = 0x26;
     pub const RIGHT: u32 = 0x27;
@@ -71,8 +76,9 @@ pub mod vk {
     pub const SPACE: u32 = 0x20;
 
     pub fn is_modifier(vk: u32) -> bool {
-        matches!(vk, SHIFT_L | CMD_AS_CTRL | 0xA3 | 0xA4 | 0xA5 | 0x5B | 0x5C | 56 | 59)
+        matches!(vk, SHIFT_L | SHIFT_R | CTRL_L | CTRL_R | ALT_L | ALT_R | LWIN | 56 | 59)
     }
+}
 
     /// Translate a mac hardware keycode into the simplified vk space.
     pub fn mac_keycode_to_vk(code: u16) -> u32 {
