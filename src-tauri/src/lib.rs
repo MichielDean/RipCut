@@ -137,10 +137,10 @@ pub fn run() {
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest::run_selftest());
     }
-    // Keyboard hook FIRST, before any Tauri machinery: installs on a dedicated
-    // pumping thread (mirrors the proven standalone hook binary).
-    let hook_rx_preinstall = keyhook::install().ok();
+    // Keyboard hook installs before Tauri machinery: a pumping thread
+    // receives the raw (is_press, vk) stream and forwards it to the worker.
     let (event_tx, event_rx) = std::sync::mpsc::channel::<keyhook::KeyEvent>();
+    keyhook::install_forwards_to(&event_tx);
     let overlay_visible = Arc::new(AtomicBool::new(false));
     let paste_armed = Arc::new(AtomicBool::new(false));
     let paste_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>> =
@@ -207,39 +207,17 @@ pub fn run() {
             // Keyboard hook: installs a minimal low-level hook and a worker
             // that handles chord release + bezel keys (digits, F, S, Esc).
             {
-                // Bridge: hook events -> worker thread. The hook was installed
-                // at startup (run()); if that failed, retry here.
-                let event_tx_bridge = event_tx.clone();
-                let startup_rx = hook_rx_preinstall;
-                std::thread::spawn(move || {
-                    let rx: Option<std::sync::mpsc::Receiver<keyhook::KeyEvent>> = match startup_rx {
-                        Some(rx) => Some(rx),
-                        None => match keyhook::install() {
-                            Ok(rx) => Some(rx),
-                            Err(error) => {
-                                log::error!("keyboard hook install failed: {error}");
-                                None
-                            }
-                        },
-                    };
-                    if let Some(rx) = rx {
-                        while let Ok(event) = rx.recv() {
-                            let _ = event_tx_bridge.send(event);
-                        }
-                    }
-                });
-
-                // Worker: consumes hook events
                 let overlay_visible = overlay_visible.clone();
                 let paste_tx = paste_tx.clone();
                 let paste_armed = paste_armed.clone();
                 let app_handle = app_handle.clone();
+                let last_paste: Arc<Mutex<Option<std::time::Instant>>> =
+                    Arc::new(Mutex::new(None));
+                // event_rx from run() scope: consumed here (single receiver)
 
-                let overlay_visible = overlay_visible;
 
                 std::thread::spawn(move || {
-                    log::info!("keyboard worker thread started");
-                    state::debug_file_log(&app_handle, "keyboard worker online");
+                    let last_paste = last_paste;
                     let overlay_visible = overlay_visible;
                     let shift_held = Arc::new(AtomicBool::new(false));
                     let ctrl_held = Arc::new(AtomicBool::new(false));
@@ -249,7 +227,7 @@ pub fn run() {
                         #[cfg(debug_assertions)]
                         state::debug_file_log(
                             &app_handle,
-                            &format!("keypress event: press={} vk={vk:#x}", is_press),
+                            &format!("keypress event: press={} vk={vk:#06x}", is_press),
                         );
 
                         if keyhook::vk::is_modifier(vk) {
@@ -266,17 +244,13 @@ pub fn run() {
                             let is_ctrl_up = !is_press
                                 && (vk == keyhook::vk::CTRL_L || vk == keyhook::vk::CTRL_R);
                             let chord_uses_ctrl = is_ctrl_up
-                                && crate::state::debug_file_log_enabled();
+                                && app_handle
+                                    .state::<settings::Settings>()
+                                    .hotkey
+                                    .to_lowercase()
+                                    .split('+')
+                                    .any(|t| matches!(t.trim(), "ctrl" | "control" | "cmd" | "command"));
                             if !chord_uses_ctrl {
-                                return;
-                            }
-                            let uses_ctrl = app_handle
-                                .state::<settings::Settings>()
-                                .hotkey
-                                .to_lowercase()
-                                .split('+')
-                                .any(|t| matches!(t.trim(), "ctrl" | "control"));
-                            if !uses_ctrl {
                                 return;
                             }
                             state::debug_file_log(&app_handle, "chord ctrl released");
@@ -292,6 +266,26 @@ pub fn run() {
 
                         if !is_press {
                             return;
+                        }
+
+                        {
+                            #[cfg(debug_assertions)]
+                            state::debug_file_log(
+                                &app_handle,
+                                &format!("keypress event: press={} vk={vk:#06x}", is_press),
+                            );
+
+                            if vk == keyhook::vk::SPACE {
+                                state::debug_file_log(
+                                    &app_handle,
+                                    &format!(
+                                        "space keypress: ctrl={} shift={} overlay={}",
+                                        ctrl_held.load(Ordering::SeqCst),
+                                        shift_held.load(Ordering::SeqCst),
+                                        overlay_visible.load(Ordering::SeqCst)
+                                    ),
+                                );
+                            }
                         }
 
                         // Gate on the real window state, not a flag
@@ -400,8 +394,6 @@ pub fn run() {
                         }));
                     }
                 });
-
-                // keyboard hook installs on the main thread (see above)
             }
 
             // Paste bridge: on chord release, write the selected item and paste it.
