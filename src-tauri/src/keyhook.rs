@@ -23,14 +23,12 @@ pub struct KeyEvent {
 pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     let (tx, rx) = mpsc::channel::<KeyEvent>();
 
-    // The broker must own the port; retry briefly in case the previous app
-    // instance is dying and holds it.
-    let bound = std::thread::spawn(move || -> Result<(), String> {
-        let mut bound = false;
+    // The broker binds 127.0.0.1:45721 and streams daemon events into the
+    // app channel. It never returns: accept-loop for the app's lifetime.
+    std::thread::spawn(move || {
         for _ in 0..20 {
             match std::net::TcpListener::bind(("127.0.0.1", DAEMON_PORT)) {
                 Ok(listener) => {
-                    bound = true;
                     for stream in listener.incoming().flatten() {
                         let tx = tx.clone();
                         std::thread::spawn(move || {
@@ -39,30 +37,18 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                             for line in reader.lines().map_while(Result::ok) {
                                 let mut parts = line.split_whitespace();
                                 let is_press = parts.next() == Some("1");
-                                let vk = parts.next().and_then(|v| v.parse::<u32>().ok());
-                                if let Some(vk) = vk {
+                                if let Some(vk) = parts.next().and_then(|v| v.parse::<u32>().ok()) {
                                     let _ = tx.send(KeyEvent { is_press, vk });
                                 }
                             }
-                            // daemon lost its stream (app restart or daemon
-                            // exit) — it reconnects to the next listener
                         });
                     }
-                    break;
+                    return;
                 }
-                Err(e) if bound == false => {
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                    if e.kind() != std::io::ErrorKind::AddrInUse {
-                        break;
-                    }
-                }
-                Err(_) => break,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(300)),
             }
         }
-        if !bound {
-            return Err(format!("hook broker could not bind 127.0.0.1:{DAEMON_PORT}"));
-        }
-        Ok(())
+        log::error!("hook broker could not bind 127.0.0.1:{DAEMON_PORT}");
     });
 
     // (Re)launch the hook daemon: leftovers first, then a fresh one from the
@@ -88,10 +74,6 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
             return Err(format!("hook daemon missing: {path}"));
         }
     }
-
-    bound
-        .join()
-        .unwrap_or_else(|_| Err("hook broker thread panicked".to_string()))?;
     Ok(rx)
 }
 
