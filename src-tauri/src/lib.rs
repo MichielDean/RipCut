@@ -19,8 +19,6 @@ mod keyhook;
 mod keyhook_placeholder;
 
 #[cfg(target_os = "windows")]
-use keyhook;
-#[cfg(target_os = "windows")]
 mod paste_win;
 #[cfg(target_os = "macos")]
 use keyhook_placeholder as keyhook;
