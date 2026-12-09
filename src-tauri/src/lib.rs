@@ -202,7 +202,19 @@ pub fn run() {
                                 }
                                 if matches!(key, Key::ControlLeft | Key::ControlRight) {
                                     ctrl_held.store(true, Ordering::SeqCst);
+                                    log::debug!("rdev keypress: {key:?}");
                                     return;
+                                }
+                                if key == Key::Space {
+                                    state::debug_file_log(
+                                        &app_handle,
+                                        &format!(
+                                            "space keypress: ctrl={} shift={} overlay={}",
+                                            ctrl_held.load(Ordering::SeqCst),
+                                            shift_held.load(Ordering::SeqCst),
+                                            overlay_visible.load(Ordering::SeqCst)
+                                        ),
+                                    );
                                 }
                                 // Gate on the real window state, not a flag
                                 let visible = app_handle
