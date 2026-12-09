@@ -27,10 +27,23 @@ security list-keychains | grep -q "$KEYCHAIN" &&
 security unlock-keychain -p "$KC_PASSWORD" "$KEYCHAIN_NAME"
 
 # 2. certificate (code signing, 10 years)
-if ! security find-certificate -c "$CERT_NAME" "$KEYCHAIN_NAME" >/dev/null 2>&1; then
+if ! security find-identity -v -p codesigning "$KEYCHAIN_NAME" 2>/dev/null | grep -q "valid identities found" && ! security find-identity -v -p codesigning "$KEYCHAIN_NAME" 2>/dev/null | grep -q " 1 valid identities found"; then
+  cat > "$WORKDIR/openssl.cnf" << "CNF"
+[req]
+distinguished_name = dn
+x509_extensions = v3_req
+prompt = no
+[dn]
+CN = RipCut Dev
+O = RipCut
+[v3_req]
+extendedKeyUsage = codeSigning, digitalSignature
+keyUsage = digitalSignature, keyCertSign
+basicConstraints = critical, CA:FALSE
+CNF
   openssl genrsa -out "$WORKDIR/ripcut.key" 2048 2>/dev/null
   openssl req -new -x509 -key "$WORKDIR/ripcut.key" -out "$WORKDIR/ripcut.cer" \
-    -days 3650 -subj "/CN=$CERT_NAME/emailAddress=$CERT_EMAIL/O=RipCut" \
+    -days 3650 -config "$WORKDIR/openssl.cnf" -subj "/CN=$CERT_NAME/O=RipCut" \
     2>/dev/null
   openssl pkcs12 -export -out "$WORKDIR/ripcut.p12" \
     -inkey "$WORKDIR/ripcut.key" -in "$WORKDIR/ripcut.cer" \
@@ -40,10 +53,16 @@ if ! security find-certificate -c "$CERT_NAME" "$KEYCHAIN_NAME" >/dev/null 2>&1;
   # allow codesign to use the key without prompting
   security set-key-partition-list -S apple-tool:,apple: \
     -k "$KC_PASSWORD" "$KEYCHAIN_NAME" > /dev/null 2>&1
-  security add-trusted-cert -d user -r trustRoot \
-    -k "$KEYCHAIN_NAME" "$WORKDIR/ripcut.cer" 2>&1 | head -1
+  # codeSigning EKU makes find-identity list it as codesigning-valid
   log "certificate created"
 fi
+security list-keychains -d user |
+  grep -q "$KEYCHAIN" || {
+    security list-keychains -d user -s "$KEYCHAIN" \
+      "/Users/user/Library/Keychains/login.keychain-db"
+  }
+log "identities: $(security find-identity -v -p codesigning "$KEYCHAIN_NAME" 2>&1 | grep -c valid identities found)"
+
 
 # 3. bundle
 mkdir -p "$APP/Contents/MacOS" 2>/dev/null || {
