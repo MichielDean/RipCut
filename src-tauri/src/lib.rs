@@ -201,7 +201,23 @@ pub fn run() {
                 let paste_tx = paste_tx.clone();
                 let paste_armed = paste_armed.clone();
                 let app_handle = app_handle.clone();
-                let hook_app_handle = app_handle.clone();
+
+                // keyboard hook: installed on the main thread of the app —
+                // Tauri's event loop pumps messages for it there
+                match keyhook::install() {
+                    Ok(rx) => {
+                        let event_tx = event_tx.clone();
+                        std::thread::spawn(move || {
+                            while let Ok(event) = rx.recv() {
+                                let _ = event_tx.send(event);
+                            }
+                        });
+                    }
+                    Err(error) => {
+                        state::debug_file_log(&app_handle, &format!("keyboard hook install failed: {error}"));
+                        log::error!("keyboard hook install failed: {error}");
+                    }
+                }
 
                 std::thread::spawn(move || {
                     state::debug_file_log(&app_handle, "keyboard worker online");
@@ -366,22 +382,7 @@ pub fn run() {
                     }
                 });
 
-                // keyboard hook thread: forwards physical keys; injected keys
-                // (our own paste simulation) are filtered out by the hook
-                {
-                    let app_handle = hook_app_handle;
-                    std::thread::spawn(move || match keyhook::install() {
-                        Ok(rx) => {
-                            while let Ok(event) = rx.recv() {
-                                let _ = event_tx.send(event);
-                            }
-                        }
-                        Err(error) => {
-                            state::debug_file_log(&app_handle, &format!("keyboard hook install failed: {error}"));
-                            log::error!("keyboard hook install failed: {error}");
-                        }
-                    });
-                }
+                // keyboard hook installs on the main thread (see above)
             }
 
             // Paste bridge: on chord release, write the selected item and paste it.
