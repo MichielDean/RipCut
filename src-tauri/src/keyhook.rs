@@ -47,6 +47,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::GetMessageW;
+    use windows::Win32::UI::WindowsAndMessaging::MSG;
 
     let (tx, rx) = mpsc::channel::<KeyEvent>();
     let (ready_tx, ready_rx) = mpsc::channel::<bool>();
