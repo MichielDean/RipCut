@@ -111,7 +111,34 @@ pub fn resolve_role(fired: &PluginShortcut, settings: &settings::Settings) -> u8
     .unwrap_or(255u8)
 }
 
+/// Writes panics to a fixed file so background threads (rdev listener, paste
+/// bridge) surface crashes that would otherwise vanish with the process.
+fn install_panic_logging() {
+    let path = std::env::var_os("APPDATA")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(|base| {
+            std::path::PathBuf::from(base)
+                .join("app.ripcut.desktop")
+                .join("ripcut-panics.log")
+        });
+    std::panic::set_hook(Box::new(move |info| {
+        let message = format!(
+            "[{}] PANIC: {}\n",
+            chrono::Local::now().format("%H:%M:%S%.3f"),
+            info
+        );
+        eprintln!("{}", message.trim());
+        if let Some(path) = &path {
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = writeln!(file, "{}", message.trim());
+            }
+        }
+    }));
+}
+
 pub fn run() {
+    install_panic_logging();
     // SSH-testable integration mode: no GUI, no display required.
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest::run_selftest());
