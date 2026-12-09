@@ -140,8 +140,23 @@ pub fn run() {
     // E2E helper: post the configured chord as real CGEvents (mac injection
     // path for the harness — avoids System Events automation permissions).
     #[cfg(target_os = "macos")]
-    if std::env::args().any(|arg| arg == "--e2e-chord") {
-        keyhook::vk::post_chord("Cmd+Shift+V");
+    if let Some(chord) = std::env::args().filter(|a| a.starts_with("--e2e-chord=")).next() {
+        keyhook::vk::post_chord(chord.trim_start_matches("--e2e-chord="));
+        std::process::exit(0);
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|arg| arg == "--e2e-holdpress") {
+        keyhook::vk::holdpress("Cmd+Shift");
+        std::process::exit(0);
+    }
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|arg| arg == "--e2e-modup") {
+        keyhook::vk::modup("Cmd+Shift");
+        std::process::exit(0);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(key) = std::env::args().filter(|a| a.starts_with("--e2e-tap=")).next() {
+        keyhook::vk::tap_keycode((key.trim_start_matches("--e2e-tap=").parse::<i64>().unwrap_or(0)) as u16);
         std::process::exit(0);
     }
     // Keyboard hook installs before Tauri machinery. Daemon mode (default):

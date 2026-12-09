@@ -223,3 +223,59 @@ pub mod vk {
         }
     }
 }
+
+
+    /// Holds the given modifiers down (no release). Pairs with release().
+    pub fn holdpress(mods: &str) {
+        use core_graphics::event::{CGEvent, CGEventTapLocation};
+        for part in mods.split('+') {
+            let code = match part.to_lowercase().as_str() {
+                "cmd" | "command" => 55, "ctrl" | "control" => 59,
+                "shift" => 56, other => {
+                    if other == "alt" || other == "option" { 58 } else { continue }
+                }
+            };
+            if let Ok(source) = core_graphics::event_source::CGEventSource::new(
+                core_graphics::event_source::CGEventSourceStateID::CombinedSessionState,
+            ) {
+                if let Ok(e) = CGEvent::new_keyboard_event(source, code, true) {
+                    e.post(CGEventTapLocation::HID);
+                }
+            }
+        }
+    }
+
+    /// Releases the given modifiers.
+    pub fn modup(mods: &str) {
+        use core_graphics::event::{CGEvent, CGEventTapLocation};
+        for part in mods.split('+') {
+            let code = match part.to_lowercase().as_str() {
+                "cmd" | "command" => 55, "ctrl" | "control" => 59,
+                "shift" => 56, other => {
+                    if other == "alt" || other == "option" { 58 } else { continue }
+                }
+            };
+            if let Ok(source) = core_graphics::event_source::CGEventSource::new(
+                core_graphics::event_source::CGEventSourceStateID::CombinedSessionState,
+            ) {
+                if let Ok(e) = CGEvent::new_keyboard_event(source, code, false) {
+                    e.post(CGEventTapLocation::HID);
+                }
+            }
+        }
+    }
+
+    /// Taps a single hardware keycode (no modifiers).
+    pub fn tap_keycode(code: u16) {
+        use core_graphics::event::{CGEvent, CGEventTapLocation};
+        if let Ok(source) = core_graphics::event_source::CGEventSource::new(
+            core_graphics::event_source::CGEventSourceStateID::CombinedSessionState,
+        ) {
+            if let Ok(e) = CGEvent::new_keyboard_event(source, code, true) {
+                e.post(CGEventTapLocation::HID);
+            }
+            if let Ok(e) = CGEvent::new_keyboard_event(source, code, false) {
+                e.post(CGEventTapLocation::HID);
+            }
+        }
+    }
