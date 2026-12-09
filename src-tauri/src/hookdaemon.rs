@@ -80,20 +80,30 @@ mod win_impl {
         });
         let _ = SENDER_CB.set(sender.clone());
         tcp_log(&format!("hook-daemon: started pid={}", std::process::id()));
-        // keep trying to reconnect forever, so a restarting app picks us up
+        // keep trying to reconnect; if no app connection can be established
+        // for 3s straight, exit so a stale (hooked) daemon does not linger
         let reconnect = sender.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            if reconnect.stream.lock().unwrap().is_some() {
-                continue;
-            }
-            match std::net::TcpStream::connect(("127.0.0.1", PORT)) {
-                Ok(s) => {
+        std::thread::spawn(move || {
+            let mut disconnected_since: Option<std::time::Instant> = None;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if reconnect.stream.lock().unwrap().is_some() {
+                    disconnected_since = None;
+                    continue;
+                }
+                let since = *disconnected_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() > std::time::Duration::from_secs(3) {
+                    tcp_log(&format!(
+                        "hook-daemon: exiting, no app connection pid={}",
+                        std::process::id()
+                    ));
+                    std::process::exit(0);
+                }
+                if let Ok(s) = std::net::TcpStream::connect(("127.0.0.1", PORT)) {
                     s.set_nodelay(true).ok();
                     *reconnect.stream.lock().unwrap() = Some(s);
                     tcp_log(&format!("hook-daemon: connected pid={}", std::process::id()));
                 }
-                Err(_) => {}
             }
         });
 

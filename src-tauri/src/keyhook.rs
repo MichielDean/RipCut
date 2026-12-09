@@ -49,42 +49,71 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
 
     // The broker binds 127.0.0.1:45721 and streams daemon events into the
     // app channel. It never returns: accept-loop for the app's lifetime.
+    // Kill ALL stale daemons BEFORE binding, so a dead app's daemon cannot
+    // linger with its hook and confuse a new app instance.
+    let _ = std::process::Command::new("taskkill").args(["/F", "/IM", DAEMON_PROC]).output();
     std::thread::spawn(move || {
-        for _ in 0..20 {
+        // Accepted connections survive their app via TIME_WAIT; retry the
+        // bind for up to 10s.
+        let listener = loop {
             match std::net::TcpListener::bind(("127.0.0.1", DAEMON_PORT)) {
-                Ok(listener) => {
-                    for stream in listener.incoming().flatten() {
-                        log::info!("hook broker accepted a daemon connection");
-                        let tx = tx.clone();
-                        std::thread::spawn(move || {
-                            use std::io::{BufRead, BufReader};
-                            let reader = BufReader::new(stream);
-                            for line in reader.lines().map_while(Result::ok) {
-                                let mut parts = line.split_whitespace();
-                                let is_press = parts.next() == Some("1");
-                                if let Some(vk) = parts.next().and_then(|v| v.parse::<u32>().ok()) {
-                                    let _ = tx.send(KeyEvent { is_press, vk });
-                                }
-                            }
-                        });
-                    }
-                    return;
-                }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(300)),
+                Ok(listener) => break listener,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(200)),
             }
+        };
+        listener.set_nonblocking(true).ok();
+        let clients = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut spawn_check = std::time::Instant::now();
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    log::info!("hook broker accepted a daemon connection");
+                    clients.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let tx = tx.clone();
+                    let clients = clients.clone();
+                    std::thread::spawn(move || {
+                        use std::io::{BufRead, BufReader};
+                        let _ = stream.set_nonblocking(false);
+                        for line in BufReader::new(stream)
+                            .lines()
+                            .map_while(Result::ok)
+                        {
+                            let mut parts = line.split_whitespace();
+                            let is_press = parts.next() == Some("1");
+                            if let Some(vk) = parts.next().and_then(|v| v.parse::<u32>().ok()) {
+                                let _ = tx.send(KeyEvent { is_press, vk });
+                            }
+                        }
+                        clients.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    });
+                    continue;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => {}
+            }
+            // No daemon connected for 3s: the current one died with its app
+            // or was lost — respawn a fresh one.
+            if clients.load(std::sync::atomic::Ordering::SeqCst) == 0
+                && spawn_check.elapsed() > std::time::Duration::from_secs(3)
+                && let Some(path) = exe_path()
+            {
+                spawn_check = std::time::Instant::now();
+                log::info!("hook broker respawning daemon");
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/IM", DAEMON_PROC])
+                    .output();
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if let Ok(child) = std::process::Command::new(&path).spawn() {
+                    std::mem::forget(child);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
         }
-        log::error!("hook broker could not bind 127.0.0.1:{DAEMON_PORT}");
     });
 
-    // (Re)launch the hook daemon: leftovers first, then a fresh one from the
-    // executable's own directory.
-    let exe_path = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(DAEMON_PROC).to_string_lossy().into_owned()));
-    if let Some(path) = exe_path {
+    // Launch the hook daemon from the executable's own directory.
+    if let Some(path) = exe_path() {
         if std::path::Path::new(&path).exists() {
-            let _ = std::process::Command::new("taskkill").args(["/F", "/IM", DAEMON_PROC]).output();
-            std::thread::sleep(std::time::Duration::from_millis(200));
             match std::process::Command::new(&path).spawn() {
                 Ok(child) => {
                     std::mem::forget(child);
@@ -100,6 +129,13 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
         }
     }
     Ok(rx)
+}
+
+#[cfg(target_os = "windows")]
+fn exe_path() -> Option<String> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join(DAEMON_PROC).to_string_lossy().into_owned()))
 }
 
 #[cfg(not(target_os = "windows"))]
