@@ -209,6 +209,7 @@ pub fn run() {
                         let event_tx = event_tx.clone();
                         std::thread::spawn(move || {
                             while let Ok(event) = rx.recv() {
+                                log::debug!("hook bridge forwarded vk={:x} press={}", event.vk, event.is_press);
                                 let _ = event_tx.send(event);
                             }
                         });
