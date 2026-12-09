@@ -96,17 +96,18 @@ pub mod vk {
         }
     }
 
-    /// Posts a chord via CGEventPost (HID tap): mods + key press/release.
-    /// Requires the app binary to have Accessibility permission.
-    /// Posts a chord via CGEventPost (HID tap): the configured chord pressed
-    /// and released as real key events. Requires the app binary to have
-    /// Accessibility permission.
     pub fn post_chord(hotkey: &str) {
         use core_graphics::event::{CGEvent, CGEventTapLocation};
         use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
-        let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
-            .map_err(|_| "CGEventSource::new failed")?;
+        fn hid_press(vk: u16, down: bool) {
+            if let Ok(source) = CGEventSource::new(CGEventSourceStateID::CombinedSessionState) {
+                if let Ok(e) = CGEvent::new_keyboard_event(source, vk, down) {
+                    e.post(CGEventTapLocation::HID);
+                }
+            }
+        }
+
         let translate = |part: &str| -> u16 {
             match part.to_lowercase().as_str() {
                 "cmd" | "command" => 55,
@@ -118,7 +119,7 @@ pub mod vk {
                 "left" => 123,
                 "right" => 124,
                 other => {
-                    if other.len() == 1 && other.to_lowercase().as_str() != "left" {
+                    if other.len() == 1 {
                         // ANSI map for letters/digits
                         match other.chars().next().unwrap_or(' ').to_lowercase().next().unwrap_or(' ') {
                             'a' => 0, 's' => 1, 'd' => 2, 'f' => 3, 'h' => 4, 'g' => 5,
@@ -138,45 +139,17 @@ pub mod vk {
             }
         };
 
-        // press modifiers + main key, then release (atomic chord)
-        let mods_down: Vec<bool> = Vec::new();
-        let _ = mods_down;
+        // modifiers down + main key down/up + modifiers up (atomic chord)
         let parts: Vec<String> = hotkey.split('+').map(|p| p.trim().to_lowercase()).collect();
-        let codes: Vec<u16> = parts.iter().map(|p| translate(p)).collect();
-        let letter = codes.last().copied().unwrap_or(0);
+        let letter = parts.last().map(|p| translate(p)).unwrap_or(0);
 
-        // modifiers down
-        for (i, part) in parts.iter().enumerate() {
-            if i + 1 < parts.len() {
-                let vk = translate(part);
-                if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
-                    &source, vk, true,
-                ) {
-                    e.post(core_graphics::event::CGEventTapLocation::HID);
-                }
-            }
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            hid_press(translate(part), true);
         }
-        // main key down+up
-        if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
-            &source, letter, true,
-        ) {
-            e.post(core_graphics::event::CGEventTapLocation::HID);
-        }
-        if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
-            &source, letter, false,
-        ) {
-            e.post(core_graphics::event::CGEventTapLocation::HID);
-        }
-        // modifiers up
-        for (i, part) in parts.iter().enumerate() {
-            if i + 1 < parts.len() {
-                let vk = translate(part);
-                if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
-                    &source, vk, false,
-                ) {
-                    e.post(core_graphics::event::CGEventTapLocation::HID);
-                }
-            }
+        hid_press(letter, true);
+        hid_press(letter, false);
+        for part in &parts[..parts.len().saturating_sub(1)] {
+            hid_press(translate(part), false);
         }
     }
 
@@ -199,10 +172,9 @@ pub mod vk {
             58 | 61 => ALT_L,   // option L/R
             59 => 0xA2,         // control left
             62 => 0xA3,         // control right
-            0x61..=0x67 | 0x69..=0x6F | 0x6A..=0x6B | 0x40 | 0x4F | 0x50 | 0x5A => 0, // F-keys
             _ => {
                 // ANSI letter/digit map (partial: main keys)
-                let table: [(u16, u32); 27] = [
+                let table: [(u16, u32); 26] = [
                     (0, b'a' as u32), (1, b's' as u32), (2, b'd' as u32),
                     (3, b'f' as u32), (4, b'h' as u32), (5, b'g' as u32),
                     (6, b'z' as u32), (7, b'x' as u32), (8, b'c' as u32),
@@ -211,7 +183,7 @@ pub mod vk {
                     (16, b'y' as u32), (17, b't' as u32), (31, b'o' as u32),
                     (32, b'u' as u32), (34, b'i' as u32), (35, b'p' as u32),
                     (37, b'l' as u32), (38, b'j' as u32), (40, b'k' as u32),
-                    (45, b'n' as u32), (46, b'm' as u32), (48, 48),
+                    (45, b'n' as u32), (46, b'm' as u32),
                 ];
                 // uppercase → the worker treats A..=Z range generically
                 table
@@ -266,14 +238,13 @@ pub mod vk {
     /// Taps a single hardware keycode (no modifiers).
     pub fn tap_keycode(code: u16) {
         use core_graphics::event::{CGEvent, CGEventTapLocation};
-        if let Ok(source) = core_graphics::event_source::CGEventSource::new(
-            core_graphics::event_source::CGEventSourceStateID::CombinedSessionState,
-        ) {
-            if let Ok(e) = CGEvent::new_keyboard_event(source, code, true) {
-                e.post(CGEventTapLocation::HID);
-            }
-            if let Ok(e) = CGEvent::new_keyboard_event(source, code, false) {
-                e.post(CGEventTapLocation::HID);
+        for down in [true, false] {
+            if let Ok(source) = core_graphics::event_source::CGEventSource::new(
+                core_graphics::event_source::CGEventSourceStateID::CombinedSessionState,
+            ) {
+                if let Ok(e) = CGEvent::new_keyboard_event(source, code, down) {
+                    e.post(CGEventTapLocation::HID);
+                }
             }
         }
     }
