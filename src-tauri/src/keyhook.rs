@@ -23,6 +23,30 @@ pub struct KeyEvent {
 pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     let (tx, rx) = mpsc::channel::<KeyEvent>();
 
+    // A/B mode: RIPCT_INAPP_HOOK=1 runs the identical WH_KEYBOARD_LL hook
+    // in-process (same pattern as hookdaemon, no TCP). If its event stream
+    // survives a full e2e run, the daemon is unnecessary — simplicity wins.
+    if std::env::var("RIPCT_INAPP_HOOK").as_deref() == Ok("1") {
+        std::thread::spawn(move || {
+            crate::hookdaemon::inapp::run(Box::new(move |is_press, vk| {
+                if let Some(base) = std::env::var_os("APPDATA") {
+                    use std::io::Write;
+                    let dir = std::path::PathBuf::from(base).join("app.ripcut.desktop");
+                    let _ = std::fs::create_dir_all(&dir);
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(dir.join("ripcut-debug.log"))
+                    {
+                        let _ = writeln!(f, "inapp event: press={is_press} vk={vk:#06x}");
+                    }
+                }
+                let _ = tx.send(KeyEvent { is_press, vk });
+            }));
+        });
+        return Ok(rx);
+    }
+
     // The broker binds 127.0.0.1:45721 and streams daemon events into the
     // app channel. It never returns: accept-loop for the app's lifetime.
     std::thread::spawn(move || {
