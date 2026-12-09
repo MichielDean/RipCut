@@ -27,7 +27,7 @@ security list-keychains | grep -q "$KEYCHAIN" &&
 security unlock-keychain -p "$KC_PASSWORD" "$KEYCHAIN_NAME"
 
 # 2. certificate (code signing, 10 years)
-if ! security find-identity -v -p codesigning "$KEYCHAIN_NAME" 2>/dev/null | grep -q "valid identities found" && ! security find-identity -v -p codesigning "$KEYCHAIN_NAME" 2>/dev/null | grep -q " 1 valid identities found"; then
+if [ "$(security find-identity -v -p codesigning "$KEYCHAIN_NAME" 2>/dev/null | grep -cE "[0-9]+ valid identities found")" = "0" ]; then
   cat > "$WORKDIR/openssl.cnf" << "CNF"
 [req]
 distinguished_name = dn
