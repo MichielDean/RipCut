@@ -232,6 +232,9 @@ pub fn run() {
                                     Key::Tab => {
                                         state::debug_file_log(&app_handle, "TAB pressed -> toggling search");
                                         let _ = state.toggle_search();
+                                        // searching is sticky: releasing the chord
+                                        // must not paste (that's Tab's whole purpose)
+                                        paste_armed.store(false, Ordering::SeqCst);
                                         emit_view(&app_handle, &state);
                                     }
                                     Key::Return => {
