@@ -7,6 +7,17 @@
 
 use std::sync::mpsc;
 
+fn raw_log(msg: &str) {
+    use std::io::Write;
+    if let Some(base) = std::env::var_os("APPDATA") {
+        let dir = std::path::PathBuf::from(base).join("app.ripcut.desktop");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("app-hook.log")) {
+            let _ = writeln!(f, "{}", msg);
+        }
+    }
+}
+
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, HC_ACTION, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT,
@@ -23,6 +34,7 @@ static mut SENDER: Option<mpsc::Sender<KeyEvent>> = None;
 unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code as u32 == HC_ACTION {
         let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
+        raw_log(&format!("keyhook: cb vk={:x} flags={:x}", kb.vkCode, kb.flags.0));
         log::debug!("hook cb vk={:x} up={:x}", kb.vkCode, kb.flags.0);
         log::debug!("hook cb code={code} vk={:x} flags={:x}", kb.vkCode, kb.flags.0);
         let is_up = kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080) != KBDLLHOOKSTRUCT_FLAGS(0); // LLKHF_UP
@@ -62,6 +74,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
         )
         .unwrap_or_default();
         let ok = !hook.is_invalid();
+        raw_log(&format!("keyhook: install at-startup ok={ok}"));
         log::info!("keyboard hook install at-startup ok={ok}");
         let _ = ready_tx.send(ok);
         if !ok {
@@ -73,6 +86,9 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
         loop {
             let r = GetMessageW(&mut message, HWND::default(), 0, 0);
             pumps += 1;
+            if pumps <= 5 {
+                raw_log(&format!("keyhook: pump #{} r={r:?}", pumps));
+            }
             if !r.as_bool() {
                 log::info!("hook pump exited after {pumps} messages");
                 break;
