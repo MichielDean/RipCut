@@ -33,13 +33,12 @@ if ! security find-certificate -c "$CERT_NAME" "$KEYCHAIN_NAME" >/dev/null 2>&1;
   openssl genrsa -out "$WORKDIR/ripcut.key" 2048 2>/dev/null
   openssl req -new -x509 -key "$WORKDIR/ripcut.key" -out "$WORKDIR/ripcut.cer" \
     -days 3650 -subj "/CN=$CERT_NAME/emailAddress=$CERT_EMAIL/O=RipCut" \
-    -addext "extendedKeyUsage=codeSigning,digitalSignature" \
-    -addext "keyUsage=digitalSignature,keyCertSign" 2>/dev/null
+    2>/dev/null
   openssl pkcs12 -export -out "$WORKDIR/ripcut.p12" \
     -inkey "$WORKDIR/ripcut.key" -in "$WORKDIR/ripcut.cer" \
     -name "$CERT_NAME" -passout pass:ripcut-p12 2>/dev/null
   security import "$WORKDIR/ripcut.p12" -k "$KEYCHAIN_NAME" \
-    -P "ripcut-p12" -T /usr/bin/codesign 2>&1 | head -2
+    -P "ripcut-p12" -T /usr/bin/codesign
   # allow codesign to use the key without prompting
   security set-key-partition-list -S apple-tool:,apple: \
     -k "$KC_PASSWORD" "$KEYCHAIN_NAME" > /dev/null 2>&1
