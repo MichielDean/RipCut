@@ -7,10 +7,10 @@
 
 use std::sync::mpsc;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, KBDLLHOOKSTRUCT,
-    KBDLLHOOKSTRUCT_FLAGS, MSG, WH_KEYBOARD_LL,
+    CallNextHookEx, HC_ACTION, SetWindowsHookExW, KBDLLHOOKSTRUCT,
+    KBDLLHOOKSTRUCT_FLAGS, WH_KEYBOARD_LL,
 };
 
 pub struct KeyEvent {
@@ -21,16 +21,6 @@ pub struct KeyEvent {
 static mut SENDER: Option<mpsc::Sender<KeyEvent>> = None;
 
 unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(
-            std::env::var_os("APPDATA")
-                .map(|p| std::path::PathBuf::from(p).join("app.ripcut.desktop").join("hook-cb.log"))
-                .unwrap_or_else(|| std::path::PathBuf::from("hook-cb.log")),
-        ) {
-            let _ = writeln!(f, "cb code={code} wp={:x} t={:?}", wparam.0, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()));
-        }
-    }
     if code as u32 == HC_ACTION {
         let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
         log::debug!("hook cb code={code} vk={:x} flags={:x}", kb.vkCode, kb.flags.0);
@@ -49,77 +39,27 @@ unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM
     }
     CallNextHookEx(None, code as i32, wparam, lparam)
 }
-
-const HOOKPROC: unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT = raw_callback;
-
-/// Installs the keyboard hook on a dedicated pump thread and returns
-/// immediately. Events are forwarded to the returned receiver.
-/// Injected keys (our own paste simulation) are forwarded like the rest.
+/// Installs the keyboard hook on the CALLING thread (the Tauri main thread,
+/// whose event loop pumps messages) and returns immediately.
+/// Events are forwarded to the returned receiver.
 pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
     let (tx, rx) = mpsc::channel::<KeyEvent>();
-    let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
 
-    std::thread::spawn(move || unsafe {
+    unsafe {
         SENDER = Some(tx);
         let hmod = GetModuleHandleW(None).unwrap_or_default();
-        match SetWindowsHookExW(
+        let _hook: HHOOK = SetWindowsHookExW(
             WH_KEYBOARD_LL,
             Some(raw_callback),
             windows::Win32::Foundation::HINSTANCE(hmod.0),
             0,
-        ) {
-            Ok(_hook) => {
-                // _hook must stay bound for this thread's lifetime: the
-                // hook lives exactly as long as its installing thread.
-                let _ = ready_tx.send(Ok(()));
-                // Desktop diagnostics: LL hooks only see input on their own desktop
-                unsafe {
-                    use windows::Win32::System::StationsAndDesktops::{
-                        GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
-                    };
-                    use windows::Win32::System::Threading::GetCurrentThreadId;
-                    let tid = GetCurrentThreadId();
-                    let desk = GetThreadDesktop(tid).unwrap_or_default();
-                    let mut name = [0u16; 64];
-                    let ok = GetUserObjectInformationW(
-                        windows::Win32::Foundation::HANDLE(desk.0),
-                        UOI_NAME,
-                        Some(name.as_mut_ptr() as _),
-                        (name.len() * 2) as u32,
-                        None,
-                    );
-                    let name = if ok.is_ok() {
-                        String::from_utf16_lossy(&name).trim_end_matches('\0').to_string()
-                    } else {
-                        "getuserobject-failed".to_string()
-                    };
-                    log::info!("hook thread desktop: tid={tid} desktop={:?}", name);
-                }
-                log::info!("keyboard hook installed, pumping messages");
-                let mut message = MSG::default();
-                let mut pumps = 0u32;
-                loop {
-                    let r = GetMessageW(&mut message, HWND::default(), 0, 0);
-                    pumps += 1;
-                    if pumps < 10 || (pumps % 500 == 0) {
-                        log::info!("hook pump got message #{} -> r={r:?}", pumps);
-                    }
-                    if !r.as_bool() {
-                        log::info!("hook pump exited: {r:?}");
-                        break;
-                    }
-                }
-            }
-            Err(e) => {
-                let _ = ready_tx.send(Err(format!("SetWindowsHookExW failed: {e}")));
-            }
-        }
-    });
-    ready_rx
-        .recv()
-        .map_err(|_| "hook thread ended before install".to_string())??;
+        )
+        .map_err(|e| format!("SetWindowsHookExW failed: {e}"))?;
+        // _hook lives for the process lifetime; the main thread keeps pumping.
+        std::mem::forget(_hook);
+    }
     Ok(rx)
 }
 /// Virtual-key classification used by the event handler.
