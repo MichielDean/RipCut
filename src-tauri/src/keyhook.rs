@@ -95,16 +95,17 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
             // or was lost — respawn a fresh one.
             if clients.load(std::sync::atomic::Ordering::SeqCst) == 0
                 && spawn_check.elapsed() > std::time::Duration::from_secs(3)
-                && let Some(path) = exe_path()
             {
                 spawn_check = std::time::Instant::now();
-                log::info!("hook broker respawning daemon");
-                let _ = std::process::Command::new("taskkill")
-                    .args(["/F", "/IM", DAEMON_PROC])
-                    .output();
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                if let Ok(child) = std::process::Command::new(&path).spawn() {
-                    std::mem::forget(child);
+                if let Some(path) = exe_path() {
+                    log::info!("hook broker respawning daemon");
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/F", "/IM", DAEMON_PROC])
+                        .output();
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    if let Ok(child) = std::process::Command::new(&path).spawn() {
+                        std::mem::forget(child);
+                    }
                 }
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
