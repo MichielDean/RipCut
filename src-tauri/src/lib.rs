@@ -137,6 +137,17 @@ pub fn run() {
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest::run_selftest());
     }
+    // E2E helper: post the configured chord as real CGEvents (mac injection
+    // path for the harness — avoids System Events automation permissions).
+    #[cfg(target_os = "macos")]
+    if std::env::args().any(|arg| arg == "--e2e-chord") {
+        use keyhook::vk;
+        let parts: Vec<(&str,)> = match vk::mac_keycode_to_vk(9) {
+            _ => vec![("cmd",), ("shift",), ("v",)],
+        };
+        keyhook::vk::post_chord(&parts);
+        std::process::exit(0);
+    }
     // Keyboard hook installs before Tauri machinery. Daemon mode (default):
     // a helper process owns the WH_KEYBOARD_LL hook and streams events to
     // the worker — the in-process hook's message queue never receives hook
