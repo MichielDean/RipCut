@@ -2878,6 +2878,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "core-foundation 0.10.1",
+ "core-foundation-sys",
  "core-graphics 0.24.0",
  "enigo",
  "log",

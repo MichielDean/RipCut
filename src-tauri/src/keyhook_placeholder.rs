@@ -22,25 +22,27 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     let (tx, rx) = mpsc::channel::<KeyEvent>();
 
     std::thread::spawn(move || {
-        let event_tap = unsafe { CGEventTap::new(
-            CGEventTapLocation::Session,
-            CGEventTapPlacement::HeadInsertEventTap,
-            CGEventTapOptions::ListenOnly,
-            vec![
-                CGEventType::KeyDown,
-                CGEventType::KeyUp,
-                CGEventType::FlagsChanged,
-            ],
-            move |_proxy, event_type, event| {
-                let keycode =
-                    event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
-                let _ = tx.send(KeyEvent {
-                    is_press: matches!(event_type, CGEventType::KeyDown),
-                    vk: keycode as u32,
-                });
-                None
-            },
-        )
+        let event_tap = unsafe {
+            CGEventTap::new(
+                CGEventTapLocation::Session,
+                CGEventTapPlacement::HeadInsertEventTap,
+                CGEventTapOptions::ListenOnly,
+                vec![
+                    CGEventType::KeyDown,
+                    CGEventType::KeyUp,
+                    CGEventType::FlagsChanged,
+                ],
+                move |_proxy, event_type, event| {
+                    let keycode = event
+                        .get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+                    let _ = tx.send(KeyEvent {
+                        is_press: matches!(event_type, CGEventType::KeyDown),
+                        vk: keycode as u32,
+                    });
+                    None
+                },
+            )
+        }
         .map_err(|_| "CGEventTap::new failed (Accessibility permission?)".to_string())
         .expect("CGEventTap::new failed");
 
