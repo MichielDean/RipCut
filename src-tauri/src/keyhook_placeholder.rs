@@ -106,8 +106,7 @@ pub mod vk {
         use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
         let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
-            .ok()
-            .unwrap_or_else(|| panic!("CGEventSource::new failed"));
+            .map_err(|_| "CGEventSource::new failed")?;
         let translate = |part: &str| -> u16 {
             match part.to_lowercase().as_str() {
                 "cmd" | "command" => 55,
@@ -151,7 +150,7 @@ pub mod vk {
             if i + 1 < parts.len() {
                 let vk = translate(part);
                 if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
-                    source, vk, true,
+                    &source, vk, true,
                 ) {
                     e.post(core_graphics::event::CGEventTapLocation::HID);
                 }
@@ -159,12 +158,12 @@ pub mod vk {
         }
         // main key down+up
         if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
-            source, letter, true,
+            &source, letter, true,
         ) {
             e.post(core_graphics::event::CGEventTapLocation::HID);
         }
         if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
-            source, letter, false,
+            &source, letter, false,
         ) {
             e.post(core_graphics::event::CGEventTapLocation::HID);
         }
@@ -173,7 +172,7 @@ pub mod vk {
             if i + 1 < parts.len() {
                 let vk = translate(part);
                 if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
-                    source, vk, false,
+                    &source, vk, false,
                 ) {
                     e.post(core_graphics::event::CGEventTapLocation::HID);
                 }

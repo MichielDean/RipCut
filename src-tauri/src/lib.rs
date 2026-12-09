@@ -141,12 +141,9 @@ pub fn run() {
     // path for the harness — avoids System Events automation permissions).
     #[cfg(target_os = "macos")]
     if std::env::args().any(|arg| arg == "--e2e-chord") {
-        use keyhook::vk;
-        let parts: Vec<(&str,)> = match vk::mac_keycode_to_vk(9) {
-            _ => vec![("cmd",), ("shift",), ("v",)],
-        };
-        keyhook::vk::post_chord(&parts);
+        keyhook::vk::post_chord("Cmd+Shift+V");
         std::process::exit(0);
+    }
     }
     // Keyboard hook installs before Tauri machinery. Daemon mode (default):
     // a helper process owns the WH_KEYBOARD_LL hook and streams events to
