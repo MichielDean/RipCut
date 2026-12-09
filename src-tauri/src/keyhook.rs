@@ -63,10 +63,11 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
 
     std::thread::spawn(move || unsafe {
         SENDER = Some(tx);
+        let hmod = GetModuleHandleW(None).unwrap_or_default();
         match SetWindowsHookExW(
             WH_KEYBOARD_LL,
             Some(raw_callback),
-            GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?,
+            windows::Win32::Foundation::HINSTANCE(hmod.0),
             0,
         ) {
             Ok(_hook) => {
