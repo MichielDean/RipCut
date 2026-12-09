@@ -206,21 +206,50 @@ pub fn run() {
                 state.set_save_dir(settings::clipping_dir());
             }
 
-            // rdev listener: chord release + bezel keys (digits, F, S, Esc)
+            // rdev listener: chord release + bezel keys (digits, F, S, Esc).
+            //
+            // The callback MUST stay microsecond-cheap: Windows silently
+            // removes a low-level keyboard hook whose callback exceeds
+            // LowLevelHooksTimeout ("works, then stops working"). So the
+            // callback only forwards the event over a channel and a worker
+            // thread does all the real handling.
             {
+                let (event_tx, event_rx) =
+                    std::sync::mpsc::channel::<rdev::Event>();
+                let event_tx = Arc::new(event_tx);
+
                 let overlay_visible = overlay_visible.clone();
                 let paste_tx = paste_tx.clone();
                 let paste_armed = paste_armed.clone();
+                let app_handle_for_listener = app_handle.clone();
                 let app_handle = app_handle.clone();
                 let last_paste: Arc<Mutex<Option<std::time::Instant>>> =
                     Arc::new(Mutex::new(None));
+
+                std::thread::spawn(move || {
+                    let app_handle = app_handle_for_listener;
+                    let app_handle = app_handle.clone();
+                    let callback = move |event: Event| {
+                        // one lock-free send; the worker does the rest
+                        let _ = event_tx.send(event);
+                    };
+                    std::thread::spawn(move || {
+                        if let Err(error) = listen(callback) {
+                            state::debug_file_log(
+                                &app_handle,
+                                &format!("rdev listen failed: {error:?}"),
+                            );
+                            log::error!("failed to listen to keyboard events: {error:?}");
+                        }
+                    });
+                });
 
                 std::thread::spawn(move || {
                     let last_paste = last_paste;
                     let overlay_visible = overlay_visible;
                     let shift_held = Arc::new(AtomicBool::new(false));
                     let ctrl_held = Arc::new(AtomicBool::new(false));
-                    let callback = move |event: Event| {
+                    let on_event = move |event: Event| {
                         match event.event_type {
                             EventType::KeyPress(key) => {
                                 state::debug_file_log(
@@ -492,8 +521,13 @@ pub fn run() {
                             _ => {}
                         }
                     };
-                    if let Err(error) = listen(callback) {
-                        log::error!("failed to listen to keyboard events: {error:?}");
+                    // worker: one event at a time, outside the rdev callback
+                    // (hook callbacks must never block — Windows silently
+                    // removes a low-level hook on callback timeout)
+                    while let Ok(event) = event_rx.recv() {
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            on_event(event)
+                        }));
                     }
                 });
             }
