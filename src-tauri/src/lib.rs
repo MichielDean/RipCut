@@ -136,14 +136,13 @@ pub fn run() {
     // SSH-testable integration mode: no GUI, no display required.
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest::run_selftest());
-    }
+
     // E2E helper: post the configured chord as real CGEvents (mac injection
     // path for the harness — avoids System Events automation permissions).
     #[cfg(target_os = "macos")]
     if std::env::args().any(|arg| arg == "--e2e-chord") {
         keyhook::vk::post_chord("Cmd+Shift+V");
         std::process::exit(0);
-    }
     }
     // Keyboard hook installs before Tauri machinery. Daemon mode (default):
     // a helper process owns the WH_KEYBOARD_LL hook and streams events to
