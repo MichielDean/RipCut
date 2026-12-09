@@ -210,6 +210,12 @@ pub fn run() {
                     let on_event = move |event: keyhook::KeyEvent| {
                         let keyhook::KeyEvent { is_press, vk } = event;
 
+                        #[cfg(debug_assertions)]
+                        state::debug_file_log(
+                            &app_handle,
+                            &format!("keypress event: press={} vk={vk:#x}", is_press),
+                        );
+
                         if keyhook::vk::is_modifier(vk) {
                             if is_press && (vk == keyhook::vk::SHIFT_L || vk == keyhook::vk::SHIFT_R) {
                                 shift_held.store(true, Ordering::SeqCst);
