@@ -12,11 +12,15 @@
 //!   Esc                        → cancel
 
 #[cfg(target_os = "windows")]
+#[path = "keyhook.rs"]
 mod keyhook;
-#[cfg(not(target_os = "windows"))]
-pub mod keyhook_placeholder;
+#[cfg(target_os = "macos")]
+#[path = "keyhook_placeholder.rs"]
+mod keyhook_placeholder;
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "windows")]
+use keyhook;
+#[cfg(target_os = "macos")]
 use keyhook_placeholder as keyhook;
 mod paste_win;
 mod selftest;
