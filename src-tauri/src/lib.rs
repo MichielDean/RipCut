@@ -137,10 +137,19 @@ pub fn run() {
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest::run_selftest());
     }
-    // Keyboard hook installs before Tauri machinery: a pumping thread
-    // receives the raw (is_press, vk) stream and forwards it to the worker.
+    // Keyboard hook installs before Tauri machinery. Daemon mode (default):
+    // a helper process owns the WH_KEYBOARD_LL hook and streams events to
+    // the worker — the in-process hook's message queue never receives hook
+    // notifications in this app (measured across the 2026-12-08 e2e runs);
+    // RIPCT_INAPP_HOOK=1 selects the in-process A/B path instead.
     let (event_tx, event_rx) = std::sync::mpsc::channel::<keyhook::KeyEvent>();
-    keyhook::install_forwards_to(&event_tx);
+    if let Some(hook_rx) = keyhook::install().ok() {
+        std::thread::spawn(move || {
+            for event in hook_rx {
+                let _ = event_tx.send(event);
+            }
+        });
+    }
     let overlay_visible = Arc::new(AtomicBool::new(false));
     let paste_armed = Arc::new(AtomicBool::new(false));
     let paste_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>> =
