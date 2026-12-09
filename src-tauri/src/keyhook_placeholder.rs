@@ -96,6 +96,91 @@ pub mod vk {
         }
     }
 
+    /// Posts a chord via CGEventPost (HID tap): mods + key press/release.
+    /// Requires the app binary to have Accessibility permission.
+    /// Posts a chord via CGEventPost (HID tap): the configured chord pressed
+    /// and released as real key events. Requires the app binary to have
+    /// Accessibility permission.
+    pub fn post_chord(hotkey: &str) {
+        use core_graphics::event::{CGEvent, CGEventTapLocation};
+        use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+        let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+            .ok()
+            .unwrap_or_else(|| panic!("CGEventSource::new failed"));
+        let translate = |part: &str| -> u16 {
+            match part.to_lowercase().as_str() {
+                "cmd" | "command" => 55,
+                "ctrl" | "control" => 59,
+                "alt" | "option" => 58,
+                "shift" => 56,
+                "space" => 49,
+                "enter" | "return" => 36,
+                "left" => 123,
+                "right" => 124,
+                other => {
+                    if other.len() == 1 && other.to_lowercase().as_str() != "left" {
+                        // ANSI map for letters/digits
+                        match other.chars().next().unwrap_or(' ').to_lowercase().next().unwrap_or(' ') {
+                            'a' => 0, 's' => 1, 'd' => 2, 'f' => 3, 'h' => 4, 'g' => 5,
+                            'z' => 6, 'x' => 7, 'c' => 8, 'v' => 9, 'b' => 11, 'q' => 12,
+                            'w' => 13, 'e' => 14, 'r' => 15, 'y' => 16, 't' => 17,
+                            '1' => 18, '2' => 19, '3' => 20, '4' => 21, '6' => 22,
+                            '5' => 23, '=' => 24, '9' => 25, '7' => 26, '-' => 27,
+                            '8' => 28, '0' => 29, 'o' => 31, 'u' => 32, 'i' => 34,
+                            'p' => 35, 'l' => 37, 'j' => 38, 'k' => 40, 'n' => 45,
+                            'm' => 46,
+                            _ => 0,
+                        }
+                    } else {
+                        0
+                    }
+                }
+            }
+        };
+
+        // press modifiers + main key, then release (atomic chord)
+        let mods_down: Vec<bool> = Vec::new();
+        let _ = mods_down;
+        let parts: Vec<String> = hotkey.split('+').map(|p| p.trim().to_lowercase()).collect();
+        let codes: Vec<u16> = parts.iter().map(|p| translate(p)).collect();
+        let letter = codes.last().copied().unwrap_or(0);
+
+        // modifiers down
+        for (i, part) in parts.iter().enumerate() {
+            if i + 1 < parts.len() {
+                let vk = translate(part);
+                if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
+                    source.as_consume_Type(),
+                ) {
+                    e.post(core_graphics::event::CGEventTapLocation::HID);
+                }
+            }
+        }
+        // main key down+up
+        if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
+            source, letter, true,
+        ) {
+            e.post(core_graphics::event::CGEventTapLocation::HID);
+        }
+        if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
+            source, letter, false,
+        ) {
+            e.post(core_graphics::event::CGEventTapLocation::HID);
+        }
+        // modifiers up
+        for (i, part) in parts.iter().enumerate() {
+            if i + 1 < parts.len() {
+                let vk = translate(part);
+                if let Ok(e) = core_graphics::event::CGEvent::new_keyboard_event(
+                    core_graphics::event::CGEventTapLocation::HID, vk, false,
+                ) {
+                    e.post(core_graphics::event::CGEventTapLocation::HID);
+                }
+            }
+        }
+    }
+
     /// mac ANSI hardware keycode -> the simplified vk space (letters uppercase)
     pub fn mac_keycode_to_vk(code: u16) -> u32 {
         match code {
