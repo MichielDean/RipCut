@@ -76,7 +76,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                     let desk = GetThreadDesktop(tid).unwrap_or_default();
                     let mut name = [0u16; 64];
                     let ok = GetUserObjectInformationW(
-                        desk,
+                        windows::Win32::Foundation::HANDLE(desk.0),
                         UOI_NAME,
                         Some(name.as_mut_ptr() as _),
                         (name.len() * 2) as u32,
