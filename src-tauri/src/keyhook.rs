@@ -7,10 +7,9 @@
 
 use std::sync::mpsc;
 
-use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK, HWND,
-    KBDLLHOOKSTRUCT,
+    CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, KBDLLHOOKSTRUCT,
     KBDLLHOOKSTRUCT_FLAGS, MSG, WH_KEYBOARD_LL,
 };
 
