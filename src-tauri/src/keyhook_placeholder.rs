@@ -122,13 +122,13 @@ pub mod vk {
                     (16, b'y' as u32), (17, b't' as u32), (31, b'o' as u32),
                     (32, b'u' as u32), (34, b'i' as u32), (35, b'p' as u32),
                     (37, b'l' as u32), (38, b'j' as u32), (40, b'k' as u32),
-                    (45, b'n' as u32), (46, b'm' as u32), (48, keyhook::vk::TAB),
+                    (45, b'n' as u32), (46, b'm' as u32), (48, 48),
                 ];
                 // uppercase → the worker treats A..=Z range generically
                 table
                     .iter()
                     .find(|(c, _)| *c == code)
-                    .map(|(_, vk)| vk.to_ascii_uppercase())
+                    .map(|(_, vk)| ((*vk as u8) + b'A' - b'a') as u32)
                     .unwrap_or(0)
             }
         }
