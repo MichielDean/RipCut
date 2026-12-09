@@ -9,8 +9,8 @@ use std::sync::mpsc;
 
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT, MSG,
-    WH_KEYBOARD_LL,
+    CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK, KBDLLHOOKSTRUCT,
+    KBDLLHOOKSTRUCT_FLAGS, MSG, WH_KEYBOARD_LL,
 };
 
 pub struct KeyEvent {
@@ -23,8 +23,8 @@ static mut SENDER: Option<mpsc::Sender<KeyEvent>> = None;
 unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code as u32 == HC_ACTION {
         let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
-        let is_up = (kb.flags & 0x0080) != 0; // LLKHF_UP
-        let is_injected = (kb.flags & 0x0010) != 0; // LLKHF_INJECTED
+        let is_up = kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080) != KBDLLHOOKSTRUCT_FLAGS(0); // LLKHF_UP
+        let is_injected = kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0010) != KBDLLHOOKSTRUCT_FLAGS(0); // LLKHF_INJECTED
         if !is_injected {
             let event = KeyEvent {
                 is_press: !is_up,
