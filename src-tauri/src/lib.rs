@@ -230,10 +230,12 @@ pub fn run() {
                                         overlay_visible.store(false, Ordering::SeqCst);
                                     }
                                     Key::Tab => {
+                                        state::debug_file_log(&app_handle, "TAB pressed -> toggling search");
                                         let _ = state.toggle_search();
                                         emit_view(&app_handle, &state);
                                     }
                                     Key::Return => {
+                                        state::debug_file_log(&app_handle, "ENTER pressed in bezel");
                                         // paste the selected (possibly searched) item
                                         if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
                                             let _ = tx.send(());
@@ -346,6 +348,7 @@ pub fn run() {
                                                 _ => '*',
                                             };
                                             let _ = state.push_search_char(letter);
+                                            state::debug_file_log(&app_handle, &format!("search char {}", letter));
                                             emit_view(&app_handle, &state);
                                         }
                                     }
