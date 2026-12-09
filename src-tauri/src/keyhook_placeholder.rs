@@ -78,7 +78,6 @@ pub mod vk {
     pub fn is_modifier(vk: u32) -> bool {
         matches!(vk, SHIFT_L | SHIFT_R | CTRL_L | CTRL_R | ALT_L | ALT_R | LWIN | 56 | 59)
     }
-}
 
     /// Translate a mac hardware keycode into the simplified vk space.
     pub fn mac_keycode_to_vk(code: u16) -> u32 {
