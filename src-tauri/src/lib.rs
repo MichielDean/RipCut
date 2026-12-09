@@ -136,7 +136,7 @@ pub fn run() {
     // SSH-testable integration mode: no GUI, no display required.
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest::run_selftest());
-
+    }
     // E2E helper: post the configured chord as real CGEvents (mac injection
     // path for the harness — avoids System Events automation permissions).
     #[cfg(target_os = "macos")]
