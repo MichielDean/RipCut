@@ -14,7 +14,7 @@ pub struct KeyEvent {
     pub vk: u32,
 }
 
-/// Installs the event tap and runs the current run loop on a detached thread.
+/// Installs the event tap and pumps the run loop on a detached thread.
 /// Forwards keydown/keyup/flags-changed events to the receiver.
 pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     let (tx, rx) = mpsc::channel::<KeyEvent>();
@@ -32,7 +32,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
             let keycode =
                 event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
             let _ = tx.send(KeyEvent {
-                is_press: event_type == CGEventType::KeyDown,
+                is_press: matches!(event_type, CGEventType::KeyDown),
                 vk: keycode as u32,
             });
             None
@@ -74,15 +74,14 @@ pub mod vk {
     pub const RETURN: u32 = 0x0D;
     pub const BACKSPACE: u32 = 0x08;
     pub const SPACE: u32 = 0x20;
-
-    pub fn is_modifier(vk: u32) -> bool {
-        matches!(vk, SHIFT_L | SHIFT_R | CTRL_L | CTRL_R | ALT_L | ALT_R | LWIN | 56 | 59)
-    }
-
     pub const A: u32 = 0x41;
     pub const Z: u32 = 0x5A;
     pub const N0: u32 = 0x30;
     pub const N9: u32 = 0x39;
+
+    pub fn is_modifier(vk: u32) -> bool {
+        matches!(vk, SHIFT_L | SHIFT_R | CTRL_L | CTRL_R | ALT_L | ALT_R | LWIN | 56 | 59)
+    }
 
     pub fn digit(vk: u32) -> Option<u32> {
         if (N0..=N9).contains(&vk) {
@@ -92,7 +91,7 @@ pub mod vk {
         }
     }
 
-    /// Translate a mac hardware keycode into the simplified vk space.
+    /// mac ANSI hardware keycode -> the simplified vk space (letters uppercase)
     pub fn mac_keycode_to_vk(code: u16) -> u32 {
         match code {
             53 => ESC,
@@ -107,25 +106,31 @@ pub mod vk {
             115 => 0x24, // HOME
             119 => 0x23, // END
             56 | 60 => SHIFT_L,
-            55 | 54 => CMD_AS_CTRL, // command L/R
-            58 | 61 => 0xA4,        // option L/R -> alt slot
-            59 => 0xA2,             // control left
-            62 => 0xA3,             // control right
-            0..=54 => {
-                let ansi: [(u16, char)] = [
-                    (0, 'a'), (1, 's'), (2, 'd'), (3, 'f'), (4, 'h'), (5, 'g'),
-                    (6, 'z'), (7, 'x'), (8, 'c'), (9, 'v'), (11, 'b'), (12, 'q'),
-                    (13, 'w'), (14, 'e'), (15, 'r'), (16, 'y'), (17, 't'),
-                    (31, 'o'), (32, 'u'), (34, 'i'), (35, 'p'), (37, 'l'),
-                    (38, 'j'), (40, 'k'), (45, 'n'), (46, 'm'),
+            55 | 54 => CTRL_L,  // command L/R
+            58 | 61 => ALT_L,   // option L/R
+            59 => 0xA2,         // control left
+            62 => 0xA3,         // control right
+            0x61..=0x67 | 0x69..=0x6F | 0x6A..=0x6B | 0x40 | 0x4F | 0x50 | 0x5A => 0, // F-keys
+            _ => {
+                // ANSI letter/digit map (partial: main keys)
+                let table: [(u16, u32); 27] = [
+                    (0, b'a' as u32), (1, b's' as u32), (2, b'd' as u32),
+                    (3, b'f' as u32), (4, b'h' as u32), (5, b'g' as u32),
+                    (6, b'z' as u32), (7, b'x' as u32), (8, b'c' as u32),
+                    (9, 0x56), (11, b'b' as u32), (12, b'q' as u32),
+                    (13, b'w' as u32), (14, b'e' as u32), (15, b'r' as u32),
+                    (16, b'y' as u32), (17, b't' as u32), (31, b'o' as u32),
+                    (32, b'u' as u32), (34, b'i' as u32), (35, b'p' as u32),
+                    (37, b'l' as u32), (38, b'j' as u32), (40, b'k' as u32),
+                    (45, b'n' as u32), (46, b'm' as u32), (48, keyhook::vk::TAB),
                 ];
-                if let Some((_, ch)) = ansi.iter().find(|(c, _)| *c == code) {
-                    ((*ch as u8) + b'A' - b'a') as u32
-                } else {
-                    0
-                }
+                // uppercase → the worker treats A..=Z range generically
+                table
+                    .iter()
+                    .find(|(c, _)| *c == code)
+                    .map(|(_, vk)| vk.to_ascii_uppercase())
+                    .unwrap_or(0)
             }
-            _ => 0,
         }
     }
 }
