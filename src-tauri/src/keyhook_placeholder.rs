@@ -243,3 +243,27 @@ pub mod vk {
         }
     }
 }
+
+    /// Shows the macOS accessibility prompt ("RipCut would like to control
+    /// this computer") if the app is not yet trusted. The user clicks
+    /// Allow/Enable in System Settings; no manual list editing needed.
+    pub fn accessibility_prompt() {
+        #[link(name = "ApplicationServices")]
+        extern "C" {
+            fn AXIsProcessTrustedWithOptions(options: *const std::ffi::c_void) -> bool;
+        }
+        use core_foundation::base::TCFType;
+        use core_foundation::boolean::CFBoolean;
+        use core_foundation::dictionary::CFDictionary;
+        use core_foundation::string::CFString;
+
+        let key = CFString::new("AXTrustedCheckOptionPrompt");
+        let value = CFBoolean::true_value();
+        let options = CFDictionary::from_CFType_pairs(&[(key.as_conforming_Type(), value.as_conforming_Type())]);
+
+        unsafe {
+            let _ = AXIsProcessTrustedWithOptions(
+                options.as_void_ptr() as *const std::ffi::c_void,
+            );
+        }
+    }

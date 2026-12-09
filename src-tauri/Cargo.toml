@@ -39,6 +39,7 @@ enigo = "0.2"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
 core-graphics = "0.24"
+core-foundation-sys = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.52", features = [
