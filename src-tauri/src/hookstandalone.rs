@@ -3,10 +3,10 @@
 
 #[cfg(target_os = "windows")]
 mod win_impl {
-    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK, HWND,
+        CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK,
         KBDLLHOOKSTRUCT, KBDLLHOOKSTRUCT_FLAGS, MSG, WH_KEYBOARD_LL,
     };
 
