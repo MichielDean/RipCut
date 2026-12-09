@@ -222,8 +222,6 @@ pub mod vk {
             }
         }
     }
-}
-
 
     /// Holds the given modifiers down (no release). Pairs with release().
     pub fn holdpress(mods: &str) {
@@ -279,3 +277,4 @@ pub mod vk {
             }
         }
     }
+}
