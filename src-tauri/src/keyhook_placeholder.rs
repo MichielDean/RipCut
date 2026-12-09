@@ -44,7 +44,9 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
         .mach_port
         .create_runloop_source(0)
         .map_err(|_| "create_runloop_source failed".to_string())?;
-    CFRunLoop::get_current().add_source(&runloop_source, kCFRunLoopCommonModes);
+    unsafe {
+        CFRunLoop::get_current().add_source(&runloop_source, kCFRunLoopCommonModes);
+    }
     event_tap.enable();
 
     std::thread::spawn(move || {
@@ -53,6 +55,9 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
 
     Ok(rx)
 }
+
+#[allow(unused)]
+fn _unused_compile_note() {}
 
 /// Virtual-key classification. Mac hardware keycodes are translated into the
 /// same simplified space the Windows worker uses, so chord logic is shared.
