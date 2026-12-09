@@ -23,6 +23,7 @@ static mut SENDER: Option<mpsc::Sender<KeyEvent>> = None;
 unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code as u32 == HC_ACTION {
         let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
+        log::debug!("hook cb code={code} vk={:x} flags={:x}", kb.vkCode, kb.flags.0);
         let is_up = kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080) != KBDLLHOOKSTRUCT_FLAGS(0); // LLKHF_UP
         // Injected keys (the e2e harness's own chords, SendInput paste) are
         // kept: the worker only acts while the bezel is visible and the
