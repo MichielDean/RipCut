@@ -26,6 +26,3 @@ pub fn install_forwards_to(out: &mpsc::Sender<KeyEvent>) {
         while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}
     }
 }
-        }
-    }
-}
