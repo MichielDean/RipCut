@@ -618,7 +618,7 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {
     loop {
         match app.clipboard().read_text() {
             Ok(current) => {
-                let text = current.trim_end_matches('\n').to_string();
+                let text = current.trim().to_string();
                 let changed = last.as_ref() != Some(&text);
                 if changed {
                     log::debug!("watcher read: {} bytes", text.len());
