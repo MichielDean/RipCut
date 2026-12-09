@@ -30,6 +30,7 @@ use keyhook_placeholder as keyhook;
 mod selftest;
 mod settings;
 mod state;
+mod updates;
 
 #[cfg(target_os = "windows")]
 use paste_win::{capture_foreground, restore_and_send_ctrl_v};
@@ -365,6 +366,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(AppState::default())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             // Console + persistent file, so SSH-only machines can be
             // diagnosed without a console window.
@@ -982,6 +984,8 @@ pub fn run() {
             state::paste_selected,
             settings::get_settings,
             settings::update_settings,
+            updates::check_update,
+            updates::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ripcut application");
