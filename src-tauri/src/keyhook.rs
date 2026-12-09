@@ -59,6 +59,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
         .map_err(|e| format!("SetWindowsHookExW failed: {e}"))?;
         // _hook lives for the process lifetime; the main thread keeps pumping.
         std::mem::forget(_hook);
+        log::info!("keyboard hook installed on main thread ok");
     }
     Ok(rx)
 }

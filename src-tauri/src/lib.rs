@@ -220,6 +220,7 @@ pub fn run() {
                 }
 
                 std::thread::spawn(move || {
+                    log::info!("keyboard worker thread started");
                     state::debug_file_log(&app_handle, "keyboard worker online");
                     let overlay_visible = overlay_visible;
                     let shift_held = Arc::new(AtomicBool::new(false));
