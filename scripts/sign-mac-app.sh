@@ -15,13 +15,11 @@ log() { printf '%s\n' "$*"; }
 
 # 1. keychain (script-controlled password, no GUI prompts)
 if [ ! -f "$KEYCHAIN" ]; then
-  security create-keychain -p "$KC_PASSWORD" "$KEYCHAIN_NAME" || exit 1
-  security unlock-keychain -p "$KC_PASSWORD" "$KEYCHAIN_NAME"
-  security set-keychain-settings -t 3600 -u "$KEYCHAIN_NAME"
-  log "keychain created"
-else
-  security unlock-keychain -p "$KC_PASSWORD" "$KEYCHAIN_NAME"
+  security create-keychain -p "$KC_PASSWORD" "$KEYCHAIN_NAME" 2>/dev/null
 fi
+security unlock-keychain -p "$KC_PASSWORD" "$KEYCHAIN_NAME"
+security set-keychain-settings -t 3600 -u "$KEYCHAIN_NAME"
+log "keychain ready"
 # make it a default search path so codesign finds it
 security list-keychains | grep -q "$KEYCHAIN" &&
   security list-keychains -d user -s "$KEYCHAIN" \
