@@ -61,7 +61,15 @@ mod win_impl {
                 .append(true)
                 .open(dir.join("hook-daemon.log"))
             {
-                let _ = writeln!(f, "{}", msg);
+                let _ = writeln!(
+                    f,
+                    "{} {}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() % 100000)
+                        .unwrap_or(0),
+                    msg
+                );
             }
         }
     }
@@ -71,22 +79,21 @@ mod win_impl {
             stream: std::sync::Mutex::new(None),
         });
         let _ = SENDER_CB.set(sender.clone());
+        tcp_log(&format!("hook-daemon: started pid={}", std::process::id()));
         // keep trying to reconnect forever, so a restarting app picks us up
         let reconnect = sender.clone();
         std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if reconnect.stream.lock().unwrap().is_some() {
+                continue;
+            }
             match std::net::TcpStream::connect(("127.0.0.1", PORT)) {
                 Ok(s) => {
+                    s.set_nodelay(true).ok();
                     *reconnect.stream.lock().unwrap() = Some(s);
-                    tcp_log("hook-daemon: connected");
-                    loop {
-                        if reconnect.stream.lock().unwrap().is_none() {
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_secs(1));
-                    }
-                    tcp_log("hook-daemon: disconnected");
+                    tcp_log(&format!("hook-daemon: connected pid={}", std::process::id()));
                 }
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(500)),
+                Err(_) => {}
             }
         });
 
