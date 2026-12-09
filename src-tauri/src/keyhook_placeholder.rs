@@ -33,7 +33,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                 event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
             let _ = tx.send(KeyEvent {
                 is_press: matches!(event_type, CGEventType::KeyDown),
-                vk: keycode as u32,
+                vk: vk::mac_keycode_to_vk(keycode as u16),
             });
             None
         },
