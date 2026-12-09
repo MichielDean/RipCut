@@ -24,16 +24,16 @@ unsafe extern "system" fn raw_callback(code: i32, wparam: WPARAM, lparam: LPARAM
     if code as u32 == HC_ACTION {
         let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
         let is_up = kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080) != KBDLLHOOKSTRUCT_FLAGS(0); // LLKHF_UP
-        let is_injected = kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0010) != KBDLLHOOKSTRUCT_FLAGS(0); // LLKHF_INJECTED
-        if !is_injected {
-            let event = KeyEvent {
-                is_press: !is_up,
-                vk: kb.vkCode,
-            };
-            if let Some(sender) = &SENDER {
-                // one non-blocking send: hook callbacks must never stall
-                let _ = sender.send(event);
-            }
+        // Injected keys (the e2e harness's own chords, SendInput paste) are
+        // kept: the worker only acts while the bezel is visible and the
+        // clipboard watcher ignores the app's own pastes.
+        let event = KeyEvent {
+            is_press: !is_up,
+            vk: kb.vkCode,
+        };
+        if let Some(sender) = &SENDER {
+            // one non-blocking send: hook callbacks must never stall
+            let _ = sender.send(event);
         }
     }
     CallNextHookEx(None, code as i32, wparam, lparam)
