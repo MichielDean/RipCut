@@ -28,7 +28,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     // survives a full e2e run, the daemon is unnecessary — simplicity wins.
     if std::env::var("RIPCT_INAPP_HOOK").as_deref() == Ok("1") {
         std::thread::spawn(move || {
-            crate::hookdaemon::inapp::run(Box::new(move |is_press, vk| {
+            inapp::run(Box::new(move |is_press, vk| {
                 if let Some(base) = std::env::var_os("APPDATA") {
                     use std::io::Write;
                     let dir = std::path::PathBuf::from(base).join("app.ripcut.desktop");
