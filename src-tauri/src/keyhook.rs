@@ -61,15 +61,25 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
 
     std::thread::spawn(move || unsafe {
         SENDER = Some(tx);
-        match SetWindowsHookExW(WH_KEYBOARD_LL, Some(raw_callback), None, 0) {
+        match SetWindowsHookExW(
+            WH_KEYBOARD_LL,
+            Some(raw_callback),
+            Some(std::ptr::null_mut()),
+            0,
+        ) {
             Ok(_hook) => {
                 // _hook must stay bound for this thread's lifetime: the
                 // hook lives exactly as long as its installing thread.
                 let _ = ready_tx.send(Ok(()));
                 log::info!("keyboard hook installed, pumping messages");
                 let mut message = MSG::default();
+                let mut pumps = 0u32;
                 loop {
                     let r = GetMessageW(&mut message, HWND::default(), 0, 0);
+                    pumps += 1;
+                    if pumps < 10 || (pumps % 500 == 0) {
+                        log::info!("hook pump got message #{} -> r={r:?}", pumps);
+                    }
                     if !r.as_bool() {
                         log::info!("hook pump exited: {r:?}");
                         break;
