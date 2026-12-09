@@ -68,28 +68,26 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                 let _ = ready_tx.send(Ok(()));
                 // Desktop diagnostics: LL hooks only see input on their own desktop
                 unsafe {
-                    use windows::Win32::System::Threading::GetCurrentThreadId;
-                    use windows::Win32::UI::WindowsAndMessaging::{
-                        GetThreadDesktop, GetUserObjectInformationW,
+                    use windows::Win32::System::StationsAndDesktops::{
+                        GetThreadDesktop, GetUserObjectInformationW, UOI_NAME,
                     };
+                    use windows::Win32::System::Threading::GetCurrentThreadId;
                     let tid = GetCurrentThreadId();
-                    let desk = GetThreadDesktop(tid);
+                    let desk = GetThreadDesktop(tid).unwrap_or_default();
                     let mut name = [0u16; 64];
-                    let mut len = 0u32;
                     let ok = GetUserObjectInformationW(
                         desk,
-                        2, // UOI_NAME
-                        name.as_mut_ptr() as _,
+                        UOI_NAME,
+                        Some(name.as_mut_ptr() as _),
                         (name.len() * 2) as u32,
-                        Some(&mut len),
+                        None,
                     );
-                    let name = if ok.as_bool() {
-                        let s: String = String::from_utf16_lossy(&name[..((len as usize) / 2).min(63)]);
-                        s.trim_end_matches('\0').to_string()
+                    let name = if ok.is_ok() {
+                        String::from_utf16_lossy(&name).trim_end_matches('\0').to_string()
                     } else {
-                        format!("err={:?}", ok)
+                        "getuserobject-failed".to_string()
                     };
-                    log::info!("hook thread desktop: tid={tid} desktop={:?} len={len}", name);
+                    log::info!("hook thread desktop: tid={tid} desktop={:?}", name);
                 }
                 log::info!("keyboard hook installed, pumping messages");
                 let mut message = MSG::default();
