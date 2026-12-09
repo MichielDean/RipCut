@@ -54,6 +54,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
             match std::net::TcpListener::bind(("127.0.0.1", DAEMON_PORT)) {
                 Ok(listener) => {
                     for stream in listener.incoming().flatten() {
+                        log::info!("hook broker accepted a daemon connection");
                         let tx = tx.clone();
                         std::thread::spawn(move || {
                             use std::io::{BufRead, BufReader};
