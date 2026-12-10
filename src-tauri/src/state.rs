@@ -3,6 +3,7 @@
 //! Both stores persist to JSON on every mutation.
 
 use std::collections::VecDeque;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -155,6 +156,19 @@ struct StoreState {
 }
 
 impl StoreState {
+    /// Truncate to `max`, returning image files of the dropped items.
+    fn truncate_and_evicted(items: &mut VecDeque<HistoryItem>, max: usize) -> Vec<String> {
+        let mut evicted = Vec::new();
+        while items.len() > max {
+            if let Some(item) = items.pop_back() {
+                if let ItemKind::Image { file, .. } = item.kind {
+                    evicted.push(file);
+                }
+            }
+        }
+        evicted
+    }
+
     fn new(max_items: usize) -> Self {
         Self {
             items: VecDeque::new(),
@@ -171,22 +185,23 @@ impl StoreState {
         (self.items.iter().cloned().collect(), self.selection)
     }
 
-    fn push(&mut self, item: HistoryItem) -> bool {
+    fn push(&mut self, item: HistoryItem) -> (bool, Vec<String>) {
         if self
             .items
             .front()
             .map(|f| f.content == item.content)
             .unwrap_or(false)
         {
-            return false;
+            return (false, Vec::new());
         }
         self.reselect_on_move(&item.content);
+        let mut evicted = Vec::new();
         if self.items.len() >= self.max_items {
-            self.items.truncate(self.max_items - 1);
+            evicted = Self::truncate_and_evicted(&mut self.items, self.max_items - 1);
         }
         self.items.push_front(item);
         self.selection = 0;
-        true
+        (true, evicted)
     }
 
     /// When a moved item is the selected one, follow it to its new position;
@@ -223,17 +238,19 @@ impl StoreState {
     /// Remove an item by content (needed while a search filter is active,
     /// since the visible selection indexes the filtered list).
     /// Move an item to the front (Flycut's "move used clip to top").
-    fn bring_to_front(&mut self, content: &str) {
+    fn bring_to_front(&mut self, content: &str) -> Vec<String> {
         if self.items.front().map(|i| i.content == content).unwrap_or(false) {
             self.selection = 0;
-            return;
+            return Vec::new();
         }
         if let Some(found) = self.items.iter().position(|i| i.content == content) {
             let moved = self.items.remove(found).unwrap();
-            self.items.truncate(self.max_items - 1);
+            let evicted = Self::truncate_and_evicted(&mut self.items, self.max_items - 1);
             self.items.push_front(moved);
             self.selection = 0;
+            return evicted;
         }
+        Vec::new()
     }
 
     fn take_content(&mut self, content: &str) -> Option<HistoryItem> {        let found = self.items.iter().position(|i| i.content == content)?;
@@ -255,13 +272,15 @@ impl StoreState {
         Some(item)
     }
 
-    fn prepend_favorite(&mut self, item: HistoryItem) {
+    fn prepend_favorite(&mut self, item: HistoryItem) -> Vec<String> {
+        let mut evicted = Vec::new();
         if let Some(existing) = self.items.iter().position(|i| i.content == item.content) {
             self.items.remove(existing);
         }
-        self.items.truncate(self.max_items - 1);
+        evicted.extend(Self::truncate_and_evicted(&mut self.items, self.max_items - 1));
         self.items.push_front(item);
         self.selection = 0;
+        evicted
     }
 }
 
@@ -332,13 +351,21 @@ impl AppState {
         self.favorites.lock().unwrap().max_items = limit;
     }
 
-    /// Clear the main history store (favorites stay, like Flycut).
+    /// Clear the main history store (favorites stay, like Flycut). Image
+    /// files whose only references lived in history are released on disk.
     pub fn clear_history(&self) {
+        let mut evicted = Vec::new();
         {
             let mut history = self.history.lock().unwrap();
+            history.items.iter().for_each(|i| {
+                if let ItemKind::Image { file, .. } = &i.kind {
+                    evicted.push(file.clone());
+                }
+            });
             history.items.clear();
             history.selection = 0;
         }
+        self.delete_unreferenced_images(evicted);
         self.persist();
     }
 
@@ -461,6 +488,76 @@ impl AppState {
                 .items
                 .push_front(self.hydrate_image_path(HistoryItem::from(persisted)));
         }
+        self.prune_images();
+    }
+    /// Delete image files that no store references anymore. Candidates come
+    /// from eviction/removal sites; files still referenced by history or
+    /// favorites (favorites, or re-copied content) are always kept.
+    fn delete_unreferenced_images(&self, candidates: Vec<String>) {
+        if candidates.is_empty() {
+            return;
+        }
+        let referenced: HashSet<String> = self
+            .history
+            .lock()
+            .unwrap()
+            .items
+            .iter()
+            .chain(self.favorites.lock().unwrap().items.iter())
+            .filter_map(|i| match &i.kind {
+                ItemKind::Image { file, .. } => Some(file.clone()),
+                ItemKind::Text => None,
+            })
+            .collect();
+        for file in candidates {
+            if !referenced.contains(&file) {
+                if let Some(path) = self.image_path(&file) {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
+    }
+
+    /// At startup, remove PNG (and leftover `.part`) files that no store
+    /// references — e.g. images whose entries were lost, or interrupted
+    /// captures. Content-hash addressing means a file is deleted only when
+    /// neither history nor favorites references it.
+    fn prune_images(&self) {
+        let referenced: HashSet<String> = self
+            .history
+            .lock()
+            .unwrap()
+            .items
+            .iter()
+            .chain(self.favorites.lock().unwrap().items.iter())
+            .filter_map(|i| match &i.kind {
+                ItemKind::Image { file, .. } => Some(file.clone()),
+                ItemKind::Text => None,
+            })
+            .collect();
+        let Some(dir) = self.images_dir.lock().unwrap().clone() else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".png") {
+                if !referenced.contains(&name) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+                continue;
+            }
+            // leftover `.part` from an interrupted write: prune when its
+            // finalized name is not referenced either
+            if name.ends_with(".part") {
+                let stem = name.trim_end_matches(".part").to_string();
+                if !referenced.iter().any(|r| r.trim_end_matches(".png") == stem) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
     }
 
     /// Attach the absolute PNG path to an image item once images_dir is known.
@@ -479,8 +576,9 @@ impl AppState {
 
     /// Capture a new item (text or image) into the history store.
     pub fn push_item(&self, item: HistoryItem) -> bool {
-        let pushed = self.store_of(Store::History).push(item);
+        let (pushed, evicted) = self.store_of(Store::History).push(item);
         if pushed {
+            self.delete_unreferenced_images(evicted);
             self.persist();
         }
         pushed
@@ -493,7 +591,8 @@ impl AppState {
     pub fn promote_pasted(&self) {
         let active = self.active();
         if let Some(item) = self.search_selected_item() {
-            self.store_of(active).bring_to_front(&item.content);
+            let evicted = self.store_of(active).bring_to_front(&item.content);
+            self.delete_unreferenced_images(evicted);
             self.persist();
             self.reclamp_selection();
         }
@@ -599,7 +698,8 @@ impl AppState {
         let selected = self.search_selected_item();
         if let Some(item) = selected {
             self.store_of(active).take_content(&item.content);
-            self.store_of(Store::Favorites).prepend_favorite(item);
+            let evicted = self.store_of(Store::Favorites).prepend_favorite(item);
+            self.delete_unreferenced_images(evicted);
             self.persist();
             self.reclamp_selection();
         }
@@ -629,6 +729,11 @@ impl AppState {
         };
         if delete_after {
             self.store_of(active).take_content(&item.content);
+            let file = match &item.kind {
+                ItemKind::Image { file, .. } => Some(file.clone()),
+                ItemKind::Text => None,
+            };
+            self.delete_unreferenced_images(file.into_iter().collect());
             self.persist();
             self.reclamp_selection();
         }
@@ -1174,6 +1279,82 @@ mod tests {
         s3.load_persisted();
         assert_eq!(s3.view_items_of(Store::History)[0].content, "old text");
         assert!(s3.view_items_of(Store::History)[0].is_text());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evicted_and_deleted_clips_release_their_png_files() {
+        let dir = std::env::temp_dir().join(format!("ripcut-prune-{}", std::process::id()));
+        let images = dir.join("images");
+        let s = state();
+        s.set_images_dir(images.clone());
+
+        // capture→push in order, like the watcher does
+        let a = s.capture_image(fake_rgba(), 2, 2).unwrap();
+        s.push_item(a);
+        let b = s.capture_image(fake_rgba().iter().map(|&c| c ^ 0xff).collect(), 2, 2).unwrap();
+        let file_b = match &b.kind { ItemKind::Image { file, .. } => file.clone(), _ => unreachable!() };
+        s.push_item(b);
+        let file_a = format!("{}.png", {
+            // a's file name: the first image's hash differs from b's
+            let first = std::fs::read_dir(&images).unwrap().flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .find(|f| f != &file_b).unwrap();
+            first
+        });
+
+        // favoriting the displayed item ("b", newest) keeps its file
+        s.favorite_selected();
+        assert!(images.join(&file_b).exists(), "favorited image survives");
+
+        // clear history: the favorited file must survive, the other goes
+        s.clear_history();
+        assert!(exists_in(&images, &file_b), "favorite's png survives clear_history");
+        assert!(!exists_in(&images, &file_a), "history-only image pruned after clear");
+
+        // orphan sweep at load: unreadable file with no referencing entry
+        // (and a leftover `.part` from an interrupted write) are removed;
+        // the favorited entry keeps its file.
+        let orphan = images.join("0123456789abcdef.png");
+        std::fs::write(&orphan, b"not an image").unwrap();
+        std::fs::write(images.join("0123456789abcdef.part"), b"x").unwrap();
+        let path = dir.join("stores.json");
+        s.set_persist_path(path.clone());
+        s.persist();
+        let s2 = state();
+        s2.set_images_dir(images.clone());
+        s2.set_persist_path(path.clone());
+        s2.load_persisted();
+        assert!(!orphan.exists(), "orphan png pruned at load");
+        assert!(!images.join("0123456789abcdef.part").exists());
+        assert!(exists_in(&images, &file_b));
+
+        // the store file holds hash references, never image bytes
+        let stored = std::fs::read_to_string(path).unwrap();
+        assert!(stored.len() < 500, "store stays small: paths only");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn exists_in(dir: &std::path::Path, name: &str) -> bool {
+        dir.join(name).exists()
+    }
+
+    #[test]
+    fn evicted_history_entries_prune_when_not_favorited() {
+        let dir = std::env::temp_dir().join(format!("ripcut-evict-{}", std::process::id()));
+        let images = dir.join("images");
+        let s = AppState::with_limits(1);
+        s.set_images_dir(images.clone());
+
+        let a = s.capture_image(fake_rgba(), 2, 2).unwrap();
+        let b = s.capture_image(fake_rgba().iter().map(|&b| b ^ 0xff).collect(), 2, 2).unwrap();
+        let file_a = match &a.kind { ItemKind::Image { file, .. } => file.clone(), _ => unreachable!() };
+        s.push_item(a);
+        s.push_item(b); // evicts `a` (cap 1), its file must be pruned on persist
+        assert!(!exists_in(&images, &file_a), "evicted image file pruned");
+        assert_eq!(std::fs::read_dir(&images).unwrap().count(), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
