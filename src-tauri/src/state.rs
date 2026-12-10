@@ -936,11 +936,11 @@ fn pasteboard_image_raw() -> Option<(u32, u32, Vec<u8>)> {
 
     let pasteboard = NSPasteboard::generalPasteboard();
     for data_type in [
-        NSPasteboardTypeTIFF,
-        NSPasteboardTypePNG,
+        unsafe { NSPasteboardTypeTIFF },
+        unsafe { NSPasteboardTypePNG },
         &NSString::from_str("NeXT TIFF v4.0 pasteboard type"),
     ] {
-        let Some(data) = (unsafe { pasteboard.dataForType(data_type) }) else {
+        let Some(data) = pasteboard.dataForType(data_type) else {
             continue;
         };
         let bytes = data.to_vec();
