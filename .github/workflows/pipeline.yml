@@ -130,6 +130,7 @@ jobs:
   e2e:
     name: e2e (${{ matrix.name }})
     if: startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request'
+    timeout-minutes: 60
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -187,7 +188,7 @@ jobs:
 
   report:
     name: publish gallery + summary report
-    if: startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request'
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request') }}
     runs-on: ubuntu-latest
     needs: [shots, semver, e2e]
     steps:
@@ -200,11 +201,12 @@ jobs:
         with:
           pattern: e2e-*
           path: e2e-download
-      - name: fail if an e2e artefact is missing
+        # keep running on a failed matrix leg so the e2e table still renders;
+        # the render step below turns a missing manifest into a failure
+        continue-on-error: true
+      - name: gate shots result
         run: |
-          for os in linux windows macos; do
-            [[ -f "e2e-download/e2e-$os/e2e-result.json" ]] || { echo "missing e2e artifact for $os"; exit 1; }
-          done
+          [[ "${{ needs.shots.result }}" == "success" ]] || { echo "shots did not pass: ${{ needs.shots.result }}"; exit 1; }
       - name: render e2e table in the run summary
         run: |
           python3 - "$GITHUB_STEP_SUMMARY" <<'PYEOF3'
@@ -216,9 +218,13 @@ jobs:
           for name in order:
               path = f"e2e-download/e2e-{name}/e2e-result.json"
               try:
-                  per[name] = json.load(open(path)).get("scenarios", [])
+                  # utf-8-sig: tolerate a renderer-side BOM from a windows manifest
+                  per[name] = json.load(open(path, encoding="utf-8-sig")).get("scenarios", [])
+                  if not per[name]:
+                      per[name] = None
               except Exception:
                   per[name] = None
+                  print(f"e2e: missing or unreadable manifest for {name}")
 
           scenarios = []
           for name in order:
@@ -252,6 +258,7 @@ jobs:
               summaries.write(f"| {name} | {cells[0]} | {cells[1]} | {cells[2]} |\n")
           if overall_fail:
               summaries.write("\n> [!CAUTION]\n> One or more e2e scenarios failed or did not report. Inspect the `e2e` job for the failing runner.\n")
+              sys.exit(1)  # a rendered table must not blur into a green report
           PYEOF3
       - name: normalize per-os artifact layout
         run: |

@@ -52,6 +52,9 @@ PY
 
 record() {
   local scenario="$1" verdict="$2" detail="$3" shots="${4:-}"
+  # sanitize: tsv columns must not contain line breaks
+  detail="${detail//$'\r'/ }"
+  detail="${detail//$'\n'/ }"
   printf '%s\t%s\t%s\t%s\n' "$scenario" "$verdict" "$detail" "$shots" >> "$RESULTS_TSV"
   write_manifest
   [[ "$verdict" == pass ]] && echo "e2e-mac: pass $scenario" || echo "e2e-mac: FAIL $scenario: $detail"
@@ -214,9 +217,11 @@ start_app() {
   # fresh store per phase; keep the settings we seeded
   rm -f "$STORE"
   rm -f "$APP_DATA/ripcut-tap.log"
+  rm -f "$WORK/app-stdout.log"
   "$APP" >> "$WORK/app-stdout.log" 2>&1 &
   APP_PID=$!
-  wait_for "$APP_TIMEOUT" [[ -s "$SETTINGS" ]] \
+  settings_ready() { [[ -s "$SETTINGS" ]]; }
+  wait_for "$APP_TIMEOUT" settings_ready \
     || { echo "e2e-mac: app never became ready (settings.json)"; tail -20 "$WORK/app-stdout.log" >&2; exit 2; }
   sleep 2
 }
@@ -271,8 +276,14 @@ scenario_walk() {
   # CGEventTap (worker) and the focused webview may BOTH step on one Left
   # tap — the acceptance window is the second or third persisted item.
   local expected1 expected2
-  expected1="$(store_items_json | python3 -c 'import json,sys;h=json.load(sys.stdin);print(h[1])' 2>/dev/null)"
-  expected2="$(store_items_json | python3 -c 'import json,sys;h=json.load(sys.stdin);print(h[2])' 2>/dev/null)"
+  expected1="$(store_items_json | python3 -c '
+import json, sys
+h = json.load(sys.stdin)
+if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
+  expected2="$(store_items_json | python3 -c '
+import json, sys
+h = json.load(sys.stdin)
+if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
   chord_hold
   sleep 0.6
   shot "bezel-walk.png"
@@ -368,10 +379,15 @@ scenario_dedupe_cap() {
   local i
   local len
   len="$(store_items_json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))' 2>/dev/null || echo 0)"
+  local tries=0
   while (( len < 5 )); do
     clip_write_text "e2e-fill-$TS$RANDOM"
     sleep 1.2
     len="$(store_items_json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))' 2>/dev/null || echo 0)"
+    if (( ++tries > 12 )); then
+      record "dedupe-cap" fail "store never grew to 5 items while filling (capture likely broken)"
+      return 0
+    fi
   done
   for i in 1 2 3 4 5 6; do
     clip_write_text "e2e-cap-$i"

@@ -171,8 +171,12 @@ function Record([string]$scenario, [bool]$pass, [string]$detail, [string[]]$shot
   if ($pass) { Write-Host "e2e-windows: pass $scenario" } else { Write-Host "e2e-windows: FAIL $scenario: $detail" }
 }
 function Write-Manifest {
-  @{ os = "windows"; scenarios = $script:Results } |
-    ConvertTo-Json -Depth 4 | Set-Content (Join-Path $out "e2e-result.json") -Encoding UTF8
+  # WinPS 5.1 Set-Content -Encoding UTF8 writes a BOM; write without one so
+  # the report renderer reads the manifest cleanly.
+  $json = (@{ os = "windows"; scenarios = $script:Results } |
+    ConvertTo-Json -Depth 4)
+  [System.IO.File]::WriteAllText((Join-Path $out "e2e-result.json"), $json,
+    (New-Object System.Text.UTF8Encoding $false))
 }
 
 function Take-Shot([string]$name) {

@@ -61,6 +61,9 @@ PY
 
 record() { # record <scenario> <pass|fail> <detail> [shots]
   local scenario="$1" verdict="$2" detail="$3" shots="${4:-}"
+  # sanitize: tsv columns must not contain line breaks
+  detail="${detail//$'\r'/ }"
+  detail="${detail//$'\n'/ }"
   printf '%s\t%s\t%s\t%s\n' "$scenario" "$verdict" "$detail" "$shots" >> "$RESULTS_TSV"
   write_manifest
   if [[ "$verdict" != pass ]]; then
@@ -453,10 +456,14 @@ print(item if isinstance(item, str) else "")' 2>/dev/null)"
 scenario_dedupe_cap() {
   # history_limit is 5 (settings seeded at launch): the store may hold
   # items from the earlier scenarios — top it up, then verify the cap.
-  local i text
+  local i text tries=0
   while (( $(store_len) < 5 )); do
     clip_write_text "e2e-fill-$RANDOM"
     sleep 1.2
+    if (( ++tries > 12 )); then
+      record "dedupe-cap" fail "store never grew to 5 items while filling (capture likely broken)"
+      return 0
+    fi
   done
   for i in 1 2 3 4 5 6; do
     clip_write_text "e2e-cap-$i"
