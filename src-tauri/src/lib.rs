@@ -71,7 +71,7 @@ pub(crate) fn emit_view(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
 }
 
 /// Managed handle to the paste-bridge trigger channel; the focused bezel's
-/// Enter (mac) and the e2e server both send through it.
+/// Enter (mac) sends through it.
 pub struct PasteTx(pub Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>);
 
 /// Runs a window operation on the main thread. macOS HIToolbox (TSM input
@@ -86,117 +86,6 @@ where
         if let Err(e) = app.run_on_main_thread(move || run(window)) {
             log::error!("main-thread {op} failed: {e}");
         }
-    }
-}
-
-/// E2E command server, mac only (see the gating comment in run()).
-/// Commands (one per line):
-///   SHOW | BACK | FORWARD | PASTE | ABORT | HIDE | VIEW | SEARCH <text>
-#[cfg(target_os = "macos")]
-fn e2e_server(
-    app: tauri::AppHandle<tauri::Wry>,
-    overlay_visible: Arc<AtomicBool>,
-    paste_armed: Arc<AtomicBool>,
-    paste_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>,
-) {
-    use std::io::{BufRead, BufReader, Write};
-    let listener = match std::net::TcpListener::bind(("127.0.0.1", 45722)) {
-        Ok(l) => l,
-        Err(e) => {
-            log::error!("e2e server bind failed: {e}");
-            return;
-        }
-    };
-    for stream in listener.incoming().flatten() {
-        let app = app.clone();
-        let overlay_visible = overlay_visible.clone();
-        let paste_armed = paste_armed.clone();
-        let paste_tx = paste_tx.clone();
-        std::thread::spawn(move || {
-            let mut writer = match stream.try_clone() {
-                Ok(w) => w,
-                Err(_) => return,
-            };
-            for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                let cmd = line.trim().to_string();
-                log::info!("e2e cmd: {cmd}");
-                let state: tauri::State<AppState> = app.state();
-                match cmd.split_once(' ').unwrap_or((cmd.as_str(), "")) {
-                    ("SHOW", _) => {
-                        emit_view(&app, &state);
-                        with_main_window(&app, "show", |window| {
-                            window.center().ok();
-                            window.show().ok();
-                            window.set_focus().ok();
-                        });
-                        overlay_visible.store(true, Ordering::SeqCst);
-                        paste_armed.store(true, Ordering::SeqCst);
-                        let _ = writeln!(writer, "ok");
-                    }
-                    ("BACK", _) | ("FORWARD", _) => {
-                        if cmd.starts_with("FORWARD") {
-                            state.step_forward();
-                        } else {
-                            state.step_back();
-                        }
-                        emit_view(&app, &state);
-                        let _ = writeln!(writer, "ok");
-                    }
-                    ("PASTE", _) => {
-                        if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
-                            let _ = tx.send(());
-                        }
-                        let _ = writeln!(writer, "ok");
-                    }
-                    ("ABORT", _) => {
-                        paste_armed.store(false, Ordering::SeqCst);
-                        with_main_window(&app, "abort-hide", |window| {
-                            let _ = window.hide();
-                        });
-                        overlay_visible.store(false, Ordering::SeqCst);
-                        state::debug_file_log(&app, "e2e abort -> hide bezel");
-                        let _ = writeln!(writer, "ok");
-                    }
-                    ("HIDE", _) => {
-                        with_main_window(&app, "hide", |window| {
-                            let _ = window.hide();
-                        });
-                        overlay_visible.store(false, Ordering::SeqCst);
-                        let _ = writeln!(writer, "ok");
-                    }
-                    ("SEARCH", text) => {
-                        let _ = state.toggle_search();
-                        for c in text.chars() {
-                            let _ = state.push_search_char(c);
-                        }
-                        with_main_window(&app, "search-show", |window| {
-                            window.center().ok();
-                            window.show().ok();
-                            window.set_focus().ok();
-                        });
-                        overlay_visible.store(true, Ordering::SeqCst);
-                        paste_armed.store(true, Ordering::SeqCst);
-                        emit_view(&app, &state);
-                        let _ = writeln!(writer, "ok");
-                    }
-                    ("VIEW", _) => {
-                        let view = state.view();
-                        let visible = app
-                            .get_webview_window("main")
-                            .map(|w| w.is_visible().unwrap_or(false))
-                            .unwrap_or(false);
-                        let json = json!({
-                            "visible": visible,
-                            "view": view,
-                        });
-                        let _ = writeln!(writer, "{json}");
-                    }
-                    _ => {
-                        let _ = writeln!(writer, "unknown");
-                    }
-                }
-            }
-        });
     }
 }
 
@@ -275,9 +164,9 @@ fn install_panic_logging() {
 
 pub fn run() {
     install_panic_logging();
-    // E2E helper: report Accessibility trust for THIS binary and exit.
+    // Accessibility helper: report trust for THIS binary and exit.
     #[cfg(target_os = "macos")]
-    if std::env::args().any(|arg| arg == "--e2e-trusted") {
+    if std::env::args().any(|arg| arg == "--trusted") {
         let trusted = unsafe { AXIsProcessTrusted() };
         println!("trusted={}", trusted);
         std::process::exit(0);
@@ -286,71 +175,18 @@ pub fn run() {
     // this computer") — the one grant a fresh build cannot do without a
     // single human Allow click on the Mac.
     #[cfg(target_os = "macos")]
-    if std::env::args().any(|arg| arg == "--e2e-prompt") {
+    if std::env::args().any(|arg| arg == "--accessibility-prompt") {
         keyhook::accessibility_prompt();
         std::process::exit(0);
-    }
-    // E2E diagnostic trace: record the raw argv of every helper invocation so
-    // a fall-through to the full app is explainable from logs alone.
-    if std::env::args().any(|a| a.starts_with("--e2e")) {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(
-            std::env::var_os("HOME")
-                .map(|h| std::path::PathBuf::from(h).join("ripcut/e2e-args.txt"))
-                .unwrap_or_else(|| std::path::PathBuf::from("/tmp/ripcut-e2e-args.txt")),
-        ) {
-            let _ = writeln!(
-                f,
-                "[{}] {:?} exe={:?}",
-                chrono::Local::now().format("%H:%M:%S%.3f"),
-                std::env::args().collect::<Vec<String>>(),
-                std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-            );
-        }
     }
     // SSH-testable integration mode: no GUI, no display required.
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest::run_selftest());
     }
-    // E2E helper: post the configured chord as real CGEvents (mac injection
-    // path for the harness — avoids System Events automation permissions).
-    #[cfg(target_os = "macos")]
-    if let Some(chord) = std::env::args().filter(|a| a.starts_with("--e2e-chord=")).next() {
-        keyhook::vk::post_chord(chord.trim_start_matches("--e2e-chord="));
-        std::process::exit(0);
-    }
-    // Modifier helpers: the harness controls which chord is held, e.g.
-    //   --e2e-holdpress=Ctrl+Shift   --e2e-modup=Shift+Ctrl
-    // (order matters: the worker fires chord-release on the ctrl/cmd keyup)
-    #[cfg(target_os = "macos")]
-    if let Some(arg) = std::env::args().find(|a| a.starts_with("--e2e-holdpress")) {
-        let mods = arg.split_once('=').map(|(_, v)| v).unwrap_or("");
-        keyhook::vk::holdpress(mods);
-        std::process::exit(0);
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(arg) = std::env::args().find(|a| a.starts_with("--e2e-modup")) {
-        let mods = arg.split_once('=').map(|(_, v)| v).unwrap_or("");
-        keyhook::vk::modup(mods);
-        std::process::exit(0);
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(key) = std::env::args().filter(|a| a.starts_with("--e2e-tap=")).next() {
-        keyhook::vk::tap_keycode((key.trim_start_matches("--e2e-tap=").parse::<i64>().unwrap_or(0)) as u16);
-        std::process::exit(0);
-    }
-    // Taps a key WITH modifier flags, e.g. --e2e-tap-in=Ctrl+Shift+123 (left
-    // arrow under a held chord) — the flag mask must be correct for the
-    // global-shortcut layer (Carbon) to match registered hotkeys.
-    #[cfg(target_os = "macos")]
-    if let Some(arg) = std::env::args().filter(|a| a.starts_with("--e2e-tap-in=")).next() {
-        keyhook::vk::tap_key_in(arg.trim_start_matches("--e2e-tap-in="));
-        std::process::exit(0);
-    }
     // Keyboard hook installs before Tauri machinery. Daemon mode (default):
     // a helper process owns the WH_KEYBOARD_LL hook and streams events to
     // the worker — the in-process hook's message queue never receives hook
-    // notifications in this app (measured across the 2026-12-08 e2e runs);
+    // notifications in this app (measured against the in-process path);
     // RIPCT_INAPP_HOOK=1 selects the in-process A/B path instead.
     let (event_tx, event_rx) = std::sync::mpsc::channel::<keyhook::KeyEvent>();
     if let Some(hook_rx) = keyhook::install().ok() {
@@ -668,7 +504,7 @@ pub fn run() {
                     while rx.recv().is_ok() {
                         log::debug!("paste bridge triggered");
                         // Exactly one paste per trigger: Enter (bezel) or the
-                        // chord release or the e2e server each send here; a
+                        // chord release worker sends here; a
                         // chord release right after an Enter paste (bezel
                         // already closed) must not paste again.
                         paste_armed.store(false, Ordering::SeqCst);
@@ -759,11 +595,6 @@ pub fn run() {
                     }
                 });
             }
-
-            // e2e server copies (taken before the handler moves the arcs)
-            #[cfg(target_os = "macos")]
-            let (e2e_overlay, e2e_paste_armed, e2e_paste_tx) =
-                (overlay_visible.clone(), paste_armed.clone(), paste_tx.clone());
 
             // Global shortcuts: main chord (show/cycle), walk-back, walk-forward
             {
@@ -1079,20 +910,6 @@ pub fn run() {
             // E2E driver: a loopback-only command server that exercises the
             // same bezel code paths the keyboard would. macOS event taps
             // never deliver keyboard events from synthetic CGEvent posts on
-            // this machine (verified via ripcut-tap.log), and Carbon
-            // hotkeys do not fire for them either — so over SSH the harness
-            // cannot drive hotkeys. Gated by a marker file, loopback only.
-            #[cfg(target_os = "macos")]
-            if std::env::var_os("HOME")
-                .map(|h| std::path::PathBuf::from(h).join("ripcut/.e2e"))
-                .map(|p| p.exists())
-                .unwrap_or(false)
-            {
-                log::info!("e2e server starting on 127.0.0.1:45722");
-                std::thread::spawn(move || e2e_server(
-                    app_handle, e2e_overlay, e2e_paste_armed, e2e_paste_tx,
-                ));
-            }
 
             Ok(())
         })

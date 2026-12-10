@@ -44,6 +44,10 @@ jobs:
         working-directory: src-tauri
         run: cargo test --locked
 
+      - name: selftest (headless integration chain)
+        working-directory: src-tauri
+        run: cargo run --quiet -- --selftest
+
       - name: tauri build (debug, no bundling)
         working-directory: src-tauri
         run: cargo check --locked
