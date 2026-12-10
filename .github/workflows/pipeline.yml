@@ -137,7 +137,17 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: shots-*
-          path: shots
+          path: shots-download
+      - name: normalize per-os artifact layout
+        run: |
+          mkdir -p shots
+          shopt -s nullglob
+          for shotdir in shots-download/*/*/*; do
+            osname=$(basename "$shotdir")
+            mv "$shotdir" "shots/${osname}"
+          done
+          rm -rf shots-download
+          ls shots/*/manifest.json || { echo "no manifest.json found in any artifact"; exit 1; }
       - name: build gallery
         run: |
           mkdir -p screens
@@ -159,22 +169,61 @@ jobs:
           git push -q -f origin gh-pages
       - name: render screenshot report in the run summary
         run: |
-          REPO="${{ github.repository }}"
           {
-          echo "## RipCut screenshot report (${GITHUB_SHA::8}, branch ${GITHUB_REF_NAME})"
+          echo "## RipCut screenshot report"
+          echo
+          echo "Commit \`${GITHUB_SHA::8}\` on branch \`${GITHUB_REF_NAME}\` — real-window captures of every screen, grouped by operating system."
           echo
           echo "**Semantic dry run: next version \`v${{ needs.semver.outputs.version }}\` (current v${{ needs.semver.outputs.current }}) — release this push: ${{ needs.semver.outputs.should_release }}**"
-          for f in $(find shots -name '*.png' | sort); do
-            rel="${f#shots/}"
-            os=$(echo "$rel" | cut -d/ -f1 | cut -d- -f2)
-            echo "### ${os} — $(basename "$f" .png)"
-            echo
-            echo "![${rel}](https://raw.githubusercontent.com/$REPO/gh-pages/screens/$rel)"
-            echo
-          done
+          echo
+          BASE="https://raw.githubusercontent.com/${{ github.repository }}/gh-pages/screens" GITHUB_SHA="${GITHUB_SHA}" GITHUB_REF_NAME="${GITHUB_REF_NAME}" python3 - <<'PYEOF2'
+          import json, glob, os, sys
+
+          base = os.environ["BASE"]
+          sha = os.environ["GITHUB_SHA"][:8]
+          shots = {}
+          for path in sorted(glob.glob("shots/*/manifest.json")):
+              with open(path) as fh:
+                  m = json.load(fh)
+              d = os.path.dirname(path)
+              m["_rel_prefix"] = os.path.relpath(d, "shots")
+              shots[m["os"]] = m
+
+          order = [("windows", "🪟 Windows"), ("macos", "🍎 macOS"), ("linux", "🐧 Linux")]
+          known = {o for o, _ in order}
+          for extra in sorted(set(shots) - known):
+              order.append((extra, extra.title()))
+          missing = [o for o, _ in order if o in known and o not in shots]
+          if missing:
+              print(f"> [!WARNING]\n> No manifest for: {', '.join(missing)} — capture job failed for those runners.\n")
+
+          if not shots:
+              print("No screenshots were captured. Check the `capture` job logs.")
+              sys.exit(0)
+
+          for osname, label in order:
+              m = shots.get(osname)
+              if not m:
+                  continue
+              print(f"### {label} ({len(m['shots'])} shots)")
+              print()
+              for s in m["shots"]:
+                  rel = os.path.join(m["_rel_prefix"], s["file"])
+                  url = f"{base}/{rel}"
+                  print("<details open>")
+                  print(f"<summary><strong>{osname} / {s['caption']}</strong></summary>")
+                  print()
+                  print(f"![{rel}]({url})")
+                  print()
+                  print(f"_{s['description']}_")
+                  print()
+                  print(f"File: `screens/{rel}`")
+                  print("</details>")
+                  print()
+          PYEOF2
           echo "---"
-          echo "Full gallery HTML: \`gh-pages\` branch, \`screens/index.html\`"
-          echo "Review the shots above; the draft release produced by the \`release-approval\` gate stays parked until you approve."
+          echo "- Full gallery HTML: \`gh-pages\` branch, \`screens/index.html\`"
+          echo "- The draft release behind the \`release-approval\` gate stays parked until you approve."
           } >> "$GITHUB_STEP_SUMMARY"
 
   release:
