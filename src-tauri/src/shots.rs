@@ -5,7 +5,10 @@
 //!   2. release sign-off reports — attach the run's shots so a human sees
 //!      the real rendering before approving
 //!   3. marketing — shots live committed in the repo under screenshots/
-//! Output layout: <outdir>/<os>-<state>.png. Exits 0 when all shots saved,
+//! Output layout: <outdir>/<os>-<state>.png. A `manifest.json` next to the
+//! PNGs records the os and one human description per shot, so report
+//! generators downstream (CI summary, gallery) label every image without
+//! hardcoding shot names anywhere else. Exits 0 when all shots saved,
 //! 1 when any window could not be captured.
 
 use std::path::PathBuf;
@@ -43,6 +46,25 @@ fn show_main(app: &tauri::AppHandle<tauri::Wry>) -> bool {
 
 fn sleep(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
+}
+
+/// One successfully captured shot: file name and the human caption /
+/// description consumed by report and gallery generators.
+#[derive(serde::Serialize)]
+struct ShotManifestEntry {
+    // File name inside the os directory, e.g. "bezel-history.png".
+    file: String,
+    // Short human title, e.g. "Bezel — clipboard history".
+    caption: String,
+    // What the viewer is looking at, in ordinary words.
+    description: String,
+}
+
+/// Per-run manifest written as <outdir>/<os>/manifest.json.
+#[derive(serde::Serialize)]
+struct ShotManifest {
+    os: String,
+    shots: Vec<ShotManifestEntry>,
 }
 
 fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
@@ -83,6 +105,7 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
     sleep(1200); // let the webview load and render the populated bezel
 
     let mut failures = Vec::new();
+    let mut manifest_shots: Vec<ShotManifestEntry> = Vec::new();
 
     // 1. Bezel — history view
     if !show_main(app) {
@@ -91,7 +114,20 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
     crate::emit_view(app, &state);
     println!("shots: showing history view");
     sleep(1500);
-    capture_window(app, "main", "RipCut", &dir.join("bezel-history.png"), &mut failures);
+    capture_shot(
+        app,
+        "main",
+        "RipCut",
+        &dir.join("bezel-history.png"),
+        "bezel-history.png",
+        "Bezel — clipboard history",
+        "The bezel over the desktop, showing the newest clipboard items \
+         with the first position selected. This is the view you see right \
+         after opening the chord: history items 1-10, keyboard hints in the \
+         footer, favorites tinted yellow where the store carries them.",
+        &mut failures,
+        &mut manifest_shots,
+    );
 
     // 2. Bezel — search
     let _ = state.toggle_search();
@@ -100,14 +136,38 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
     }
     crate::emit_view(app, &state);
     sleep(1500);
-    capture_window(app, "main", "RipCut", &dir.join("bezel-search.png"), &mut failures);
+    capture_shot(
+        app,
+        "main",
+        "RipCut",
+        &dir.join("bezel-search.png"),
+        "bezel-search.png",
+        "Bezel — search filter",
+        "The bezel with the search field active and the query \"depl\" typed. \
+         The list is reduced to entries matching the query, so this shot \
+         demonstrates live filtering while the chord is still held.",
+        &mut failures,
+        &mut manifest_shots,
+    );
     let _ = state.clear_search();
 
     // 3. Bezel — favorites
     let _ = state.toggle_store();
     crate::emit_view(app, &state);
     sleep(1500);
-    capture_window(app, "main", "RipCut", &dir.join("bezel-favorites.png"), &mut failures);
+    capture_shot(
+        app,
+        "main",
+        "RipCut",
+        &dir.join("bezel-favorites.png"),
+        "bezel-favorites.png",
+        "Bezel — favorites store",
+        "The bezel switched to the favorites store (toggled with F): only \
+         starred items are listed and the panel carries the yellow-tinted \
+         favorites styling. Reached with Shift+F from any item.",
+        &mut failures,
+        &mut manifest_shots,
+    );
     let _ = state.toggle_store(); // back to history
 
     // 4. Settings window (created hidden: center, show, and give the GTK
@@ -141,7 +201,27 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
             .build();
         sleep(2500);
     }
-    capture_window(app, "settings", "RipCut Settings", &dir.join("settings.png"), &mut failures);
+    capture_shot(
+        app,
+        "settings",
+        "RipCut Settings",
+        &dir.join("settings.png"),
+        "settings.png",
+        "Settings window",
+        "The preferences window: press-to-record inputs for the main, prev \
+         and next chords, the move-pasted-to-top toggle, and the update \
+         check. Config changes apply live.",
+        &mut failures,
+        &mut manifest_shots,
+    );
+
+    let manifest = ShotManifest { os: os.to_string(), shots: manifest_shots };
+    if let Err(e) =
+        std::fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&manifest).expect("manifest serialization is infallible with owned strings"))
+    {
+        log::error!("shots: cannot write manifest.json: {e}");
+        failures.push("manifest write");
+    }
 
     if failures.is_empty() {
         println!("shots: all captured into {}", dir.display());
@@ -158,12 +238,18 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
 /// first (Windows, macOS: real session with a window manager). On the Linux
 /// Xvfb test display no window manager publishes the EWMH client list, so a
 /// monitor-capture cropped to the window's own bounds is the fallback.
-fn capture_window(
+/// On success the shot's caption and description are appended to `shots` so
+/// the manifest written by capture_all stays in sync with what is on disk.
+fn capture_shot(
     app: &tauri::AppHandle<tauri::Wry>,
     window_label: &str,
     title: &str,
     path: &std::path::Path,
+    file_name: &str,
+    caption: &str,
+    description: &str,
     failures: &mut Vec<&'static str>,
+    shots: &mut Vec<ShotManifestEntry>,
 ) {
     let webview = app.get_webview_window(window_label);
     if webview.is_none() {
@@ -178,6 +264,11 @@ fn capture_window(
             Ok(image) => match image.save(path) {
                 Ok(()) => {
                     println!("shots: saved {}", path.display());
+                    shots.push(ShotManifestEntry {
+                        file: file_name.to_string(),
+                        caption: caption.to_string(),
+                        description: description.to_string(),
+                    });
                     return;
                 }
                 Err(e) => {
@@ -201,6 +292,11 @@ fn capture_window(
                     Some(image) => match image.save(path) {
                         Ok(()) => {
                             println!("shots: saved {}", path.display());
+                            shots.push(ShotManifestEntry {
+                                file: file_name.to_string(),
+                                caption: caption.to_string(),
+                                description: description.to_string(),
+                            });
                             return;
                         }
                         Err(e) => log::error!("shots: save {path:?}: {e}"),
