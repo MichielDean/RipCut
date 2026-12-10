@@ -228,22 +228,41 @@ pub fn update_settings(
 /// records a key press, so recording doesn't trigger the actions).
 #[tauri::command]
 pub fn suspend_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    // Windows: the daemon hook stream owns the chords, so there is nothing
+    // to unregister (and the global-shortcut plugin is intentionally not
+    // installed there — registering it would double-dispatch every chord).
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-    app.global_shortcut()
-        .unregister_all()
-        .map_err(|e| e.to_string())
+        app.global_shortcut()
+            .unregister_all()
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// Re-register the global hotkeys from the current settings.
 #[tauri::command]
 pub fn resume_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    // See suspend: chords are daemon-owned on Windows.
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    {
+        use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-    let settings = app.state::<Settings>();
-    app.global_shortcut()
-        .unregister_all()
-        .map_err(|e| e.to_string())?;
+        let settings = app.state::<Settings>();
+        app.global_shortcut()
+            .unregister_all()
+            .map_err(|e| e.to_string())?;
     for desc in [
         settings.hotkey.clone(),
         settings.hotkey_prev.clone(),
@@ -259,7 +278,8 @@ pub fn resume_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
             .register(parsed)
             .map_err(|e| e.to_string())?;
     }
-    Ok(())
+        Ok(())
+    }
 }
 
 fn letter_code(letter: &str) -> Option<Code> {    if letter.len() == 1 {
