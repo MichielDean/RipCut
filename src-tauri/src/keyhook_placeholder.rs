@@ -151,6 +151,16 @@ pub mod vk {
         }
     }
 
+    /// A-Z virtual key to its letter, or None. Parity with the windows and
+    /// linux vk modules: the key-router adapter calls this on every platform.
+    pub fn letter(vk: u32) -> Option<char> {
+        if (A..=Z).contains(&vk) {
+            Some((vk as u8 - b'A' + b'a') as char)
+        } else {
+            None
+        }
+    }
+
     /// "ctrl"/"cmd"/"shift"/"alt" and ANSI letter/digit names -> hardware keycode
     fn translate(part: &str) -> u16 {
         match part.trim().to_lowercase().as_str() {
