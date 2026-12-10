@@ -38,9 +38,90 @@ pub fn debug_file_log(app: &AppHandle, message: &str) {
     }
 }
 
+/// Content kind. Text is unchanged behavior; images are PNG-serialized to
+/// disk (`<images_dir>/<hash>.png`) and referenced by hash, so the JSON
+/// store stays small and memory never holds big blobs.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ItemKind {
+    Text,
+    Image {
+        file: String,
+        width: u32,
+        height: u32,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct HistoryItem {
+    /// Stable identity string: the text itself, or the image content hash.
+    /// All store logic (dedupe, move-to-front, favorites) keys on this.
     pub content: String,
+    pub kind: ItemKind,
+    /// Absolute PNG path for image items (frontend display only; not
+    /// persisted — the store references images by hash).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl HistoryItem {
+    pub fn text(content: String) -> Self {
+        Self { content, kind: ItemKind::Text, path: None }
+    }
+
+    pub fn is_text(&self) -> bool {
+        matches!(self.kind, ItemKind::Text)
+    }
+}
+
+/// FNV-1a (64-bit) of the raw RGB(A) bytes: the image content key. Cheap,
+/// dependency-free, stable across runs.
+fn fnv1a_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// On-disk persisted form. Legacy stores.json files hold plain strings
+/// (text) — the untagged enum keeps those readable unchanged.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum PersistedItem {
+    Image { image: String, width: u32, height: u32 },
+    Text(String),
+}
+
+impl From<&HistoryItem> for PersistedItem {
+    fn from(item: &HistoryItem) -> Self {
+        match &item.kind {
+            ItemKind::Text => PersistedItem::Text(item.content.clone()),
+            ItemKind::Image { width, height, .. } => PersistedItem::Image {
+                image: item.content.clone(),
+                width: *width,
+                height: *height,
+            },
+        }
+    }
+}
+
+impl From<PersistedItem> for HistoryItem {
+    fn from(item: PersistedItem) -> Self {
+        match item {
+            PersistedItem::Image { image, width, height } => Self {
+                content: image.clone(),
+                kind: ItemKind::Image {
+                    file: format!("{image}.png"),
+                    width,
+                    height,
+                },
+                path: None,
+            },
+            PersistedItem::Text(content) => HistoryItem::text(content),
+        }
+    }
 }
 
 /// Which store the bezel is walking through.
@@ -63,8 +144,8 @@ pub struct StoreView {
 /// Serializable on-disk model.
 #[derive(Serialize, Deserialize, Default)]
 struct PersistedStores {
-    history: Vec<String>,
-    favorites: Vec<String>,
+    history: Vec<PersistedItem>,
+    favorites: Vec<PersistedItem>,
 }
 
 struct StoreState {
@@ -90,20 +171,20 @@ impl StoreState {
         (self.items.iter().cloned().collect(), self.selection)
     }
 
-    fn push(&mut self, content: String) -> bool {
+    fn push(&mut self, item: HistoryItem) -> bool {
         if self
             .items
             .front()
-            .map(|f| f.content == content)
+            .map(|f| f.content == item.content)
             .unwrap_or(false)
         {
             return false;
         }
-        self.reselect_on_move(&content);
+        self.reselect_on_move(&item.content);
         if self.items.len() >= self.max_items {
             self.items.truncate(self.max_items - 1);
         }
-        self.items.push_front(HistoryItem { content });
+        self.items.push_front(item);
         self.selection = 0;
         true
     }
@@ -148,9 +229,9 @@ impl StoreState {
             return;
         }
         if let Some(found) = self.items.iter().position(|i| i.content == content) {
-            let content = self.items.remove(found).unwrap().content;
+            let moved = self.items.remove(found).unwrap();
             self.items.truncate(self.max_items - 1);
-            self.items.push_front(HistoryItem { content });
+            self.items.push_front(moved);
             self.selection = 0;
         }
     }
@@ -174,12 +255,12 @@ impl StoreState {
         Some(item)
     }
 
-    fn prepend_favorite(&mut self, content: String) {
-        if let Some(existing) = self.items.iter().position(|i| i.content == content) {
+    fn prepend_favorite(&mut self, item: HistoryItem) {
+        if let Some(existing) = self.items.iter().position(|i| i.content == item.content) {
             self.items.remove(existing);
         }
         self.items.truncate(self.max_items - 1);
-        self.items.push_front(HistoryItem { content });
+        self.items.push_front(item);
         self.selection = 0;
     }
 }
@@ -192,6 +273,7 @@ pub struct AppState {
     self_paste: Mutex<SelfPaste>,
     persist_path: Mutex<Option<PathBuf>>,
     save_dir: Mutex<Option<PathBuf>>,
+    images_dir: Mutex<Option<PathBuf>>,
 }
 
 struct Search {
@@ -225,6 +307,7 @@ impl Default for AppState {
             self_paste: Mutex::new(SelfPaste { content: None, at: None }),
             persist_path: Mutex::new(None),
             save_dir: Mutex::new(None),
+            images_dir: Mutex::new(None),
         }
     }
 }
@@ -239,6 +322,7 @@ impl AppState {
             self_paste: Mutex::new(SelfPaste { content: None, at: None }),
             persist_path: Mutex::new(None),
             save_dir: Mutex::new(None),
+            images_dir: Mutex::new(None),
         }
     }
 
@@ -266,6 +350,49 @@ impl AppState {
         *self.save_dir.lock().unwrap() = Some(dir);
     }
 
+    /// Directory holding captured PNGs (app data "images"). Set once at setup.
+    pub fn set_images_dir(&self, dir: PathBuf) {
+        *self.images_dir.lock().unwrap() = Some(dir);
+    }
+
+    /// Directory holding the `<hash>.png` file for an image kind.
+    pub fn image_path(&self, file: &str) -> Option<PathBuf> {
+        self.images_dir.lock().unwrap().clone().map(|dir| dir.join(file))
+    }
+
+    /// Serialize raw RGBA bytes to `<images_dir>/<hash>.png` and return the
+    /// history item to capture. Idempotent: identical pixels reuse the file
+    /// (hash-addressed on disk), so re-copying an image reuses its entry.
+    pub fn capture_image(&self, rgba: Vec<u8>, width: u32, height: u32) -> Option<HistoryItem> {
+        if rgba.is_empty() || width == 0 || height == 0 {
+            return None;
+        }
+        let sig = fnv1a_hex(&rgba);
+        let file = format!("{sig}.png");
+        let dir = self.images_dir.lock().unwrap().clone()?;
+        if let Some(path) = self.image_path(&file) {
+            if !path.exists() {
+                let encoded = {
+                    let img = image::RgbaImage::from_raw(width, height, rgba.clone())?;
+                    let mut bytes = Vec::new();
+                    image::DynamicImage::ImageRgba8(img)
+                        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+                        .ok()?;
+                    bytes
+                };
+                std::fs::create_dir_all(&dir).ok()?;
+                let temp = dir.join(format!("{sig}.part"));
+                std::fs::write(&temp, encoded).ok()?;
+                std::fs::rename(&temp, &path).ok()?;
+            }
+        }
+        Some(HistoryItem {
+            content: sig,
+            kind: ItemKind::Image { file: file.clone(), width, height },
+            path: Some(dir.join(file).to_string_lossy().into_owned()),
+        })
+    }
+
     fn active(&self) -> Store {
         *self.active.lock().unwrap()
     }
@@ -289,7 +416,7 @@ impl AppState {
                 .unwrap()
                 .items
                 .iter()
-                .map(|i| i.content.clone())
+                .map(|i| PersistedItem::from(i))
                 .collect(),
             favorites: self
                 .favorites
@@ -297,7 +424,7 @@ impl AppState {
                 .unwrap()
                 .items
                 .iter()
-                .map(|i| i.content.clone())
+                .map(|i| PersistedItem::from(i))
                 .collect(),
         };
         if let Some(parent) = path.parent() {
@@ -320,24 +447,39 @@ impl AppState {
         let Ok(data) = serde_json::from_str::<PersistedStores>(&text) else {
             return;
         };
-        for content in data.favorites.into_iter().rev() {
+        for persisted in data.favorites.into_iter().rev() {
             self.favorites
                 .lock()
                 .unwrap()
                 .items
-                .push_front(HistoryItem { content });
+                .push_front(self.hydrate_image_path(HistoryItem::from(persisted)));
         }
-        for content in data.history.into_iter().rev() {
+        for persisted in data.history.into_iter().rev() {
             self.history
                 .lock()
                 .unwrap()
                 .items
-                .push_front(HistoryItem { content });
+                .push_front(self.hydrate_image_path(HistoryItem::from(persisted)));
         }
     }
 
+    /// Attach the absolute PNG path to an image item once images_dir is known.
+    fn hydrate_image_path(&self, mut item: HistoryItem) -> HistoryItem {
+        if let ItemKind::Image { file, .. } = &item.kind {
+            item.path = self
+                .image_path(file)
+                .map(|p| p.to_string_lossy().into_owned());
+        }
+        item
+    }
+
     pub fn push_history(&self, content: String) -> bool {
-        let pushed = self.store_of(Store::History).push(content);
+        self.push_item(HistoryItem::text(content))
+    }
+
+    /// Capture a new item (text or image) into the history store.
+    pub fn push_item(&self, item: HistoryItem) -> bool {
+        let pushed = self.store_of(Store::History).push(item);
         if pushed {
             self.persist();
         }
@@ -363,14 +505,14 @@ impl AppState {
         s.at = Some(std::time::Instant::now());
     }
 
-    /// True when `text` matches a clip this app pasted within the last
-    /// 1.5 seconds.
-    pub fn is_recent_self_paste(&self, text: &str) -> bool {
+    /// True when `signature` (clipboard text, or an image's pixel hash)
+    /// matches a clip this app pasted within the last 1.5 seconds.
+    pub fn is_recent_self_paste(&self, signature: &str) -> bool {
         let s = self.self_paste.lock().unwrap();
         matches!(
             (&s.content, &s.at),
             (Some(c), Some(at))
-                if *c == text && at.elapsed().as_millis() < 1500
+                if *c == signature && at.elapsed().as_millis() < 1500
         )
     }
 
@@ -438,7 +580,7 @@ impl AppState {
             store
                 .items
                 .iter()
-                .filter(|i| i.content.to_lowercase().contains(&query))
+                .filter(|i| i.is_text() && i.content.to_lowercase().contains(&query))
                 .count()
         }
     }
@@ -457,7 +599,7 @@ impl AppState {
         let selected = self.search_selected_item();
         if let Some(item) = selected {
             self.store_of(active).take_content(&item.content);
-            self.store_of(Store::Favorites).prepend_favorite(item.content);
+            self.store_of(Store::Favorites).prepend_favorite(item);
             self.persist();
             self.reclamp_selection();
         }
@@ -466,19 +608,31 @@ impl AppState {
 
     /// Save the selected item to a Desktop clipping file, like Flycut's S key.
     /// Shift+S (delete flag) removes it from its store afterwards.
+    /// Text clips become .txt; image clips are copied as .png.
     pub fn save_selected_to_file(&self, delete_after: bool) -> Option<PathBuf> {
         let active = self.active();
-        let content = self.search_selected_item()?.content;
+        let item = self.search_selected_item()?;
         let dir = self.save_dir.lock().unwrap().clone()?;
         let stamp = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
-        let path = dir.join(format!("Clipping {stamp}.txt"));
-        std::fs::write(&path, &content).ok()?;
+        let path = match &item.kind {
+            ItemKind::Text => {
+                let path = dir.join(format!("Clipping {stamp}.txt"));
+                std::fs::write(&path, &item.content).ok()?;
+                Some(path)
+            }
+            ItemKind::Image { file, .. } => {
+                let source = self.image_path(file)?;
+                let path = dir.join(format!("Clipping {stamp}.png"));
+                std::fs::copy(&source, &path).ok()?;
+                Some(path)
+            }
+        };
         if delete_after {
-            self.store_of(active).take_content(&content);
+            self.store_of(active).take_content(&item.content);
             self.persist();
             self.reclamp_selection();
         }
-        Some(path)
+        path
     }
 
     /// The item to paste: the selected (query-filtered) item of the active store.
@@ -529,7 +683,7 @@ impl AppState {
         };
         let filtered: Vec<&HistoryItem> = all
             .iter()
-            .filter(|i| q.is_empty() || i.content.to_lowercase().contains(&q))
+            .filter(|i| q.is_empty() || (i.is_text() && i.content.to_lowercase().contains(&q)))
             .collect();
         let selection = if search.active {
             search.selection
@@ -564,7 +718,7 @@ impl AppState {
         };
         let items: Vec<HistoryItem> = all
             .iter()
-            .filter(|i| q.is_empty() || i.content.to_lowercase().contains(&q))
+            .filter(|i| q.is_empty() || (i.is_text() && i.content.to_lowercase().contains(&q)))
             .cloned()
             .collect();
         let selection = if search.active {
@@ -665,7 +819,9 @@ pub fn paste_selected(paste: tauri::State<crate::PasteTx>) {
     }
 }
 
-/// Poll the clipboard for new text entries, deduplicating.
+/// Poll the clipboard for new text and image entries, deduplicating by
+/// content (text by itself, images by their pixel hash). Self-capture of
+/// this app's own pastes is skipped for both kinds.
 pub fn watch_clipboard(app: AppHandle, event_name: &str) {
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
@@ -678,10 +834,6 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {
                 let changed = last.as_ref() != Some(&text);
                 if changed {
                     log::debug!("watcher read: {} bytes", text.len());
-                    // Self-capture guard: skip clips this app itself just
-                    // pasted, so our own paste doesn't pollute the history
-                    // (or collide with tools like dictation that also use
-                    // the clipboard).
                     let state: tauri::State<AppState> = app.state();
                     if !state.is_recent_self_paste(&text) && !text.trim().is_empty() {
                         if state.push_history(text.clone()) {
@@ -692,8 +844,33 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {
                 }
                 last = Some(text);
             }
-            Err(error) => {
-                log::error!("clipboard read failed: {error}");
+            Err(text_error) => {
+                // No text on the clipboard: is it an image?
+                match app.clipboard().read_image() {
+                    Ok(image) => {
+                        let (width, height) = (image.width(), image.height());
+                        let rgba = image.rgba().to_vec();
+                        let sig = fnv1a_hex(&rgba);
+                        // Dedup cursor advances even when capture fails, so
+                        // a persistently unreadable image doesn't loop spam.
+                        last = Some(sig.clone());
+                        let state: tauri::State<AppState> = app.state();
+                        if rgba.is_empty() || state.is_recent_self_paste(&sig) {
+                            continue;
+                        }
+                        if let Some(item) = state.capture_image(rgba, width, height) {
+                            if state.push_item(item) {
+                                log::info!("captured image ({width}x{height})");
+                                let _ = app.emit(event_name, state.view());
+                            }
+                        } else {
+                            log::error!("image capture failed ({width}x{height})");
+                        }
+                    }
+                    Err(image_error) => {
+                        log::error!("clipboard read failed: text {text_error}; image {image_error}");
+                    }
+                }
             }
         }
         std::thread::sleep(POLL_INTERVAL);
@@ -827,7 +1004,7 @@ mod tests {
         s.push_history("h1".into());
         s.push_history("h2".into());
         s.store_of(Store::Favorites)
-            .prepend_favorite("fav1".into());
+            .prepend_favorite(HistoryItem::text("fav1".into()));
         s.persist();
 
         let s2 = state();
@@ -907,6 +1084,141 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "clipping body");
         // still in history when delete_after is false
         assert_eq!(s.view().items.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn fake_rgba() -> Vec<u8> {
+        // A simple 2x2 RGBA pattern (four distinct colors).
+        vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]
+    }
+
+    #[test]
+    fn capture_image_writes_png_and_round_trips_identity() {
+        let dir = std::env::temp_dir().join(format!("ripcut-img-{}", std::process::id()));
+        let s = state();
+        s.set_images_dir(dir.clone());
+
+        let item = s.capture_image(fake_rgba(), 2, 2).unwrap();
+        let (file, width, height) = match &item.kind {
+            ItemKind::Image { file, width, height } => (file.clone(), *width, *height),
+            other => panic!("expected image kind, got {other:?}"),
+        };
+        // hash addressed on disk
+        assert_eq!(file, format!("{}.png", item.content));
+        let path = dir.join(&file);
+        assert!(path.exists(), "png written to disk");
+        // the recorded path is absolute for frontend display
+        assert!(item.path.as_ref().unwrap().starts_with(dir.to_string_lossy().as_ref()));
+
+        // decoded size matches capture
+        let decoded = image::open(&path).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (width, height));
+
+        // identical pixels: same hash, same entry (deduped via content)
+        let again = s.capture_image(fake_rgba(), 2, 2).unwrap();
+        assert_eq!(again.content, item.content);
+
+        // empty pixels refused
+        assert!(s.capture_image(Vec::new(), 0, 0).is_none());
+
+        // image items land in history like text
+        assert!(s.push_item(item));
+        assert!(!s.view_items_of(Store::History).is_empty());
+        assert!(s.selected_item().unwrap().path.is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn image_items_persist_via_hash_references() {
+        let dir = std::env::temp_dir().join(format!("ripcut-imgp-{}", std::process::id()));
+        let images = dir.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        let path = dir.join("stores.json");
+
+        let s = state();
+        s.set_images_dir(images.clone());
+        s.set_persist_path(path.clone());
+        let item = s.capture_image(fake_rgba(), 2, 2).unwrap();
+        s.push_item(HistoryItem::text("before".into()));
+        s.push_item(item);
+        s.persist();
+
+        let s2 = state();
+        s2.set_images_dir(images.clone());
+        s2.set_persist_path(path.clone());
+        s2.load_persisted();
+        let items = s2.view_items_of(Store::History);
+        assert_eq!(items.len(), 2);
+
+        // text entries stay text; legacy JSON strings load unchanged
+        match &items[1].kind {
+            ItemKind::Text => {}
+            other => panic!("text round trip changed kind: {other:?}"),
+        }
+        match &items[0].kind {
+            ItemKind::Image { width, height, .. } => {
+                assert_eq!((*width, *height), (2, 2));
+            }
+            other => panic!("image kind lost in persistence: {other:?}"),
+        }
+        // absolute path rehydrated for display, png still on disk
+        let restored_path = items[0].path.clone().unwrap();
+        assert!(std::path::Path::new(&restored_path).exists());
+
+        // a legacy plain-string stores.json still loads as text
+        let legacy = dir.join("legacy.json");
+        std::fs::write(&legacy, r#"{"history":["old text"],"favorites":[]}"#).unwrap();
+        let s3 = state();
+        s3.set_persist_path(legacy.clone());
+        s3.load_persisted();
+        assert_eq!(s3.view_items_of(Store::History)[0].content, "old text");
+        assert!(s3.view_items_of(Store::History)[0].is_text());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_skips_image_items() {
+        let s = state();
+        s.push_history("alpha".into());
+        s.set_images_dir(std::env::temp_dir().join("nonexistent"));
+        let image_item = HistoryItem {
+            content: "img-hash".into(),
+            kind: ItemKind::Image { file: "img-hash.png".into(), width: 4, height: 4 },
+            path: None,
+        };
+        s.push_item(image_item);
+
+        // unfiltered: newest image at 0
+        assert_eq!(s.selected_item().unwrap().content, "img-hash");
+
+        // querying matches text only; images never pass a non-empty query
+        let _ = s.toggle_search();
+        s.push_search_char('a');
+        assert!(s.view().items.iter().all(|i| i.is_text()));
+        let _ = s.toggle_search();
+        assert_eq!(s.view().items.len(), 2);
+    }
+
+    #[test]
+    fn save_to_file_copies_image_clips_as_png() {
+        let dir = std::env::temp_dir().join(format!("ripcut-imgsave-{}", std::process::id()));
+        let images = dir.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        let s = state();
+        s.set_images_dir(images.clone());
+        s.set_save_dir(dir.clone());
+        let item = s.capture_image(fake_rgba(), 2, 2).unwrap();
+        s.push_item(item);
+        let saved = s.save_selected_to_file(false).unwrap();
+        assert!(saved.to_string_lossy().ends_with(".png"));
+        assert_eq!(
+            saved.file_name().unwrap().to_string_lossy().starts_with("Clipping "),
+            true
+        );
+        assert_eq!(image::open(&saved).unwrap().width(), 2);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

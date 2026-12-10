@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import SettingsPage from "./Settings";
+import type { HistoryItem } from "./types";
 
 /**
  * The Bezel: a pure view of the Rust-owned store state.
@@ -14,7 +16,7 @@ import SettingsPage from "./Settings";
  */
 export interface StoreView {
   store: "history" | "favorites";
-  items: { content: string }[];
+  items: HistoryItem[];
   selection: number;
   searching: boolean;
   query: string;
@@ -133,6 +135,14 @@ export default function App() {
           {view?.searching
             ? "no matches"
             : "Copy something — it will show up here."}
+        </div>
+      ) : selected?.kind?.kind === "image" && selected.path ? (
+        <div className="bezel-page bezel-image">
+          <img src={convertFileSrc(selected.path)} alt="clipboard image"
+               style={{ maxWidth: "100%", maxHeight: "160px" }} />
+          <span className="bezel-image-size">
+            {selected.kind.width}×{selected.kind.height}
+          </span>
         </div>
       ) : (
         <div className="bezel-page">{selected?.content}</div>

@@ -8,6 +8,13 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "security": {
+      "csp": null,
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPDATA/images/*"]
+      }
+    },
     "windows": [
       {
         "label": "main",
