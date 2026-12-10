@@ -32,6 +32,8 @@ Tauri 2 + Rust + React.
 - [ ] Image / file capture, rich-format restore
 - [ ] Wayland fallback paths (X11 is the current Linux target)
 - [ ] macOS/Windows smoke tests (compiled and unit-tested on Linux; needs hands-on runs)
+- [x] **In-app updates** — signed updater (v0.2.0+), Settings page check
+- [x] **Tray icon** — Show / Settings / Clear history / Quit menu
 
 ## The bezel keys
 
@@ -48,13 +50,29 @@ Tauri 2 + Rust + React.
 | `Esc` | cancel |
 
 
+## Releases
+
+Get v0.2.0 installers from the [releases page](https://github.com/MichielDean/RipCut/releases):
+`.dmg` (macOS), `setup.exe` / `.msi` (Windows), `.deb` / `.AppImage` (Linux).
+
+In-app updates are signed and verified: Settings → **Check for updates**
+downloads the new version, verifies it against the app's embedded public key,
+installs, and restarts. Updates apply for the macOS app, Windows NSIS installs,
+and Linux AppImages; MSI and deb installs update by re-downloading.
+
 ## Development
 
+The frontend is embedded into the binary (`custom-protocol` is always on), so
+the dev loop is build the frontend, then run the Rust shell:
+
 ```sh
-npm install
-npm run tauri dev      # runs vite + the Rust shell
+npm run build
+cd src-tauri && cargo run --release
 npx tauri icon icon.png   # regenerate platform icons after changing icon.png
 ```
+
+`scripts/test-machine.sh` syncs the working tree to a test machine and runs it
+there; `scripts/test-all.sh` runs the full local gate.
 
 Rust unit tests:
 
