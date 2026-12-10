@@ -37,3 +37,8 @@ dispatcher exists; no platform keeps its own guard against the others.
 - The Windows skip-while-visible rule is source-shaped: it is a policy on the
   shortcut source, not a per-role guard, so it lives on the router core as
   `ShortcutPolicy::SkipWhenVisible` rather than at any call site.
+- Known race, accepted: the executor disarms at the paste seam after the core
+  emitted RequestPaste, so a shortcut that re-arms the core in that window
+  loses its arm. The core itself disarms when consuming an arm; the seam
+  disarm exists to cover paste entry points that bypass the core. Both
+  disarm paths together bound the lost-paste window to sub-milliseconds.

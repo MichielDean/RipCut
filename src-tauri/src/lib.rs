@@ -518,7 +518,9 @@ pub fn run() {
                 let app_handle = app_handle.clone();
                 let status_cell = status_cell.clone();
                 let (tx, rx) = std::sync::mpsc::channel::<()>();
-                *paste_tx.lock().unwrap() = Some(tx);
+                *paste_tx
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(tx);
 
                 std::thread::spawn({
                     move || {
