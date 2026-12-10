@@ -944,10 +944,10 @@ fn pasteboard_image_raw() -> Option<(u32, u32, Vec<u8>)> {
             continue;
         };
         let bytes = data.to_vec();
-        let Ok(decoded) = image::ImageReader::new(Cursor::new(&bytes))
-            .with_guessed_format()
-            .and_then(|r| r.decode())
-        else {
+        let Ok(reader) = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format() else {
+            continue;
+        };
+        let Ok(decoded) = reader.decode() else {
             continue;
         };
         let rgba = decoded.into_rgba8();
