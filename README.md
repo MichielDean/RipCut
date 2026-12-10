@@ -30,7 +30,8 @@ Tauri 2 + Rust + React.
 - [x] **Preferences window** — press-to-record hotkey inputs (separate main,
       prev, next chord strings), move-pasted-to-top toggle, live-apply
 - [ ] Image / file capture, rich-format restore
-- [ ] Wayland fallback paths (X11 is the current Linux target)
+- [x] Wayland fallback paths (portal global shortcuts; paste via ydotool/wtype
+      on Wayland, enigo on X11 — see Platform notes)
 - [ ] macOS/Windows smoke tests (compiled and unit-tested on Linux; needs hands-on runs)
 - [ ] Distribution signing and notarization (releases are self-signed; Gatekeeper/SmartScreen warn on first run)
 - [x] In-app updates and system tray
@@ -82,5 +83,14 @@ cd src-tauri && cargo test
 - **macOS:** granting Accessibility permission enables paste-into-app. The app
   is unsigned in dev builds; expect Gatekeeper friction outside the App Store.
 - **Windows:** SmartScreen may warn for unsigned installers.
-- **Linux:** X11 first-class. Wayland global shortcuts/paste differ per desktop
-  environment and are a tracked gap.
+- **Linux:** X11 first-class via the global-hotkey plugin and enigo.
+  **Wayland:** the app detects the display session at runtime. Global
+  shortcuts go through the xdg-desktop-portal GlobalShortcuts interface
+  (GNOME 45+, KDE 6+, wlroots portals) — first launch shows a one-time
+  compositor dialog to confirm the chords; the bezel header shows which
+  backend is live. Paste injection tries `ydotool` (needs `ydotoold` running
+  with uinput access), then `wtype` (wlroots compositors), then the XWayland
+  enigo path; with none available the clipboard write still happens and the
+  bezel says so — a manual Ctrl+V completes the paste. Known limitations: the
+  portal requires a desktop that implements the interface, and ydotool/wtype
+  are user-level helpers the OS does not ship by default.
