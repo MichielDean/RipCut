@@ -38,7 +38,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libxdo-dev libx11-dev
+          sudo apt-get install -y -qq xvfb libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libxdo-dev libx11-dev libayatana-appindicator3-dev libayatana-indicator3-dev libdbusmenu-gtk3-dev
       - name: build frontend
         run: npm ci --ignore-scripts && npm run build
       - name: build app
