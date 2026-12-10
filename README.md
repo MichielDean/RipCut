@@ -74,12 +74,14 @@ cd src-tauri && cargo run --release
 npx tauri icon icon.png   # regenerate platform icons after changing icon.png
 ```
 
-All suites run in GitHub Actions on every push — nothing executes on your
-machines: `build.yml` runs rust tests plus the headless selftest and a debug
-build per OS; `screenshots.yml` captures real-window screenshots on all
-three platforms and opens the draft preview release behind the
-`release-approval` gate. `cargo test` locally is still fine for a quick
-check.
+All suites run in GitHub Actions on every push/PR. `pipeline.yml` runs the
+rust tests plus the headless selftest and a debug build per OS; the `e2e`
+job runs the full-chain end-to-end suite on a real session for each of the
+three platforms (`scripts/e2e/` — real system clipboard, real injected
+keystrokes, assertions read from the app's own on-disk store and a real
+foreground paste target, with screenshots at the bezel beats); the results
+render into the run summary. `cargo test` and the selftest are still fine
+for a quick local check.
 
 Rust unit tests:
 

@@ -899,10 +899,6 @@ pub fn run() {
                 shots::run_shots(app_handle.clone());
             }
 
-            // E2E driver: a loopback-only command server that exercises the
-            // same bezel code paths the keyboard would. macOS event taps
-            // never deliver keyboard events from synthetic CGEvent posts on
-
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

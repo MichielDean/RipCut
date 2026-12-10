@@ -1,0 +1,115 @@
+# Full-chain e2e suite (`scripts/e2e/`)
+
+Each driver runs the **real chain** on a real session for one OS: real
+system clipboard, real injected keystrokes, a real foreground paste
+target, and assertions read from exactly what the running app persists to
+disk (`stores.json` — the persisted history you can find in the app data
+directory; read as-is, not through any app API). There is no in-process
+control channel and no app instrumentation: the only app flags used are
+the existing `--trusted` (macOS) and none others.
+
+Scenarios run in a fixed order (same on every OS):
+
+| # | scenario | assertion source |
+|---|---|---|
+| 1 | capture-text (system copy → app history) | `stores.json` front item |
+| 2 | bezel-open (hotkey opens the overlay) | frontmost/visible-window probe + screenshot |
+| 3 | walk-prev-paste (step back, paste item 2) | foreground readback |
+| 4 | search-paste (Tab, type, Enter pastes the match) | foreground readback |
+| 5 | paste-back-roundtrip | system clipboard + foreground readback |
+| 6 | dedupe-cap (cap at limit; re-copy moves, never duplicates) | `stores.json` |
+| 7 | self-paste-guard (app paste is not re-captured) | clipboard + readback + unchanged `stores.json` ordering |
+| 8 | image-capture (PNG in clipboard → persisted) | `stores.json` image entry + `images/<hash>.png` |
+
+CI runs one driver per runner (`pipeline.yml` job `e2e`, matrix
+ubuntu/windows/macos), uploads `e2e-<os>` with `e2e-result.json` plus
+screenshots, and the `report` job renders a per-scenario table in the run
+summary.
+
+## Running locally (Linux)
+
+```sh
+npm ci && npm run build
+cd src-tauri && cargo build --locked
+cd ..
+scripts/e2e/e2e-linux.sh          # outputs to ./e2e-out
+```
+
+Needs: xvfb, openbox, xdotool, xclip, imagemagick, python3-tk,
+dbus-run-session (dbus-x11). The driver creates its own Xvfb display
+(:99, override with `E2E_DISPLAY`) and sandboxes all app data under
+`e2e-out/work/xdg` via `XDG_DATA_HOME` / `XDG_CONFIG_HOME`, so a dev
+machine's real RipCut data is never touched.
+
+## macOS notes
+
+- TCC is provisioned with `sudo sqlite3` inserts before launch
+  (Accessibility for the binary and `osascript`, AppleEvents for
+  System Events and TextEdit, ScreenCapture for `screencapture`). This
+  relies on runners shipping with SIP disabled — on a personal Mac with
+  SIP enabled the inserts will not stick; grant permissions via System
+  Settings and run the script manually instead.
+- The macOS pasteboard privacy gate ("Paste from Other Apps",
+  macOS 15.4+) is handled best-effort with an insert of
+  `kTCCServicePasteboard` into the user TCC db. If the capture-text
+  scenario fails with the gate mentioned, the service name has changed
+  on that runner image — check the app log (`ripcut-debug.log`,
+  "pasteboard access granted") and adjust the service name.
+- `--trusted` is verified right after provisioning; the suite aborts
+  with a clear lowercase message if trust did not take, instead of
+  letting keyboard events vanish silently.
+- The paste target is TextEdit; readback uses AppleScript
+  (`text of document 1`), which is TextEdit's own state, not an app API.
+
+## Windows notes
+
+- Modifier holds are exact: a raw `SendInput` P/Invoke helper keys
+  Ctrl/Shift down, taps V (and Left / Tab inside the hold), then
+  releases. Releasing Ctrl (with the hotkey carrying Ctrl) is what
+  triggers the paste — that is the app's real release-to-paste flow.
+- The bezel never takes focus on Windows; the daemon LL-hook stream owns
+  bezel keys, and the app captures the foreground (Notepad) when the
+  bezel opens and restores it for the paste.
+- One known side effect: keystrokes sent during the hold also land in
+  the focused Notepad (scratch content). Readbacks therefore use
+  select-all+copy of Notepad's full buffer and assert with exact
+  equality or `EndsWith`, and use one scratch Notepad only.
+- The image scenario uses `Clipboard.SetImage` (STA); the app persists
+  the captured PNG under `images/`.
+
+## Linux notes
+
+- The bezel takes focus after the chord (Flycut model), so bezel keys
+  (Left, Tab, digits, Enter) go exactly once through the webview's own
+  handlers. Walking with Ctrl+Shift still held would double-step (both
+  the global-shortcut plugin and the webview dispatch) — the driver sends
+  plain keys, so counts are exact, and the double-dispatch is documented
+  here as a real-UX finding rather than papered over.
+- A Tk window acts as the paste target; select-all and copy go through
+  its own key bindings (`python3-tk`).
+- The app runs under `dbus-run-session` so the tray/StatusNotifier path
+  gets a session bus even on a bare Xvfb.
+
+## Troubleshooting
+
+- App never ready: `e2e-out/work/app-stdout.log`, plus
+  `app.ripcut.desktop/ripcut-debug.log` (and `ripcut-tap.log` on macOS) in
+  the sandboxed data dir.
+- Bezel never opens: confirm the hotkey registered in
+  `app-stdout.log` ("global shortcuts registered"), and on macOS that
+  the process is Accessibility-trusted (`ripcut --trusted`).
+- Paste lands in the wrong window: the paste is delivered to the focused
+  window after the bezel hides; on Linux the WM (openbox) refocuses the
+  last active window — keep only the paste target alive besides the app.
+- Every scenario "stuck": look at the screenshots in `e2e-out/`. The
+  manifest `detail` fields quote exact expected vs found values.
+
+## Injection exceptions (per-OS)
+
+- Linux/macOS/Windows: all chords are injected OS-natively (xdotool,
+  osascript System Events, SendInput). No OS needed a synthetic-input
+  workaround.
+- macOS only: a single Left tap may step **twice** (Tap + focused webview
+  dispatch the same event on older flows; see walk scenario) — the walk
+  assertion accepts items[1..2] and the detail field records the actual
+  step result.
