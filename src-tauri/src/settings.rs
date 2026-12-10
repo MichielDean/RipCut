@@ -72,9 +72,7 @@ pub fn clipping_dir() -> PathBuf {
             return desktop;
         }
     }
-    home_dir()
-        .map(|home| home.join("Clippings"))
-        .unwrap_or_else(|| PathBuf::from("."))
+    home_dir().map(|home| home.join("Clippings")).unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -136,13 +134,14 @@ impl Settings {
                 "e" => key = Some(Code::KeyE),
                 other => {
                     // any single letter a-z, or "key"+letter ("keyd" → D)
-                    let letter = if other.len() == 1 && other.as_bytes()[0].is_ascii_alphabetic() {
+                    let letter = if other.len() == 1
+                        && other.as_bytes()[0].is_ascii_alphabetic()
+                    {
                         Some(other.to_uppercase())
                     } else {
-                        other
-                            .strip_prefix("key")
-                            .map(|k| k.to_uppercase())
-                            .filter(|k| k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic())
+                        other.strip_prefix("key").map(|k| k.to_uppercase()).filter(
+                            |k| k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic(),
+                        )
                     };
                     return letter
                         .and_then(|l| letter_code(&l))
@@ -175,8 +174,7 @@ pub fn update_settings(
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
     let mut updated = (*settings).clone();
-    let dirty_hotkeys =
-        new_hotkey.is_some() || new_hotkey_prev.is_some() || new_hotkey_next.is_some();
+    let dirty_hotkeys = new_hotkey.is_some() || new_hotkey_prev.is_some() || new_hotkey_next.is_some();
     for (field, value) in [
         (&mut updated.hotkey, new_hotkey),
         (&mut updated.hotkey_prev, new_hotkey_prev),
@@ -265,27 +263,26 @@ pub fn resume_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
         app.global_shortcut()
             .unregister_all()
             .map_err(|e| e.to_string())?;
-        for desc in [
-            settings.hotkey.clone(),
-            settings.hotkey_prev.clone(),
-            settings.hotkey_next.clone(),
-        ] {
-            let parsed = Settings {
-                hotkey: desc.clone(),
-                ..Settings::default()
-            }
-            .shortcut()
-            .ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
-            app.global_shortcut()
-                .register(parsed)
-                .map_err(|e| e.to_string())?;
+    for desc in [
+        settings.hotkey.clone(),
+        settings.hotkey_prev.clone(),
+        settings.hotkey_next.clone(),
+    ] {
+        let parsed = Settings {
+            hotkey: desc.clone(),
+            ..Settings::default()
         }
+        .shortcut()
+        .ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
+        app.global_shortcut()
+            .register(parsed)
+            .map_err(|e| e.to_string())?;
+    }
         Ok(())
     }
 }
 
-fn letter_code(letter: &str) -> Option<Code> {
-    if letter.len() == 1 {
+fn letter_code(letter: &str) -> Option<Code> {    if letter.len() == 1 {
         match letter.chars().next().unwrap().to_ascii_lowercase() {
             'a' => Some(Code::KeyA),
             'b' => Some(Code::KeyB),
@@ -382,7 +379,11 @@ mod letters {
                 hotkey: format!("Ctrl+Shift+{}", letter.to_uppercase()),
                 ..Settings::default()
             };
-            assert!(settings.shortcut().is_some(), "letter {} rejected", letter);
+            assert!(
+                settings.shortcut().is_some(),
+                "letter {} rejected",
+                letter
+            );
         }
     }
 }

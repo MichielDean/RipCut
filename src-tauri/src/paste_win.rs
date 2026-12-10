@@ -10,14 +10,17 @@ static LAST_FOREGROUND: AtomicUsize = AtomicUsize::new(0);
 pub fn capture_foreground() {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     unsafe {
-        LAST_FOREGROUND.store(GetForegroundWindow().0 as usize, Ordering::SeqCst);
+        LAST_FOREGROUND.store(
+            GetForegroundWindow().0 as usize,
+            Ordering::SeqCst,
+        );
     }
 }
 
 pub fn restore_and_send_ctrl_v() -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-        VIRTUAL_KEY, VK_CONTROL,
+        VK_CONTROL, VIRTUAL_KEY,
     };
     use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
 
@@ -45,11 +48,7 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
             ki: KEYBDINPUT {
                 wVk: vk,
                 wScan: 0,
-                dwFlags: if up {
-                    KEYBD_EVENT_FLAGS(0x0002)
-                } else {
-                    KEYBD_EVENT_FLAGS(0)
-                },
+                dwFlags: if up { KEYBD_EVENT_FLAGS(0x0002) } else { KEYBD_EVENT_FLAGS(0) },
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -62,7 +61,12 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
         make_key(VIRTUAL_KEY(0x56), true),
         make_key(VK_CONTROL, true),
     ];
-    let sent: u32 = unsafe { SendInput(&events, std::mem::size_of::<INPUT>() as i32) };
+    let sent: u32 = unsafe {
+        SendInput(
+            &events,
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
     if sent != events.len() as u32 {
         Err(format!(
             "SendInput delivered {sent}/4 events ({}); input may be blocked (UIPI)",
