@@ -67,6 +67,16 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    // Exactly one daemon stream wins. A second connected
+                    // daemon (from a stale or duplicate spawn) would stream
+                    // every keystroke twice — double walk steps, double
+                    // search toggles — so refuse extras; a refused daemon
+                    // exits on its own after the 3s no-connection window.
+                    if clients.load(std::sync::atomic::Ordering::SeqCst) >= 1 {
+                        log::warn!("hook broker: extra daemon connection refused (one stream already active)");
+                        drop(stream);
+                        continue;
+                    }
                     log::info!("hook broker accepted a daemon connection");
                     clients.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let tx = tx.clone();
