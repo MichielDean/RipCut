@@ -28,6 +28,7 @@ pub mod keyhook_placeholder;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use keyhook_placeholder as keyhook;
 mod selftest;
+mod shots;
 mod platform;
 mod settings;
 mod state;
@@ -438,9 +439,15 @@ pub fn run() {
                 if let Some(path) = settings::images_path(&app_handle) {
                     state.set_images_dir(path);
                 }
-                if let Some(path) = settings::stores_path(&app_handle) {
-                    state.set_persist_path(path);
-                    state.load_persisted();
+                let shots_mode =
+                    std::env::args().any(|arg| arg == "--shots" || arg.starts_with("--shots="));
+                // Shots mode runs on deterministic sample content only: real
+                // stores stay untouched (nothing is loaded or persisted).
+                if !shots_mode {
+                    if let Some(path) = settings::stores_path(&app_handle) {
+                        state.set_persist_path(path);
+                        state.load_persisted();
+                    }
                 }
                 state.set_save_dir(settings::clipping_dir());
             }
@@ -1000,6 +1007,12 @@ pub fn run() {
                 std::thread::spawn(move || {
                     state::watch_clipboard(app_handle, VIEW_EVENT);
                 });
+            }
+
+            // Marketing/release-report screenshots: real windows, committed
+            // to the repo, refreshed by every full test run.
+            if std::env::args().any(|a| a == "--shots" || a.starts_with("--shots=")) {
+                shots::run_shots(app_handle.clone());
             }
 
             // E2E driver: a loopback-only command server that exercises the
