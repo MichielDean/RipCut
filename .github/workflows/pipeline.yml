@@ -186,6 +186,7 @@ jobs:
           path: |
             e2e-out/e2e-result.json
             e2e-out/*.png
+            e2e-out/logs/**
           if-no-files-found: error
 
   report:

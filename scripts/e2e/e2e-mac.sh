@@ -383,7 +383,10 @@ scenario_round_trip() {
   # unrelated content on the pasteboard first: the bridge's clipboard
   # write below must visibly change it
   clip_write_text "e2e-pre-trip-$TS"
-  sleep 2.5
+  # settle the capture before opening the bezel: a fresh capture event near
+  # the chord is the one difference from the passing walk scenario
+  wait_front_text "e2e-pre-trip-$TS" 15 || true
+  sleep 2
   local expected_text
   expected_text="$(store_items_json | python3 -c '
 import json, sys
@@ -569,5 +572,11 @@ if [[ -f "$APP_DATA/ripcut-tap.log" ]]; then
 fi
 
 write_manifest
+# ship the app's runtime logs inside the artifact: the paste path is only
+# diagnosable from ripcut-debug.log / app stdout
+mkdir -p "$OUT/logs"
+cp -f "$WORK/app-stdout.log" "$OUT/logs/" 2>/dev/null || true
+[[ -f "$APP_DATA/ripcut-debug.log" ]] && cp -f "$APP_DATA/ripcut-debug.log" "$OUT/logs/" 2>/dev/null || true
+[[ -f "$WORK/tcc-errors.log" ]] && cp -f "$WORK/tcc-errors.log" "$OUT/logs/" 2>/dev/null || true
 if grep -q '	fail	' "$RESULTS_TSV"; then exit 1; fi
 exit 0
