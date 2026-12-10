@@ -225,10 +225,15 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
         &mut manifest_shots,
     );
 
-    let manifest = ShotManifest { os: os.to_string(), shots: manifest_shots };
-    if let Err(e) =
-        std::fs::write(dir.join("manifest.json"), serde_json::to_string_pretty(&manifest).expect("manifest serialization is infallible with owned strings"))
-    {
+    let manifest = ShotManifest {
+        os: os.to_string(),
+        shots: manifest_shots,
+    };
+    if let Err(e) = std::fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_string_pretty(&manifest)
+            .expect("manifest serialization is infallible with owned strings"),
+    ) {
         log::error!("shots: cannot write manifest.json: {e}");
         failures.push("manifest write");
     }
@@ -296,7 +301,10 @@ fn capture_shot(
             (Ok(pos), Ok(size)) => {
                 log::debug!(
                     "shots: fallback bounds for '{title}': pos=({},{}) size={}x{}",
-                    pos.x, pos.y, size.width, size.height
+                    pos.x,
+                    pos.y,
+                    size.width,
+                    size.height
                 );
                 match monitor_crop(pos.x, pos.y, size.width, size.height) {
                     Some(image) => match image.save(path) {
@@ -313,7 +321,7 @@ fn capture_shot(
                     },
                     None => log::error!("shots: monitor crop produced nothing for {title}"),
                 }
-            },
+            }
             (Err(e), _) | (_, Err(e)) => log::error!("shots: {title} bounds: {e}"),
         }
     } else {
@@ -332,9 +340,7 @@ fn monitor_crop(x: i32, y: i32, w: u32, h: u32) -> Option<image::RgbaImage> {
         if iw == 0 || ih == 0 {
             return None;
         }
-        return Some(image::imageops::crop_imm(
-            &full, ix, iy, iw, ih,
-        ).to_image());
+        return Some(image::imageops::crop_imm(&full, ix, iy, iw, ih).to_image());
     }
     None
 }

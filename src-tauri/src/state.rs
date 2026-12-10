@@ -2,8 +2,8 @@
 //! selected per store. All state is owned here; the frontend is a pure view.
 //! Both stores persist to JSON on every mutation.
 
-use std::collections::VecDeque;
 use std::collections::HashSet;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -67,7 +67,11 @@ pub struct HistoryItem {
 
 impl HistoryItem {
     pub fn text(content: String) -> Self {
-        Self { content, kind: ItemKind::Text, path: None }
+        Self {
+            content,
+            kind: ItemKind::Text,
+            path: None,
+        }
     }
 
     pub fn is_text(&self) -> bool {
@@ -91,7 +95,11 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum PersistedItem {
-    Image { image: String, width: u32, height: u32 },
+    Image {
+        image: String,
+        width: u32,
+        height: u32,
+    },
     Text(String),
 }
 
@@ -111,7 +119,11 @@ impl From<&HistoryItem> for PersistedItem {
 impl From<PersistedItem> for HistoryItem {
     fn from(item: PersistedItem) -> Self {
         match item {
-            PersistedItem::Image { image, width, height } => Self {
+            PersistedItem::Image {
+                image,
+                width,
+                height,
+            } => Self {
                 content: image.clone(),
                 kind: ItemKind::Image {
                     file: format!("{image}.png"),
@@ -239,7 +251,12 @@ impl StoreState {
     /// since the visible selection indexes the filtered list).
     /// Move an item to the front (Flycut's "move used clip to top").
     fn bring_to_front(&mut self, content: &str) -> Vec<String> {
-        if self.items.front().map(|i| i.content == content).unwrap_or(false) {
+        if self
+            .items
+            .front()
+            .map(|i| i.content == content)
+            .unwrap_or(false)
+        {
             self.selection = 0;
             return Vec::new();
         }
@@ -253,7 +270,8 @@ impl StoreState {
         Vec::new()
     }
 
-    fn take_content(&mut self, content: &str) -> Option<HistoryItem> {        let found = self.items.iter().position(|i| i.content == content)?;
+    fn take_content(&mut self, content: &str) -> Option<HistoryItem> {
+        let found = self.items.iter().position(|i| i.content == content)?;
         let item = self.items.remove(found)?;
         self.selection = self.selection.min(self.items.len().saturating_sub(1));
         Some(item)
@@ -277,7 +295,10 @@ impl StoreState {
         if let Some(existing) = self.items.iter().position(|i| i.content == item.content) {
             self.items.remove(existing);
         }
-        evicted.extend(Self::truncate_and_evicted(&mut self.items, self.max_items - 1));
+        evicted.extend(Self::truncate_and_evicted(
+            &mut self.items,
+            self.max_items - 1,
+        ));
         self.items.push_front(item);
         self.selection = 0;
         evicted
@@ -323,7 +344,10 @@ impl Default for AppState {
             favorites: Mutex::new(StoreState::new(DEFAULT_MAX_ITEMS)),
             active: Mutex::new(Store::History),
             search: Mutex::new(Search::default()),
-            self_paste: Mutex::new(SelfPaste { content: None, at: None }),
+            self_paste: Mutex::new(SelfPaste {
+                content: None,
+                at: None,
+            }),
             persist_path: Mutex::new(None),
             save_dir: Mutex::new(None),
             images_dir: Mutex::new(None),
@@ -338,7 +362,10 @@ impl AppState {
             favorites: Mutex::new(StoreState::new(history_limit.max(1))),
             active: Mutex::new(Store::History),
             search: Mutex::new(Search::default()),
-            self_paste: Mutex::new(SelfPaste { content: None, at: None }),
+            self_paste: Mutex::new(SelfPaste {
+                content: None,
+                at: None,
+            }),
             persist_path: Mutex::new(None),
             save_dir: Mutex::new(None),
             images_dir: Mutex::new(None),
@@ -384,7 +411,11 @@ impl AppState {
 
     /// Directory holding the `<hash>.png` file for an image kind.
     pub fn image_path(&self, file: &str) -> Option<PathBuf> {
-        self.images_dir.lock().unwrap().clone().map(|dir| dir.join(file))
+        self.images_dir
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|dir| dir.join(file))
     }
 
     /// Serialize raw RGBA bytes to `<images_dir>/<hash>.png` and return the
@@ -403,7 +434,10 @@ impl AppState {
                     let img = image::RgbaImage::from_raw(width, height, rgba.clone())?;
                     let mut bytes = Vec::new();
                     image::DynamicImage::ImageRgba8(img)
-                        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+                        .write_to(
+                            &mut std::io::Cursor::new(&mut bytes),
+                            image::ImageFormat::Png,
+                        )
                         .ok()?;
                     bytes
                 };
@@ -415,7 +449,11 @@ impl AppState {
         }
         Some(HistoryItem {
             content: sig,
-            kind: ItemKind::Image { file: file.clone(), width, height },
+            kind: ItemKind::Image {
+                file: file.clone(),
+                width,
+                height,
+            },
             path: Some(dir.join(file).to_string_lossy().into_owned()),
         })
     }
@@ -553,7 +591,10 @@ impl AppState {
             // finalized name is not referenced either
             if name.ends_with(".part") {
                 let stem = name.trim_end_matches(".part").to_string();
-                if !referenced.iter().any(|r| r.trim_end_matches(".png") == stem) {
+                if !referenced
+                    .iter()
+                    .any(|r| r.trim_end_matches(".png") == stem)
+                {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -959,8 +1000,8 @@ pub(crate) fn pasteboard_access_from_behavior(raw: i64) -> PasteboardAccess {
 /// messaging a missing selector would raise on older systems.
 #[cfg(target_os = "macos")]
 pub(crate) fn pasteboard_access() -> PasteboardAccess {
-    use objc2::sel;
     use objc2::runtime::NSObjectProtocol;
+    use objc2::sel;
     use objc2_app_kit::NSPasteboard;
 
     let pasteboard = NSPasteboard::generalPasteboard();
@@ -1030,7 +1071,8 @@ fn pasteboard_image_raw() -> Option<(u32, u32, Vec<u8>)> {
 /// Poll the clipboard for new text and image entries, deduplicating by
 /// content (text by itself, images by their pixel hash). Self-capture of
 /// this app's own pastes is skipped for both kinds.
-pub fn watch_clipboard(app: AppHandle, event_name: &str) {    use tauri_plugin_clipboard_manager::ClipboardExt;
+pub fn watch_clipboard(app: AppHandle, event_name: &str) {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
 
     log::info!("clipboard watcher online");
     let mut last: Option<String> = None;
@@ -1113,7 +1155,9 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {    use tauri_plugin_c
                             log::debug!("pasteboard reads denied by the macOS privacy gate; watching for the user to grant access");
                             continue;
                         }
-                        log::error!("clipboard read failed: text {text_error}; image {image_error}");
+                        log::error!(
+                            "clipboard read failed: text {text_error}; image {image_error}"
+                        );
                     }
                 }
             }
@@ -1129,7 +1173,10 @@ mod tests {
     #[test]
     fn pasteboard_privacy_behaviors_map_to_gate_states() {
         // NSPasteboardAccessBehavior: 0 default, 1 ask, 2 always allow, 3 always deny.
-        assert_eq!(pasteboard_access_from_behavior(2), PasteboardAccess::Granted);
+        assert_eq!(
+            pasteboard_access_from_behavior(2),
+            PasteboardAccess::Granted
+        );
         assert_eq!(pasteboard_access_from_behavior(3), PasteboardAccess::Denied);
         // Default acts as ask on the general pasteboard; ask is ask.
         assert_eq!(pasteboard_access_from_behavior(0), PasteboardAccess::Ask);
@@ -1220,7 +1267,11 @@ mod tests {
 
         let toggled = s.toggle_store();
         assert_eq!(
-            toggled.items.iter().map(|i| i.content.as_str()).collect::<Vec<_>>(),
+            toggled
+                .items
+                .iter()
+                .map(|i| i.content.as_str())
+                .collect::<Vec<_>>(),
             vec!["b"]
         );
     }
@@ -1344,7 +1395,9 @@ mod tests {
 
     fn fake_rgba() -> Vec<u8> {
         // A simple 2x2 RGBA pattern (four distinct colors).
-        vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]
+        vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+        ]
     }
 
     #[test]
@@ -1355,7 +1408,11 @@ mod tests {
 
         let item = s.capture_image(fake_rgba(), 2, 2).unwrap();
         let (file, width, height) = match &item.kind {
-            ItemKind::Image { file, width, height } => (file.clone(), *width, *height),
+            ItemKind::Image {
+                file,
+                width,
+                height,
+            } => (file.clone(), *width, *height),
             other => panic!("expected image kind, got {other:?}"),
         };
         // hash addressed on disk
@@ -1363,7 +1420,11 @@ mod tests {
         let path = dir.join(&file);
         assert!(path.exists(), "png written to disk");
         // the recorded path is absolute for frontend display
-        assert!(item.path.as_ref().unwrap().starts_with(dir.to_string_lossy().as_ref()));
+        assert!(item
+            .path
+            .as_ref()
+            .unwrap()
+            .starts_with(dir.to_string_lossy().as_ref()));
 
         // decoded size matches capture
         let decoded = image::open(&path).unwrap();
@@ -1443,14 +1504,22 @@ mod tests {
         // capture→push in order, like the watcher does
         let a = s.capture_image(fake_rgba(), 2, 2).unwrap();
         s.push_item(a);
-        let b = s.capture_image(fake_rgba().iter().map(|&c| c ^ 0xff).collect(), 2, 2).unwrap();
-        let file_b = match &b.kind { ItemKind::Image { file, .. } => file.clone(), _ => unreachable!() };
+        let b = s
+            .capture_image(fake_rgba().iter().map(|&c| c ^ 0xff).collect(), 2, 2)
+            .unwrap();
+        let file_b = match &b.kind {
+            ItemKind::Image { file, .. } => file.clone(),
+            _ => unreachable!(),
+        };
         s.push_item(b);
         let file_a = format!("{}.png", {
             // a's file name: the first image's hash differs from b's
-            let first = std::fs::read_dir(&images).unwrap().flatten()
+            let first = std::fs::read_dir(&images)
+                .unwrap()
+                .flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
-                .find(|f| f != &file_b).unwrap();
+                .find(|f| f != &file_b)
+                .unwrap();
             first
         });
 
@@ -1460,8 +1529,14 @@ mod tests {
 
         // clear history: the favorited file must survive, the other goes
         s.clear_history();
-        assert!(exists_in(&images, &file_b), "favorite's png survives clear_history");
-        assert!(!exists_in(&images, &file_a), "history-only image pruned after clear");
+        assert!(
+            exists_in(&images, &file_b),
+            "favorite's png survives clear_history"
+        );
+        assert!(
+            !exists_in(&images, &file_a),
+            "history-only image pruned after clear"
+        );
 
         // orphan sweep at load: unreadable file with no referencing entry
         // (and a leftover `.part` from an interrupted write) are removed;
@@ -1499,8 +1574,13 @@ mod tests {
         s.set_images_dir(images.clone());
 
         let a = s.capture_image(fake_rgba(), 2, 2).unwrap();
-        let b = s.capture_image(fake_rgba().iter().map(|&b| b ^ 0xff).collect(), 2, 2).unwrap();
-        let file_a = match &a.kind { ItemKind::Image { file, .. } => file.clone(), _ => unreachable!() };
+        let b = s
+            .capture_image(fake_rgba().iter().map(|&b| b ^ 0xff).collect(), 2, 2)
+            .unwrap();
+        let file_a = match &a.kind {
+            ItemKind::Image { file, .. } => file.clone(),
+            _ => unreachable!(),
+        };
         s.push_item(a);
         s.push_item(b); // evicts `a` (cap 1), its file must be pruned on persist
         assert!(!exists_in(&images, &file_a), "evicted image file pruned");
@@ -1516,7 +1596,11 @@ mod tests {
         s.set_images_dir(std::env::temp_dir().join("nonexistent"));
         let image_item = HistoryItem {
             content: "img-hash".into(),
-            kind: ItemKind::Image { file: "img-hash.png".into(), width: 4, height: 4 },
+            kind: ItemKind::Image {
+                file: "img-hash.png".into(),
+                width: 4,
+                height: 4,
+            },
             path: None,
         };
         s.push_item(image_item);
@@ -1545,7 +1629,11 @@ mod tests {
         let saved = s.save_selected_to_file(false).unwrap();
         assert!(saved.to_string_lossy().ends_with(".png"));
         assert_eq!(
-            saved.file_name().unwrap().to_string_lossy().starts_with("Clipping "),
+            saved
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("Clipping "),
             true
         );
         assert_eq!(image::open(&saved).unwrap().width(), 2);

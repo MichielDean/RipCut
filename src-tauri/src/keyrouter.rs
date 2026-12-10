@@ -121,6 +121,9 @@ pub struct Core {
 }
 
 impl Core {
+    /// `chord_uses_ctrl` starts as the constructor's best guess; adapters
+    /// refresh it from current settings before every ctrl-up event, so a
+    /// boot-time mismatch survives at most until the first ctrl-up.
     pub fn new(chord_uses_ctrl: bool, policy: ShortcutPolicy) -> Core {
         Core {
             shift_held: false,
@@ -175,8 +178,6 @@ impl Core {
                 if chord && self.armed {
                     self.armed = false;
                     return vec![Action::RequestPaste];
-                } else if chord {
-                    return Vec::new();
                 }
                 return Vec::new();
             }
@@ -470,6 +471,77 @@ mod tests {
         c.role(Role::Main, false);
         c.disarm();
         assert!(c.key(ctrl_up(false)).is_empty());
+    }
+
+    #[test]
+    fn shift_release_clears_shift() {
+        let mut c = core();
+        assert!(c
+            .key(press(Key::Modifier(super::Modifier::Shift), true, false))
+            .is_empty());
+        assert_eq!(
+            c.key(press(Key::Letter('f'), true, false)),
+            vec![A::Favorite, A::EmitView]
+        );
+        c.key(release(Key::Modifier(super::Modifier::Shift), true));
+        assert_eq!(
+            c.key(press(Key::Letter('f'), true, false)),
+            vec![A::ToggleStore, A::EmitView]
+        );
+    }
+
+    #[test]
+    fn return_fires_even_without_arm() {
+        // The old worker sent the paste trigger unconditionally once the
+        // bezel was visible; only the armed dedupe changed. Parity pin.
+        let mut c = core();
+        c.role(Role::Main, false);
+        c.disarm();
+        assert_eq!(
+            c.key(press(Key::Return, true, false)),
+            vec![A::RequestPaste, A::HideBezel]
+        );
+    }
+
+    #[test]
+    fn two_full_chord_cycles_paste_exactly_twice() {
+        let mut c = core();
+        c.role(Role::Main, false);
+        assert_eq!(c.key(ctrl_up(false)), vec![A::RequestPaste]);
+        c.role(Role::Main, false);
+        assert_eq!(c.key(ctrl_up(false)), vec![A::RequestPaste]);
+        assert!(c.key(ctrl_up(false)).is_empty());
+    }
+
+    #[test]
+    fn digit_zero_jumps_the_tenth_entry() {
+        let mut c = core();
+        assert_eq!(
+            c.key(press(Key::Digit(0), true, false)),
+            vec![A::Jump(0), A::EmitView]
+        );
+    }
+
+    #[test]
+    fn other_modifiers_are_ignored() {
+        let mut c = core();
+        c.role(Role::Main, false);
+        assert!(c
+            .key(press(Key::Modifier(super::Modifier::Other), true, false))
+            .is_empty());
+        assert!(c
+            .key(release(Key::Modifier(super::Modifier::Other), true))
+            .is_empty());
+        assert_eq!(c.key(ctrl_up(true)), vec![A::RequestPaste]);
+    }
+
+    #[test]
+    fn windows_policy_gate_applies_to_walk_roles_too() {
+        let mut c = Core::new(true, ShortcutPolicy::SkipWhenVisible);
+        assert!(c.role(Role::Prev, true).is_empty());
+        assert!(c.role(Role::Next, true).is_empty());
+        // Hidden walk roles do nothing under either policy.
+        assert!(c.role(Role::Prev, false).is_empty());
     }
 
     #[test]

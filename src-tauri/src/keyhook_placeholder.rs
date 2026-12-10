@@ -5,8 +5,7 @@ use std::sync::mpsc;
 
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_graphics::event::{
-    CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
-    EventField,
+    CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType, EventField,
 };
 
 pub struct KeyEvent {
@@ -25,9 +24,7 @@ pub fn accessibility_prompt() {
     let key = CFString::new("AXTrustedCheckOptionPrompt");
     let options = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value())]);
     unsafe {
-        let _ = AXIsProcessTrustedWithOptions(
-            &options as *const _ as *const std::ffi::c_void,
-        );
+        let _ = AXIsProcessTrustedWithOptions(&options as *const _ as *const std::ffi::c_void);
     }
 }
 
@@ -45,7 +42,12 @@ pub fn tap_diag(line: &str) {
         .append(true)
         .open(dir.join("ripcut-tap.log"))
     {
-        let _ = writeln!(f, "[{}] {}", chrono::Local::now().format("%H:%M:%S%.3f"), line);
+        let _ = writeln!(
+            f,
+            "[{}] {}",
+            chrono::Local::now().format("%H:%M:%S%.3f"),
+            line
+        );
     }
 }
 
@@ -83,8 +85,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                     CGEventType::FlagsChanged,
                 ],
                 move |_proxy, event_type, event| {
-                    let keycode = event
-                        .get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
+                    let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
                     tap_diag(&format!("tap recv: {event_type:?} kc={keycode}"));
                     let _ = tx.send(KeyEvent {
                         is_press: matches!(event_type, CGEventType::KeyDown),
@@ -140,7 +141,10 @@ pub mod vk {
     pub const N9: u32 = 0x39;
 
     pub fn is_modifier(vk: u32) -> bool {
-        matches!(vk, SHIFT_L | SHIFT_R | CTRL_L | CTRL_R | ALT_L | ALT_R | LWIN | 56 | 59)
+        matches!(
+            vk,
+            SHIFT_L | SHIFT_R | CTRL_L | CTRL_R | ALT_L | ALT_R | LWIN | 56 | 59
+        )
     }
 
     pub fn digit(vk: u32) -> Option<u32> {
@@ -165,14 +169,51 @@ pub mod vk {
             other => {
                 if other.len() == 1 {
                     // ANSI map for letters/digits
-                    match other.chars().next().unwrap_or(' ').to_lowercase().next().unwrap_or(' ') {
-                        'a' => 0, 's' => 1, 'd' => 2, 'f' => 3, 'h' => 4, 'g' => 5,
-                        'z' => 6, 'x' => 7, 'c' => 8, 'v' => 9, 'b' => 11, 'q' => 12,
-                        'w' => 13, 'e' => 14, 'r' => 15, 'y' => 16, 't' => 17,
-                        '1' => 18, '2' => 19, '3' => 20, '4' => 21, '6' => 22,
-                        '5' => 23, '=' => 24, '9' => 25, '7' => 26, '-' => 27,
-                        '8' => 28, '0' => 29, 'o' => 31, 'u' => 32, 'i' => 34,
-                        'p' => 35, 'l' => 37, 'j' => 38, 'k' => 40, 'n' => 45,
+                    match other
+                        .chars()
+                        .next()
+                        .unwrap_or(' ')
+                        .to_lowercase()
+                        .next()
+                        .unwrap_or(' ')
+                    {
+                        'a' => 0,
+                        's' => 1,
+                        'd' => 2,
+                        'f' => 3,
+                        'h' => 4,
+                        'g' => 5,
+                        'z' => 6,
+                        'x' => 7,
+                        'c' => 8,
+                        'v' => 9,
+                        'b' => 11,
+                        'q' => 12,
+                        'w' => 13,
+                        'e' => 14,
+                        'r' => 15,
+                        'y' => 16,
+                        't' => 17,
+                        '1' => 18,
+                        '2' => 19,
+                        '3' => 20,
+                        '4' => 21,
+                        '6' => 22,
+                        '5' => 23,
+                        '=' => 24,
+                        '9' => 25,
+                        '7' => 26,
+                        '-' => 27,
+                        '8' => 28,
+                        '0' => 29,
+                        'o' => 31,
+                        'u' => 32,
+                        'i' => 34,
+                        'p' => 35,
+                        'l' => 37,
+                        'j' => 38,
+                        'k' => 40,
+                        'n' => 45,
                         'm' => 46,
                         _ => 0,
                     }
@@ -225,22 +266,39 @@ pub mod vk {
             115 => 0x24, // HOME
             119 => 0x23, // END
             56 | 60 => SHIFT_L,
-            55 | 54 => CTRL_L,  // command L/R
-            58 | 61 => ALT_L,   // option L/R
-            59 => 0xA2,         // control left
-            62 => 0xA3,         // control right
+            55 | 54 => CTRL_L, // command L/R
+            58 | 61 => ALT_L,  // option L/R
+            59 => 0xA2,        // control left
+            62 => 0xA3,        // control right
             _ => {
                 // ANSI letter/digit map (partial: main keys)
                 let table: [(u16, u32); 26] = [
-                    (0, b'a' as u32), (1, b's' as u32), (2, b'd' as u32),
-                    (3, b'f' as u32), (4, b'h' as u32), (5, b'g' as u32),
-                    (6, b'z' as u32), (7, b'x' as u32), (8, b'c' as u32),
-                    (9, 0x56), (11, b'b' as u32), (12, b'q' as u32),
-                    (13, b'w' as u32), (14, b'e' as u32), (15, b'r' as u32),
-                    (16, b'y' as u32), (17, b't' as u32), (31, b'o' as u32),
-                    (32, b'u' as u32), (34, b'i' as u32), (35, b'p' as u32),
-                    (37, b'l' as u32), (38, b'j' as u32), (40, b'k' as u32),
-                    (45, b'n' as u32), (46, b'm' as u32),
+                    (0, b'a' as u32),
+                    (1, b's' as u32),
+                    (2, b'd' as u32),
+                    (3, b'f' as u32),
+                    (4, b'h' as u32),
+                    (5, b'g' as u32),
+                    (6, b'z' as u32),
+                    (7, b'x' as u32),
+                    (8, b'c' as u32),
+                    (9, 0x56),
+                    (11, b'b' as u32),
+                    (12, b'q' as u32),
+                    (13, b'w' as u32),
+                    (14, b'e' as u32),
+                    (15, b'r' as u32),
+                    (16, b'y' as u32),
+                    (17, b't' as u32),
+                    (31, b'o' as u32),
+                    (32, b'u' as u32),
+                    (34, b'i' as u32),
+                    (35, b'p' as u32),
+                    (37, b'l' as u32),
+                    (38, b'j' as u32),
+                    (40, b'k' as u32),
+                    (45, b'n' as u32),
+                    (46, b'm' as u32),
                 ];
                 // uppercase → the worker treats A..=Z range generically
                 table
@@ -270,7 +328,12 @@ pub mod vk {
         }
     }
 
-    fn post_event(source: &core_graphics::event_source::CGEventSource, keycode: u16, down: bool, flags: u64) {
+    fn post_event(
+        source: &core_graphics::event_source::CGEventSource,
+        keycode: u16,
+        down: bool,
+        flags: u64,
+    ) {
         use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
         // Posting at the HID level does not traverse the app's session tap
         // (measured: tap recv count stayed at zero); the session tap only
@@ -283,7 +346,9 @@ pub mod vk {
         if let Ok(e) = CGEvent::new_keyboard_event(source.clone(), keycode, down) {
             e.set_flags(CGEventFlags::from_bits_retain(flags));
             e.post(loc);
-            super::tap_diag(&format!("e2e post({loc:?}): kc={keycode} down={down} flags={flags:#x}"));
+            super::tap_diag(&format!(
+                "e2e post({loc:?}): kc={keycode} down={down} flags={flags:#x}"
+            ));
         }
     }
 
@@ -347,11 +412,9 @@ pub mod vk {
                 released |= flag_of(code);
                 let e = CGEvent::new_keyboard_event(source.clone(), code, false)
                     .expect("modifier keyup event");
-                e.set_flags(
-                    core_graphics::event::CGEventFlags::from_bits_retain(
-                        (FLAG_SHIFT | FLAG_CTRL | FLAG_ALT | FLAG_CMD) & !released,
-                    ),
-                );
+                e.set_flags(core_graphics::event::CGEventFlags::from_bits_retain(
+                    (FLAG_SHIFT | FLAG_CTRL | FLAG_ALT | FLAG_CMD) & !released,
+                ));
                 e.post(loc);
             }
         }
@@ -373,8 +436,18 @@ pub mod vk {
         // last part is the keycode; earlier parts are modifier names
         let n = parts.len();
         let (mods_slc, key_str) = (&parts[..n - 1], parts[n - 1]);
-        let mods = mods_slc.iter().filter(|m| !m.is_empty()).cloned().collect::<Vec<_>>().join("+");
-        let code: u16 = key_str.trim().parse::<i64>().unwrap_or(-1).try_into().unwrap_or(0);
+        let mods = mods_slc
+            .iter()
+            .filter(|m| !m.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("+");
+        let code: u16 = key_str
+            .trim()
+            .parse::<i64>()
+            .unwrap_or(-1)
+            .try_into()
+            .unwrap_or(0);
         tap_keycode_with_flags(code, mods_mask(&mods));
     }
 

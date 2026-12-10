@@ -329,9 +329,13 @@ pub fn run_role(app: &tauri::AppHandle<tauri::Wry>, role: crate::keyrouter::Role
         .get_webview_window("main")
         .map(|w| w.is_visible().unwrap_or(false))
         .unwrap_or(false);
-    let router = app.state::<crate::RouterCell>();
-    let mut core = router.0.lock().unwrap();
-    let actions = core.role(role, bezel_visible);
+    let actions = {
+        let router = app.state::<crate::RouterCell>();
+        let mut core = router.0.lock().unwrap_or_else(|e| e.into_inner());
+        core.role(role, bezel_visible)
+    };
+    // Execute with the core lock released: the executor touches the window
+    // event loop and must not serialize behind (or under) the router lock.
     crate::execute_actions(app, &actions);
 }
 

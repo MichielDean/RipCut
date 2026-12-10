@@ -19,10 +19,13 @@ guards and comments spread across the dispatch sites.
 ## Decision
 
 All key events and role triggers pass through one key router. The router owns
-bezel-visible and paste-arm state, absorbs bezel-key interpretation, and is
-built as a pure core that emits actions, with each platform source as a
-one-line adapter at its seam. Exactly one dispatcher exists; no platform keeps
-its own guard against the others.
+chord-modifier tracking and the paste-arm; bezel visibility and search state
+are adapter-supplied per-delivery facts so gating stays on the real window
+state. The router absorbs bezel-key interpretation and is built as a pure
+core that emits actions, with each platform source as a one-line adapter at
+its seam. The paste-arm is disarmed at the paste seam on every trigger, so
+each paste entry point inherits the exactly-one-paste rule. Exactly one
+dispatcher exists; no platform keeps its own guard against the others.
 
 ## Consequences
 
@@ -31,3 +34,6 @@ its own guard against the others.
   key sequences, no OS hooks).
 - Platform differences live in adapters, not in parallel dispatch blocks.
 - Adding a key or a role means touching the router and its adapters once.
+- The Windows skip-while-visible rule is source-shaped: it is a policy on the
+  shortcut source, not a per-role guard, so it lives on the router core as
+  `ShortcutPolicy::SkipWhenVisible` rather than at any call site.

@@ -122,10 +122,21 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
             }
             keyrouter::Action::EmitView => emit_view(app, &state),
             keyrouter::Action::RequestPaste => {
+                // The paste-arm invariant lives at the paste seam: every
+                // paste trigger disarms the router core, so a new paste
+                // entry point cannot resurrect double-paste (ADR 0001).
+                app.state::<RouterCell>()
+                    .0
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .disarm();
                 let paste_tx = app.state::<PasteTx>().0.clone();
-                let tx = paste_tx.lock().unwrap().clone();
-                if let Some(tx) = tx {
-                    let _ = tx.send(());
+                let tx = paste_tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                match tx {
+                    Some(tx) => {
+                        let _ = tx.send(());
+                    }
+                    None => log::warn!("paste bridge trigger unavailable; paste dropped"),
                 }
             }
             keyrouter::Action::ToggleSearch => {
@@ -182,9 +193,13 @@ fn shortcut_to_router(app: &tauri::AppHandle<tauri::Wry>, fired: &PluginShortcut
         .get_webview_window("main")
         .map(|w| w.is_visible().unwrap_or(false))
         .unwrap_or(false);
-    let router = app.state::<RouterCell>();
-    let mut core = router.0.lock().unwrap();
-    let actions = core.role(role, bezel_visible);
+    let actions = {
+        let router = app.state::<RouterCell>();
+        let mut core = router.0.lock().unwrap_or_else(|e| e.into_inner());
+        core.role(role, bezel_visible)
+    };
+    // Execute with the core lock released: the executor touches the window
+    // event loop and must not serialize behind (or under) the router lock.
     execute_actions(app, &actions);
 }
 
@@ -267,25 +282,28 @@ fn handle_key_event(app: &tauri::AppHandle<tauri::Wry>, event: keyhook::KeyEvent
     let Some(code) = key_from_vk(vk) else {
         return;
     };
-    let router = app.state::<RouterCell>();
-    let mut core = router.0.lock().unwrap();
-    // The chord uses-ctrl fact is a run-time settings value; refresh it
-    // before the ctrl-up event that would consult it.
-    if matches!(code, keyrouter::Key::Modifier(keyrouter::Modifier::Ctrl)) && !is_press {
-        core.set_chord_uses_ctrl(chord_uses_ctrl(&app.state::<settings::Settings>()));
-    }
-
     let bezel_visible = app
         .get_webview_window("main")
         .map(|w| w.is_visible().unwrap_or(false))
         .unwrap_or(false);
     let searching = bezel_visible && app.state::<AppState>().view().searching;
-    let actions = core.key(keyrouter::KeyInput {
-        code,
-        is_press,
-        bezel_visible,
-        searching,
-    });
+    let actions = {
+        let router = app.state::<RouterCell>();
+        let mut core = router.0.lock().unwrap_or_else(|e| e.into_inner());
+        // The chord uses-ctrl fact is a run-time settings value; refresh it
+        // before the ctrl-up event that would consult it.
+        if matches!(code, keyrouter::Key::Modifier(keyrouter::Modifier::Ctrl)) && !is_press {
+            core.set_chord_uses_ctrl(chord_uses_ctrl(&app.state::<settings::Settings>()));
+        }
+        core.key(keyrouter::KeyInput {
+            code,
+            is_press,
+            bezel_visible,
+            searching,
+        })
+    };
+    // Execute with the core lock released: the executor touches the window
+    // event loop and must not serialize behind (or under) the router lock.
     execute_actions(app, &actions);
 }
 
