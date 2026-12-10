@@ -98,8 +98,10 @@ tcc_grant() { # tcc_grant <db-path> <service> <client> [indirect-bundle]
       indirect_object_code_identity) values+=",NULL" ;;
       flags) values+=",0" ;;
       last_modified) values+=",$TS" ;;
-      boot_uuid) values+=",'00000000-0000-0000-0000-000000000000'" ;;
+      boot_uuid) values+=",'UNUSED'" ;;
       pid) values+=",0" ;;
+      pid_version) values+=",0" ;;
+      last_reminded) values+=",CAST(strftime('%s','now') AS INTEGER)" ;;
       *) echo "tcc: unexpected column '$col' in $db" >&2; sudo sqlite3 "$db" 'PRAGMA table_info(access);' | sed 's/^/tcc: schema: /' >&2; return 1 ;;
     esac
   done

@@ -193,7 +193,7 @@ function Wait-AppReady {
   $deadline = (Get-Date).AddSeconds($timeoutSec)
   while ((Get-Date) -lt $deadline) {
     if ((Test-Path $settings) -and (Get-Item $settings).Length -gt 0) {
-      if ((Get-Item $settings).LastWriteTimeGMT -gt (Get-Date).ToUniversalTime().AddMinutes(-10)) { return $true }
+      if ((Get-Item $settings).LastWriteTimeUtc -gt (Get-Date).ToUniversalTime().AddMinutes(-10)) { return $true }
     }
     Start-Sleep -Milliseconds 500
   }
