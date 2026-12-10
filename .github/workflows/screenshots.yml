@@ -11,7 +11,6 @@ on:
 
 permissions:
   contents: write
-  issues: write
 
 jobs:
   capture:
@@ -94,32 +93,23 @@ jobs:
           git commit -qm "screens: refresh preview (${GITHUB_SHA::8})"
           # Derived gallery state: replace the branch wholesale on each run.
           git push -q -f origin gh-pages
-      - name: update preview issue with embeddable images
+      - name: render screenshot report in the run summary
         run: |
           REPO="${{ github.repository }}"
-          ISSUE=$(gh issue list --repo "$REPO" --search "Release previews in:title" --json number -q '.[0].number')
-          BODY="## Release preview (${GITHUB_SHA::8}) — branch ${GITHUB_REF_NAME}"
+          {
+          echo "## RipCut screenshot report (${GITHUB_SHA::8}, branch ${GITHUB_REF_NAME})"
           for f in $(find shots -name '*.png' | sort); do
             rel="${f#shots/}"
-            BODY="$BODY
-          ![${rel}](https://raw.githubusercontent.com/$REPO/gh-pages/screens/$rel)"
+            os=$(echo "$rel" | cut -d/ -f1 | cut -d- -f2)
+            echo "### ${os} — $(basename "$f" .png)"
+            echo
+            echo "![${rel}](https://raw.githubusercontent.com/$REPO/gh-pages/screens/$rel)"
+            echo
           done
-          if [ -n "$ISSUE" ]; then
-            gh issue comment "$ISSUE" --repo "$REPO" --body "$BODY"
-          else
-            gh issue create --repo "$REPO" --title "Release previews" --body "$BODY"
-          fi
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - name: summary
-        run: |
-          {
-          echo "### Screenshot preview"
-          echo "Per-OS gallery: the **Release previews** issue (images embed there from the gh-pages branch)."
-          echo "Review the gallery before approving the \`release-approval\` gate."
+          echo "---"
+          echo "Full gallery HTML: \`gh-pages\` branch, \`screens/index.html\`"
+          echo "Review the shots above; the draft release produced by the \`release-approval\` gate stays parked until you approve."
           } >> "$GITHUB_STEP_SUMMARY"
-        env:
-          GH_TOKEN: ${{ github.token }}
 
   release:
     name: release approval gate
@@ -137,7 +127,7 @@ jobs:
           gh release create "preview-${GITHUB_SHA::8}" \
             --target "${GITHUB_SHA}" \
             --title "release preview ${GITHUB_SHA::8}" \
-            --notes "Real-window screenshots captured by the screenshots pipeline; review the Release previews issue before approving this gate. Approval promotes this draft." \
+            --notes "Real-window screenshots captured by the screenshots pipeline; review this workflow run's Summary tab before approving this gate. Approval promotes this draft." \
             --prerelease --draft
           find shots -name '*.png' | while read -r f; do
             # Flatten to <os>-<screen>.png — basenames collide across OSes.
