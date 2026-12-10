@@ -1,31 +1,34 @@
-# Real-window screenshot pipeline, refreshed on every main push and manual
-# dispatch. Shots feed three consumers: the test suite's visual record,
-# release sign-off (see the release-approval environment gate at the bottom),
-# and marketing (committed into screenshots/ by the repo docs flow).
-name: screenshots
+# One chained pipeline per push: test and build each OS, then capture
+# real-window screenshots with those builds, then render the report into
+# the run Summary, then park at the release-approval environment gate,
+# which produces the draft preview release. Tag releases stay in
+# release.yml (signing + update feed). Shots feed three consumers: the
+# test suite's visual record, release sign-off, and marketing.
+name: pipeline
 
 on:
   workflow_dispatch:
   push:
     branches: [main]
+  pull_request:
 
 permissions:
   contents: write
 
 jobs:
-  capture:
-    name: capture (${{ matrix.os }})
+  build:
+    name: build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
+            name: linux
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
+            name: windows
           - os: macos-latest
-            target: aarch64-apple-darwin
+            name: macos
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -34,43 +37,76 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: install xvfb + GUI dev deps (linux)
+      - name: install linux deps
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev libxdo-dev libx11-dev libayatana-appindicator3-dev libayatana-indicator3-dev libdbusmenu-gtk3-dev
-      - name: build frontend
-        run: npm ci --ignore-scripts && npm run build
-      - name: build app
-        run: cargo build --locked
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - name: tsc + vite build
+        run: npm ci && npm run build
+      - name: rust tests
         working-directory: src-tauri
+        run: cargo test --locked
+      - name: selftest (headless integration chain)
+        working-directory: src-tauri
+        run: cargo run --quiet -- --selftest
+      - name: build app (debug binary, frontend embedded)
+        working-directory: src-tauri
+        run: cargo build --locked
+      - name: upload binary
+        uses: actions/upload-artifact@v5
+        with:
+          name: bin-${{ matrix.name }}
+          path: src-tauri/target/debug/ripcut*
+          if-no-files-found: error
+
+  shots:
+    name: capture (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux
+          - os: windows-latest
+            name: windows
+          - os: macos-latest
+            name: macos
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: bin-${{ matrix.name }}
+          path: bin
+      - name: runtime deps (linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb libgtk-3-0 libwebkit2gtk-4.1-0 libxdo3 libayatana-appindicator3-1
+          chmod +x bin/ripcut
       - name: capture screenshots
-        run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./src-tauri/target/debug/ripcut --shots=shots
+        run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./bin/ripcut --shots=shots
         if: runner.os == 'Linux'
       - name: capture screenshots
-        run: ./src-tauri/target/debug/ripcut.exe --shots=shots
+        run: ./bin/ripcut.exe --shots=shots
         if: runner.os == 'Windows'
       - name: capture screenshots
-        run: ./src-tauri/target/debug/ripcut --shots=shots
+        run: chmod +x bin/ripcut && ./bin/ripcut --shots=shots
         if: runner.os == 'macOS'
-        env:
-          # macOS runners: capture by window title needs a live session; the
-          # runner user has Screen Recording pre-granted. Shots need no
-          # Accessibility trust (no keyboard injection during capture).
-          MACOSX_DEPLOYMENT_TARGET: "14"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
-          name: shots-${{ matrix.os }}
+          name: shots-${{ matrix.name }}
           path: shots/
           if-no-files-found: error
 
-  gallery:
-    name: publish gallery + preview issue
+  report:
+    name: publish gallery + summary report
     runs-on: ubuntu-latest
-    needs: capture
+    needs: shots
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           pattern: shots-*
           path: shots
@@ -113,27 +149,28 @@ jobs:
 
   release:
     name: release approval gate
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    needs: gallery
+    needs: report
     environment: release-approval
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           pattern: shots-*
           path: shots
       - name: draft release with per-OS screenshots
         run: |
-          gh release create "preview-${GITHUB_SHA::8}" \
-            --target "${GITHUB_SHA}" \
-            --title "release preview ${GITHUB_SHA::8}" \
-            --notes "Real-window screenshots captured by the screenshots pipeline; review this workflow run's Summary tab before approving this gate. Approval promotes this draft." \
-            --prerelease --draft
           find shots -name '*.png' | while read -r f; do
             # Flatten to <os>-<screen>.png — basenames collide across OSes.
             os=$(echo "${f#shots/}" | cut -d/ -f1 | cut -d- -f2)
             cp -f "$f" "${os}-$(basename "$f")"
-            gh release upload "preview-${GITHUB_SHA::8}" "${os}-$(basename "$f")"
           done
+          gh release create "preview-${GITHUB_SHA::8}" \
+            --target "${GITHUB_SHA}" \
+            --title "release preview ${GITHUB_SHA::8}" \
+            --notes "Real-window screenshots captured by the pipeline; review this workflow run's Summary tab before approving this gate. Approval promotes this draft." \
+            --prerelease --draft
+          gh release upload "preview-${GITHUB_SHA::8}" *-bezel-favorites.png *-bezel-history.png *-bezel-search.png *-settings.png
         env:
           GH_TOKEN: ${{ github.token }}
