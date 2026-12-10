@@ -32,8 +32,8 @@ Tauri 2 + Rust + React.
 - [ ] Image / file capture, rich-format restore
 - [ ] Wayland fallback paths (X11 is the current Linux target)
 - [ ] macOS/Windows smoke tests (compiled and unit-tested on Linux; needs hands-on runs)
-- [x] **In-app updates** — signed updater (v0.2.0+), Settings page check
-- [x] **Tray icon** — Show / Settings / Clear history / Quit menu
+- [ ] Distribution signing and notarization (releases are self-signed; Gatekeeper/SmartScreen warn on first run)
+- [x] In-app updates and system tray
 
 ## The bezel keys
 
@@ -52,13 +52,10 @@ Tauri 2 + Rust + React.
 
 ## Releases
 
-Get v0.2.0 installers from the [releases page](https://github.com/MichielDean/RipCut/releases):
-`.dmg` (macOS), `setup.exe` / `.msi` (Windows), `.deb` / `.AppImage` (Linux).
-
-In-app updates are signed and verified: Settings → **Check for updates**
-downloads the new version, verifies it against the app's embedded public key,
-installs, and restarts. Updates apply for the macOS app, Windows NSIS installs,
-and Linux AppImages; MSI and deb installs update by re-downloading.
+Installers for macOS, Windows and Linux are on the
+[releases page](https://github.com/MichielDean/RipCut/releases). Installed
+apps self-update: Settings → **Check for updates** pulls the newest release,
+verifies its signature, and installs it.
 
 ## Development
 
