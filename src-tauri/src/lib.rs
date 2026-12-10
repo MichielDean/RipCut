@@ -437,17 +437,17 @@ pub fn run() {
             let app_handle = app.handle().clone();
             app.manage(PasteTx(paste_tx.clone()));
 
-            // macOS CI-only e2e release dispatch: the chord-release CGEventTap
-            // never hears synthetic keyboard events, so the e2e driver fires
-            // the release by touching <config_dir>/e2e-release. This runs the
-            // same handler a physical chord release triggers (paste_tx), gated
-            // behind the explicit flag — never active without it.
+            // macOS CI-only e2e release dispatch: the chord-release stream
+            // (keyhook tap) never hears synthetic keyboard events, so the
+            // e2e driver fires the release by touching
+            // <config_dir>/e2e-release. This mirrors the RequestPaste action
+            // handler exactly (disarm router core, trigger the paste bridge)
+            // — the same dispatch a physical chord release produces — gated
+            // behind the explicit flag; never active without it.
             #[cfg(target_os = "macos")]
             if std::env::args().any(|a| a == "--e2e-watch-release") {
-                use std::sync::mpsc::Sender;
                 use std::time::Duration;
-                let paste_tx: Arc<Mutex<Option<Sender<()>>>> = paste_tx.clone();
-                let paste_armed = paste_armed.clone();
+                use tauri::Manager;
                 let app_handle = app_handle.clone();
                 let trigger = app
                     .path()
@@ -460,19 +460,31 @@ pub fn run() {
                         if trigger.exists() {
                             let _ = std::fs::remove_file(&trigger);
                             state::debug_file_log(&app_handle, "e2e release dispatch");
-                            if paste_armed.load(Ordering::SeqCst) {
-                                paste_armed.store(false, Ordering::SeqCst);
-                                if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
+                            app_handle
+                                .state::<RouterCell>()
+                                .0
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .disarm();
+                            let paste_tx = app_handle.state::<PasteTx>().0.clone();
+                            let tx = paste_tx
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone();
+                            match tx {
+                                Some(tx) => {
                                     let _ = tx.send(());
                                 }
-                            } else {
-                                state::debug_file_log(&app_handle, "e2e release: paste not armed");
+                                None => log::warn!("paste bridge trigger unavailable; paste dropped"),
                             }
+                        } else {
+                            std::thread::sleep(Duration::from_millis(100));
                         }
-                        std::thread::sleep(Duration::from_millis(100));
                     });
                 }
             }
+
+            // Settings: loaded before anything they configure
 
             // Settings: loaded before anything they configure
             let settings_path = settings::settings_path(&app_handle);
