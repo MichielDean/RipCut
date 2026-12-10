@@ -759,11 +759,14 @@ pub fn run() {
 
                 let register_errors: Vec<String> = {
                     let _shortcuts_for_handler = shortcuts.clone();
-                    let mut errors = Vec::new();
 
                     // Wayland session: the X11 hotkey path cannot be trusted
                     // (grabs land on the XWayland server and fight the
                     // compositor) — the portal owns the hotkeys instead.
+                    // Written as two sibling cfg blocks (not if/else on a
+                    // cfg'd condition): stripping the linux branch under
+                    // cfg must leave the non-linux branch as the sole value
+                    // of this block.
                     #[cfg(target_os = "linux")]
                     if platform::linux::session_is_wayland() {
                         log::info!(
@@ -780,35 +783,68 @@ pub fn run() {
                             paste_armed.clone(),
                             status_cell.clone(),
                         );
-                        errors
+                        Vec::new()
                     } else {
-                    app.handle().plugin(
-                        tauri_plugin_global_shortcut::Builder::new()
-                            .with_handler(move |app, fired, event| {
-                                log::debug!("shortcut handler fired: {fired:?} {event:?}");
-                                if event.state()
-                                    != tauri_plugin_global_shortcut::ShortcutState::Pressed
-                                {
-                                    return;
-                                }
-                                // which shortcut fired? Resolve against the
-                                // CURRENT settings — a runtime snapshot would
-                                // strand hotkeys saved after launch.
-                                let current = app.state::<settings::Settings>();
-                                let role = resolve_role(&fired, &current);
-                                if role == 255u8 {
-                                    return;
-                                }
-                                platform::dispatch_role(app, role, &overlay_visible, &paste_armed);
-                            })
-                            .build(),
-                    )?;
-                    for (shortcut, _) in &shortcuts {
-                        if let Err(e) = app.global_shortcut().register(shortcut.clone()) {
-                            errors.push(format!("{:?}: {e}", shortcut));
+                        app.handle().plugin(
+                            tauri_plugin_global_shortcut::Builder::new()
+                                .with_handler(move |app, fired, event| {
+                                    log::debug!("shortcut handler fired: {fired:?} {event:?}");
+                                    if event.state()
+                                        != tauri_plugin_global_shortcut::ShortcutState::Pressed
+                                    {
+                                        return;
+                                    }
+                                    // which shortcut fired? Resolve against the
+                                    // CURRENT settings — a runtime snapshot would
+                                    // strand hotkeys saved after launch.
+                                    let current = app.state::<settings::Settings>();
+                                    let role = resolve_role(&fired, &current);
+                                    if role == 255u8 {
+                                        return;
+                                    }
+                                    platform::dispatch_role(app, role, &overlay_visible, &paste_armed);
+                                })
+                                .build(),
+                        )?;
+                        let mut errors = Vec::new();
+                        for (shortcut, _) in &shortcuts {
+                            if let Err(e) = app.global_shortcut().register(shortcut.clone()) {
+                                errors.push(format!("{:?}: {e}", shortcut));
+                            }
                         }
+                        errors
                     }
-                    errors
+
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        app.handle().plugin(
+                            tauri_plugin_global_shortcut::Builder::new()
+                                .with_handler(move |app, fired, event| {
+                                    log::debug!("shortcut handler fired: {fired:?} {event:?}");
+                                    if event.state()
+                                        != tauri_plugin_global_shortcut::ShortcutState::Pressed
+                                    {
+                                        return;
+                                    }
+                                    // which shortcut fired? Resolve against the
+                                    // CURRENT settings — a runtime snapshot would
+                                    // strand hotkeys saved after launch.
+                                    let current = app.state::<settings::Settings>();
+                                    let role = resolve_role(&fired, &current);
+                                    if role == 255u8 {
+                                        return;
+                                    }
+                                    platform::dispatch_role(app, role, &overlay_visible, &paste_armed);
+                                })
+                                .build(),
+                        )?;
+                        let mut errors = Vec::new();
+                        for (shortcut, _) in &shortcuts {
+                            if let Err(e) = app.global_shortcut().register(shortcut.clone()) {
+                                errors.push(format!("{:?}: {e}", shortcut));
+                            }
+                        }
+                        errors
                     }
                 };
                 if register_errors.is_empty() {
