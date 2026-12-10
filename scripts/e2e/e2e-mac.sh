@@ -99,7 +99,8 @@ tcc_grant() { # tcc_grant <db-path> <service> <client> [indirect-bundle]
       flags) values+=",0" ;;
       last_modified) values+=",$TS" ;;
       boot_uuid) values+=",'00000000-0000-0000-0000-000000000000'" ;;
-      *) echo "tcc: unexpected column '$col' in $db — extend the mapper" >&2; return 1 ;;
+      pid) values+=",0" ;;
+      *) echo "tcc: unexpected column '$col' in $db" >&2; sudo sqlite3 "$db" 'PRAGMA table_info(access);' | sed 's/^/tcc: schema: /' >&2; return 1 ;;
     esac
   done
   local out

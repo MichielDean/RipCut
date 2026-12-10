@@ -197,15 +197,25 @@ function Wait-AppReady {
     }
     Start-Sleep -Milliseconds 500
   }
-  Get-Content (Join-Path $appData "ripcut-debug.log") -Tail 20 -ErrorAction SilentlyContinue
+  Write-Host "e2e-windows: app never became ready; APPDATA=$env:APPDATA appData=$appData"
+  Write-Host "e2e-windows: settings exists=$(Test-Path $settings)"
+  Get-ChildItem $appData -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "e2e-windows: appData/$($_.Name)" }
+  $log = Join-Path $appData "ripcut-debug.log"
+  if (Test-Path $log) { Get-Content $log -Tail 30 | ForEach-Object { Write-Host "applog: $_" } }
+  $stdout = Join-Path $work "app-stdout.log"
+  if (Test-Path $stdout) { Get-Content $stdout -Tail 30 | ForEach-Object { Write-Host "appstdout: $_" } }
   throw "app never became ready (settings.json missing)"
 }
 
 function Start-App {
   Remove-Item $store -Force -ErrorAction SilentlyContinue
-  $appProc = Start-Process -FilePath $app -PassThru | Where-Object { $_ } | Select-Object -First 1
+  $stdoutFile = Join-Path $work "app-stdout.log"
+  $stderrFile = Join-Path $work "app-stderr.log"
+  $appProc = Start-Process -FilePath $app -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
   $script:appProc = $appProc
+  if (-not $appProc) { throw "app process failed to start" }
   Wait-AppReady
+  Write-Host "e2e-windows: app ready (pid $($appProc.Id))"
   Start-Sleep -Seconds 2
 }
 function Stop-App {
@@ -471,6 +481,7 @@ try {
   Start-Sleep -Seconds 1
 
   Write-Settings 5 $true
+  Write-Host "e2e-windows: seeded $settings ($(Test-Path $settings))"
   Start-Notepad
   Reset-Notepad  # content starts empty; scenario readbacks paste at the end
   Start-App
