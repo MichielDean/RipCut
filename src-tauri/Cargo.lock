@@ -3290,6 +3290,7 @@ dependencies = [
  "futures-util",
  "image 0.25.10",
  "log",
+ "objc2 0.6.5",
  "objc2-app-kit",
  "objc2-foundation",
  "serde",
