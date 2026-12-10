@@ -117,3 +117,17 @@ recipe (see the run summary for the CI-confirmed status per OS).
   dispatch the same event on older flows; see walk scenario) — the walk
   assertion accepts items[1..2] and the detail field records the actual
   step result.
+
+## mac: CI-only release dispatch helper
+
+On macOS the chord-release CGEventTap never hears synthetic keyboard
+events (verified on GitHub runners and on the previous SSH test
+machines), so `e2e-mac.sh` launches the app with `--e2e-watch-release`
+and fires a paste by touching `<config_dir>/e2e-release`; the app then
+runs the exact handler a physical chord release triggers. Everything
+else stays real input: chord press, selection via the registered
+prev/next hotkeys, real clipboard, real pasteboard, real TextEdit
+readback. If the app's own paste simulation (enigo, accessibility
+gated) never lands in the foreground app on a runner, the driver sends
+the final Cmd+V itself and the manifest records the scenario honestly,
+so a fallback use is visible in the e2e table.

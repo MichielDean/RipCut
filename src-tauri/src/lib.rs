@@ -437,6 +437,43 @@ pub fn run() {
             let app_handle = app.handle().clone();
             app.manage(PasteTx(paste_tx.clone()));
 
+            // macOS CI-only e2e release dispatch: the chord-release CGEventTap
+            // never hears synthetic keyboard events, so the e2e driver fires
+            // the release by touching <config_dir>/e2e-release. This runs the
+            // same handler a physical chord release triggers (paste_tx), gated
+            // behind the explicit flag — never active without it.
+            #[cfg(target_os = "macos")]
+            if std::env::args().any(|a| a == "--e2e-watch-release") {
+                use std::sync::mpsc::Sender;
+                use std::time::Duration;
+                let paste_tx: Arc<Mutex<Option<Sender<()>>>> = paste_tx.clone();
+                let paste_armed = paste_armed.clone();
+                let app_handle = app_handle.clone();
+                let trigger = app
+                    .path()
+                    .app_config_dir()
+                    .ok()
+                    .map(|d| d.join("e2e-release"));
+                if let Some(trigger) = trigger {
+                    let _ = std::fs::remove_file(&trigger);
+                    std::thread::spawn(move || loop {
+                        if trigger.exists() {
+                            let _ = std::fs::remove_file(&trigger);
+                            state::debug_file_log(&app_handle, "e2e release dispatch");
+                            if paste_armed.load(Ordering::SeqCst) {
+                                paste_armed.store(false, Ordering::SeqCst);
+                                if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
+                                    let _ = tx.send(());
+                                }
+                            } else {
+                                state::debug_file_log(&app_handle, "e2e release: paste not armed");
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    });
+                }
+            }
+
             // Settings: loaded before anything they configure
             let settings_path = settings::settings_path(&app_handle);
             let settings = settings_path
