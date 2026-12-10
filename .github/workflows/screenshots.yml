@@ -140,7 +140,10 @@ jobs:
             --notes "Real-window screenshots captured by the screenshots pipeline; review the Release previews issue before approving this gate. Approval promotes this draft." \
             --prerelease --draft
           find shots -name '*.png' | while read -r f; do
-            gh release upload "preview-${GITHUB_SHA::8}" "$f"
+            # Flatten to <os>-<screen>.png — basenames collide across OSes.
+            os=$(echo "${f#shots/}" | cut -d/ -f1 | cut -d- -f2)
+            cp -f "$f" "${os}-$(basename "$f")"
+            gh release upload "preview-${GITHUB_SHA::8}" "${os}-$(basename "$f")"
           done
         env:
           GH_TOKEN: ${{ github.token }}
