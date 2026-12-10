@@ -14,7 +14,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use tauri::Manager;
+use tauri::{LogicalSize, Manager};
 
 /// Called from Tauri setup when argv contains `--shots`. Drives the UI on a
 /// worker thread and exits the app when the last shot lands.
@@ -111,6 +111,11 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
     if !show_main(app) {
         failures.push("main window show");
     }
+    // Pin the geometry: some runner webviews ignore config sizes, leaving
+    // the bezel at the 800x600 fallback and bleeding list rows past the edge.
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_size(LogicalSize::new(500.0_f64, 240.0_f64));
+    }
     crate::emit_view(app, &state);
     println!("shots: showing history view");
     sleep(1500);
@@ -173,10 +178,15 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
     // 4. Settings window (created hidden: center, show, and give the GTK
     // window time to realize before capture). On CI runners a web content
     // process crash can detach the window from the manager — recreate it.
+    // The bezel is alwaysOnTop: hide it so it cannot photobomb the shot.
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
     if let Some(window) = app.get_webview_window("settings") {
         let shown = window
-            .center()
+            .set_size(LogicalSize::new(420.0_f64, 360.0_f64))
             .ok()
+            .and(window.center().ok())
             .and(window.show().ok())
             .and(window.set_focus().ok())
             .is_some();
