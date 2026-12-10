@@ -429,6 +429,9 @@ pub fn run() {
             {
                 let state: tauri::State<AppState> = app.state();
                 state.set_limits(settings.history_limit);
+                if let Some(path) = settings::images_path(&app_handle) {
+                    state.set_images_dir(path);
+                }
                 if let Some(path) = settings::stores_path(&app_handle) {
                     state.set_persist_path(path);
                     state.load_persisted();
@@ -994,12 +997,35 @@ pub fn run() {
 fn write_selected_item(app: &tauri::AppHandle<tauri::Wry>, item: &state::HistoryItem) {
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
-    app.state::<state::AppState>()
-        .mark_self_paste(&item.content);
-    app.clipboard()
-        .write_text(item.content.clone())
-        .map_err(|e| {
-            log::error!("failed to write clipboard: {e}");
-        })
-        .ok();
+    let state = app.state::<state::AppState>();
+    match &item.kind {
+        state::ItemKind::Text => {
+            state.mark_self_paste(&item.content);
+            app.clipboard()
+                .write_text(item.content.clone())
+                .map_err(|e| {
+                    log::error!("failed to write clipboard: {e}");
+                })
+                .ok();
+        }
+        state::ItemKind::Image { file, .. } => {
+            let Some(path) = state.image_path(file) else {
+                log::error!("image paste: images dir unknown for {file}");
+                return;
+            };
+            let decoded = match image::open(&path) {
+                Ok(img) => image::DynamicImage::into_rgba8(img),
+                Err(e) => {
+                    log::error!("image paste: decode failed: {e}");
+                    return;
+                }
+            };
+            let (width, height) = (decoded.width(), decoded.height());
+            state.mark_self_paste(&item.content);
+            let clipboard_image = tauri::image::Image::new_owned(decoded.into_raw(), width, height);
+            let _ = app.clipboard().write_image(&clipboard_image).map_err(|e| {
+                log::error!("image paste: clipboard write failed: {e}");
+            });
+        }
+    }
 }

@@ -59,6 +59,11 @@ pub fn stores_path(app: &tauri::AppHandle) -> Option<PathBuf> {
         .map(|dir| dir.join("stores.json"))
 }
 
+/// Where captured clipboard images (PNG) live.
+pub fn images_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path().app_data_dir().ok().map(|dir| dir.join("images"))
+}
+
 /// Where Flycut-style clip files go: ~/Desktop.
 pub fn clipping_dir() -> PathBuf {
     if let Some(home) = home_dir() {
