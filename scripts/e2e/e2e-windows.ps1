@@ -47,8 +47,18 @@ public static class WinE2E {
   }
   [StructLayout(LayoutKind.Explicit)]
   struct InputUnion {
+    [FieldOffset(0)] public MOUSEINPUT mi;
     [FieldOffset(0)] public KEYBDINPUT ki;
     [FieldOffset(0)] public long pad;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct MOUSEINPUT {
+    public long dx;
+    public long dy;
+    public uint mouseData;
+    public uint dwFlags;
+    public uint time;
+    public IntPtr dwExtraInfo;
   }
   [StructLayout(LayoutKind.Sequential)]
   struct KEYBDINPUT {
