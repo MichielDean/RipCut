@@ -52,6 +52,13 @@ windows = { version = "0.52", features = [
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Wayland fallback: xdg-desktop-portal GlobalShortcuts (compositor-owned
+# hotkeys) and the futures StreamExt for the portal activation listener.
+ashpd = { version = "0.14", default-features = false, features = ["global_shortcuts", "tokio"] }
+futures-util = { version = "0.3", default-features = false }
+tokio = { version = "1", default-features = false, features = ["sync", "time"] }
+
 [profile.release]
 lto = true
 strip = true

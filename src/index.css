@@ -74,6 +74,12 @@ body.win {
   font-weight: 700;
 }
 
+.bezel-mode {
+  margin-left: 8px;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
 .bezel-page {
   flex: 1;
   overflow: hidden;

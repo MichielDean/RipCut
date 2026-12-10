@@ -28,6 +28,7 @@ pub mod keyhook_placeholder;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use keyhook_placeholder as keyhook;
 mod selftest;
+mod platform;
 mod settings;
 mod state;
 mod updates;
@@ -415,6 +416,11 @@ pub fn run() {
             }
             app.manage(settings.clone());
 
+            // Platform status: how shortcuts and paste currently work on
+            // this session (Linux Wayland fallback surfaces it in the bezel).
+            let status_cell = platform::status_cell();
+            app.manage(status_cell.clone());
+
             // Deterministic mode check: what URL is the webview actually wired to?
             let config = app.config();
             log::info!(
@@ -634,6 +640,7 @@ pub fn run() {
             // Paste bridge: on chord release, write the selected item and paste it.
             {
                 let app_handle = app_handle.clone();
+                let status_cell = status_cell.clone();
                 let (tx, rx) = std::sync::mpsc::channel::<()>();
                 *paste_tx.lock().unwrap() = Some(tx);
 
@@ -687,6 +694,20 @@ pub fn run() {
                                     &app_handle,
                                     &format!("bridge: clipboard write done, pasting: {:?}", restore_and_send_ctrl_v()),
                                 );
+                                #[cfg(target_os = "linux")]
+                                match platform::linux::paste_back() {
+                                    Ok(mechanism) => log::info!("paste-back sent via {mechanism}"),
+                                    Err(e) => {
+                                        // The clipboard write already landed:
+                                        // the item is ready for a manual
+                                        // Ctrl+V; the status chip explains the
+                                        // missing key-injection helper.
+                                        log::error!("paste-back failed: {e}");
+                                        if let Ok(mut s) = status_cell.lock() {
+                                            s.paste = Some("unavailable".into());
+                                        }
+                                    }
+                                }
                                 let _ = app_handle.emit(PASTE_EVENT, ());
                                 if app_handle
                                     .state::<settings::Settings>()
@@ -739,6 +760,28 @@ pub fn run() {
                 let register_errors: Vec<String> = {
                     let _shortcuts_for_handler = shortcuts.clone();
                     let mut errors = Vec::new();
+
+                    // Wayland session: the X11 hotkey path cannot be trusted
+                    // (grabs land on the XWayland server and fight the
+                    // compositor) — the portal owns the hotkeys instead.
+                    #[cfg(target_os = "linux")]
+                    if platform::linux::session_is_wayland() {
+                        log::info!(
+                            "wayland session: skipping X11 hotkey registration, using the portal GlobalShortcuts fallback"
+                        );
+                        platform::spawn_portal_fallback(
+                            app_handle.clone(),
+                            (
+                                settings.hotkey.clone(),
+                                settings.hotkey_prev.clone(),
+                                settings.hotkey_next.clone(),
+                            ),
+                            overlay_visible.clone(),
+                            paste_armed.clone(),
+                            status_cell.clone(),
+                        );
+                        errors
+                    } else {
                     app.handle().plugin(
                         tauri_plugin_global_shortcut::Builder::new()
                             .with_handler(move |app, fired, event| {
@@ -751,56 +794,12 @@ pub fn run() {
                                 // which shortcut fired? Resolve against the
                                 // CURRENT settings — a runtime snapshot would
                                 // strand hotkeys saved after launch.
-                                let state: tauri::State<AppState> = app.state();
                                 let current = app.state::<settings::Settings>();
                                 let role = resolve_role(&fired, &current);
                                 if role == 255u8 {
                                     return;
                                 }
-                                if let Some(window) = app.get_webview_window("main") {
-                                    let visible = window.is_visible().unwrap_or(false);
-                                    match role {
-                                        1 => {
-                                            // walk back — only pages an OPEN bezel
-                                            if visible {
-                                                state.step_back();
-                                                emit_view(app, &state);
-                                            }
-                                        }
-                                        2 => {
-                                            // walk forward — only pages an OPEN bezel
-                                            if visible {
-                                                state.step_forward();
-                                                emit_view(app, &state);
-                                            }
-                                        }
-                                        0 => {
-                                            // main chord: show the bezel; repeat presses cycle
-                                            if visible {
-                                                state.step_back();
-                                                let _ = window.emit(STEP_EVENT, ());
-                                                emit_view(app, &state);
-                                            } else {
-                                                #[cfg(target_os = "windows")]
-                                                capture_foreground();
-                                                let _ = window.emit(SHOW_EVENT, ());
-                                                emit_view(app, &state);
-                                                window.show().ok();
-                                                // no set_focus on windows: the bezel is an
-                                                // overlay; it must never steal focus.
-                                                // On mac the bezel is FOCUSED (Flycut
-                                                // model): the webview owns bezel keys
-                                                // because this machine's CGEventTap
-                                                // never delivers keyboard events.
-                                                #[cfg(target_os = "macos")]
-                                                window.set_focus().ok();
-                                                overlay_visible.store(true, Ordering::SeqCst);
-                                                paste_armed.store(true, Ordering::SeqCst);
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                }
+                                platform::dispatch_role(app, role, &overlay_visible, &paste_armed);
                             })
                             .build(),
                     )?;
@@ -810,8 +809,21 @@ pub fn run() {
                         }
                     }
                     errors
+                    }
                 };
                 if register_errors.is_empty() {
+                    #[cfg(target_os = "linux")]
+                    if platform::linux::session_is_wayland() {
+                        log::info!("wayland: shortcuts delegated to the portal (main={:?} prev={:?} next={:?})", settings.hotkey, settings.hotkey_prev, settings.hotkey_next);
+                    } else {
+                    log::info!(
+                        "global shortcuts registered (X11): main={:?} prev={:?} next={:?}",
+                        settings.hotkey,
+                        settings.hotkey_prev,
+                        settings.hotkey_next
+                    );
+                    }
+                    #[cfg(not(target_os = "linux"))]
                     log::info!(
                         "global shortcuts registered: main={:?} prev={:?} next={:?}",
                         settings.hotkey,
@@ -985,6 +997,7 @@ pub fn run() {
             state::bezel_search_char,
             state::bezel_search_back,
             state::paste_selected,
+            platform::platform_status,
             settings::get_settings,
             settings::update_settings,
             updates::check_update,

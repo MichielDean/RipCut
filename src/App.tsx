@@ -22,8 +22,16 @@ export interface StoreView {
   query: string;
 }
 
+export interface PlatformStatus {
+  platform: string;
+  session?: string;
+  shortcuts?: string;
+  paste?: string;
+}
+
 export default function App() {
   const [view, setView] = useState<StoreView | null>(null);
+  const [platform, setPlatform] = useState<PlatformStatus | null>(null);
   const viewRef = useRef<StoreView | null>(null);
   viewRef.current = view;
 
@@ -95,9 +103,17 @@ export default function App() {
       );
       unlisteners.push(await listen("bezel-show", () => {}));
       unlisteners.push(await listen("bezel-step", () => {}));
+      unlisteners.push(await listen("platform-changed", () => {
+        invoke<PlatformStatus>("platform_status")
+          .then(setPlatform)
+          .catch(() => {});
+      }));
 
       const initial = await invoke<StoreView>("get_view");
       setView(initial);
+      await invoke<PlatformStatus>("platform_status")
+        .then(setPlatform)
+        .catch(() => {});
     };
     wire();
 
@@ -120,6 +136,11 @@ export default function App() {
           {tinted ? "★ favorites" : "history"}
         </span>
         <span className="bezel-counter">{counter}</span>
+        {platform?.platform === "linux" && (
+          <span className="bezel-mode">
+            {linuxModeLabel(platform)}
+          </span>
+        )}
       </div>
       {view?.searching ? (
         <div className="bezel-search">
@@ -149,4 +170,20 @@ export default function App() {
       )}
     </div>
   );
+}
+
+/// Small mode line for the Linux bezel: the session and any degraded
+/// capability, so a Wayland user can see at a glance what is working.
+export function linuxModeLabel(platform: PlatformStatus): string {
+  if (platform.shortcuts === "unavailable" && platform.paste === "unavailable") {
+    return "no hotkeys · no paste (use the tray)";
+  }
+  if (platform.shortcuts === "unavailable") {
+    return `no global hotkeys · paste ${platform.paste}`;
+  }
+  const parts: string[] = [];
+  if (platform.session) parts.push(platform.session);
+  if (platform.shortcuts) parts.push(platform.shortcuts);
+  if (platform.paste) parts.push(platform.paste);
+  return parts.join(" · ");
 }
