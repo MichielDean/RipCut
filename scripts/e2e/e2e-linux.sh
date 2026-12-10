@@ -214,12 +214,16 @@ PY
 
 start_target() {
   write_target_script
-  python3 "$TARGET_PY" >/dev/null 2>&1 &
+  python3 "$TARGET_PY" >"$WORK/target-stdout.log" 2>"$WORK/target-stderr.log" &
   PY_TARGET_PID=$!
-  sleep 1
-  local id
-  id="$(xdotool search --onlyvisible --name '^RipCutTarget$' | head -1)"
-  [[ -n "$id" ]] || return 1
+  # tk can take a few seconds to map its first window on a cold job
+  local id="" i
+  for i in {1..30}; do
+    sleep 0.5
+    id="$(xdotool search --onlyvisible --name '^RipCutTarget$' | head -1)"
+    [[ -n "$id" ]] && break
+  done
+  [[ -n "$id" ]] || { tail -20 "$WORK/target-stderr.log" 2>/dev/null >&2; return 1; }
   xdotool windowactivate --sync "$id" >/dev/null 2>&1 || xdotool windowfocus --sync "$id"
   TARGET_WIN="$id"
 }
