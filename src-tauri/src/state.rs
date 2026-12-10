@@ -924,6 +924,77 @@ pub fn paste_selected(paste: tauri::State<crate::PasteTx>) {
     }
 }
 
+/// macOS pasteboard privacy gate (macOS 15.4+): the system gates
+/// programmatic general-pasteboard reads behind a per-app access behavior
+/// (System Settings → Privacy & Security → Paste from Other Apps). The
+/// first programmatic read under the gate triggers the system consent
+/// alert; reads fail until the user allows access. Raw integer meanings
+/// per AppKit's `NSPasteboardAccessBehavior`: 0 default (behaves like ask
+/// on the general pasteboard), 1 ask, 2 always allow, 3 always deny.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum PasteboardAccess {
+    /// Programmatic reads succeed without notification (always allow, or
+    /// a pre-15.4 macOS with no gate).
+    Granted,
+    /// The gate will show the consent alert on the next programmatic read;
+    /// reads fail until the user allows access, then capture resumes.
+    Ask,
+    /// The user denied programmatic access in System Settings: every read
+    /// fails, so capture degrades to idle until access is re-enabled.
+    Denied,
+}
+
+#[allow(dead_code)]
+pub(crate) fn pasteboard_access_from_behavior(raw: i64) -> PasteboardAccess {
+    match raw {
+        2 => PasteboardAccess::Granted,
+        3 => PasteboardAccess::Denied,
+        _ => PasteboardAccess::Ask,
+    }
+}
+
+/// Current gate state of the general pasteboard. Probes for the
+/// `accessBehavior` selector first: it exists only on macOS 15.4+, and
+/// messaging a missing selector would raise on older systems.
+#[cfg(target_os = "macos")]
+pub(crate) fn pasteboard_access() -> PasteboardAccess {
+    use objc2::sel;
+    use objc2::runtime::NSObjectProtocol;
+    use objc2_app_kit::NSPasteboard;
+
+    let pasteboard = NSPasteboard::generalPasteboard();
+    if !pasteboard.respondsToSelector(sel!(accessBehavior)) {
+        return PasteboardAccess::Granted;
+    }
+    pasteboard_access_from_behavior(pasteboard.accessBehavior().0 as i64)
+}
+
+/// Record the gate state across watcher cycles, logging each transition
+/// once, and report whether raw pasteboard read attempts should run under
+/// the current behavior. The consent alert itself is triggered by the
+/// watcher's ordinary first read while the behavior is ask/default —
+/// there is no separate request-access API (Apple: FB17587626) — so
+/// logging here is what the user-visible flow ties to: macOS shows the
+/// alert once at launch, and capture resumes if the user allows it.
+#[cfg(target_os = "macos")]
+pub(crate) fn gate_note(gate: &mut Option<PasteboardAccess>) -> bool {
+    let access = pasteboard_access();
+    if *gate != Some(access) {
+        *gate = Some(access);
+        match access {
+            PasteboardAccess::Granted => log::info!("pasteboard access granted"),
+            PasteboardAccess::Ask => log::info!(
+                "pasteboard privacy gate active: macOS will ask to allow clipboard access on the next capture; capture resumes if the user allows it"
+            ),
+            PasteboardAccess::Denied => log::warn!(
+                "pasteboard access denied: System Settings → Privacy & Security → Paste from Other Apps; clipboard capture paused until access is granted"
+            ),
+        }
+    }
+    !matches!(access, PasteboardAccess::Denied)
+}
+
 /// Raw macOS pasteboard image flavors: arboard reads only public.tiff;
 /// GUI launch sessions can come up empty there while the server still
 /// serves public.png or the legacy NeXT TIFF flavor. Returns
@@ -963,6 +1034,15 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {    use tauri_plugin_c
 
     log::info!("clipboard watcher online");
     let mut last: Option<String> = None;
+    // Pasteboard privacy-gate state (macOS): None until the first probe.
+    #[cfg(target_os = "macos")]
+    let mut gate: Option<PasteboardAccess> = None;
+    // Probe once at startup so the gate state is visible in the log
+    // before the first capture cycle decides whether to attempt reads.
+    #[cfg(target_os = "macos")]
+    {
+        let _ = gate_note(&mut gate);
+    }
     loop {
         match app.clipboard().read_text() {
             Ok(current) => {
@@ -981,7 +1061,10 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {    use tauri_plugin_c
                 last = Some(text);
             }
             Err(text_error) => {
-                // No text on the clipboard: is it an image?
+                // macOS privacy gate: a denied behavior fails both reads,
+                // so the gate decides whether image attempts are worth it.
+                #[cfg(target_os = "macos")]
+                let attempt_image = gate_note(&mut gate);
                 match app.clipboard().read_image() {
                     Ok(image) => {
                         let (width, height) = (image.width(), image.height());
@@ -1025,6 +1108,11 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {    use tauri_plugin_c
                             }
                             continue;
                         }
+                        #[cfg(target_os = "macos")]
+                        if !attempt_image {
+                            log::debug!("pasteboard reads denied by the macOS privacy gate; watching for the user to grant access");
+                            continue;
+                        }
                         log::error!("clipboard read failed: text {text_error}; image {image_error}");
                     }
                 }
@@ -1037,6 +1125,16 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {    use tauri_plugin_c
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pasteboard_privacy_behaviors_map_to_gate_states() {
+        // NSPasteboardAccessBehavior: 0 default, 1 ask, 2 always allow, 3 always deny.
+        assert_eq!(pasteboard_access_from_behavior(2), PasteboardAccess::Granted);
+        assert_eq!(pasteboard_access_from_behavior(3), PasteboardAccess::Denied);
+        // Default acts as ask on the general pasteboard; ask is ask.
+        assert_eq!(pasteboard_access_from_behavior(0), PasteboardAccess::Ask);
+        assert_eq!(pasteboard_access_from_behavior(1), PasteboardAccess::Ask);
+    }
 
     fn state() -> AppState {
         AppState::with_limits(5)
