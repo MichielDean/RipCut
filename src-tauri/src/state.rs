@@ -924,11 +924,42 @@ pub fn paste_selected(paste: tauri::State<crate::PasteTx>) {
     }
 }
 
+/// Raw macOS pasteboard image flavors: arboard reads only public.tiff;
+/// GUI launch sessions can come up empty there while the server still
+/// serves public.png or the legacy NeXT TIFF flavor. Returns
+/// (width, height, rgba) decoded from the first readable flavor.
+#[cfg(target_os = "macos")]
+fn pasteboard_image_raw() -> Option<(u32, u32, Vec<u8>)> {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
+    use objc2_foundation::NSString;
+    use std::io::Cursor;
+
+    let pasteboard = NSPasteboard::generalPasteboard();
+    for data_type in [
+        NSPasteboardTypeTIFF,
+        NSPasteboardTypePNG,
+        &NSString::from_str("NeXT TIFF v4.0 pasteboard type"),
+    ] {
+        let Some(data) = (unsafe { pasteboard.dataForType(data_type) }) else {
+            continue;
+        };
+        let bytes = data.to_vec();
+        let Ok(decoded) = image::ImageReader::new(Cursor::new(&bytes))
+            .with_guessed_format()
+            .and_then(|r| r.decode())
+        else {
+            continue;
+        };
+        let rgba = decoded.into_rgba8();
+        return Some((rgba.width(), rgba.height(), rgba.into_raw()));
+    }
+    None
+}
+
 /// Poll the clipboard for new text and image entries, deduplicating by
 /// content (text by itself, images by their pixel hash). Self-capture of
 /// this app's own pastes is skipped for both kinds.
-pub fn watch_clipboard(app: AppHandle, event_name: &str) {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
+pub fn watch_clipboard(app: AppHandle, event_name: &str) {    use tauri_plugin_clipboard_manager::ClipboardExt;
 
     log::info!("clipboard watcher online");
     let mut last: Option<String> = None;
@@ -956,8 +987,6 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {
                         let (width, height) = (image.width(), image.height());
                         let rgba = image.rgba().to_vec();
                         let sig = fnv1a_hex(&rgba);
-                        // Dedup cursor advances even when capture fails, so
-                        // a persistently unreadable image doesn't loop spam.
                         last = Some(sig.clone());
                         let state: tauri::State<AppState> = app.state();
                         if rgba.is_empty() || state.is_recent_self_paste(&sig) {
@@ -973,6 +1002,29 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {
                         }
                     }
                     Err(image_error) => {
+                        // arboard looks up a single flavor (public.tiff).
+                        // GUI launch sessions can serve images under other
+                        // flavors (public.png, legacy NeXT TIFF) while the
+                        // arboard lookup comes up empty — fall back to a
+                        // raw pasteboard read across all of them.
+                        #[cfg(target_os = "macos")]
+                        if let Some((width, height, rgba)) = pasteboard_image_raw() {
+                            let sig = fnv1a_hex(&rgba);
+                            last = Some(sig.clone());
+                            let state: tauri::State<AppState> = app.state();
+                            if rgba.is_empty() || state.is_recent_self_paste(&sig) {
+                                continue;
+                            }
+                            if let Some(item) = state.capture_image(rgba, width, height) {
+                                if state.push_item(item) {
+                                    log::info!("captured image ({width}x{height})");
+                                    let _ = app.emit(event_name, state.view());
+                                }
+                            } else {
+                                log::error!("image capture failed ({width}x{height})");
+                            }
+                            continue;
+                        }
                         log::error!("clipboard read failed: text {text_error}; image {image_error}");
                     }
                 }
