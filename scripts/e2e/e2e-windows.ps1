@@ -77,18 +77,22 @@ public static class WinE2E {
   const uint INPUT_KEYBOARD = 1;
   const uint KEYUP = 0x0002;
 
+  [DllImport("kernel32.dll")]
+  static extern void SetLastError(uint dwErrCode);
   static void Send(ushort vk, bool up) {
     var input = new INPUT { type = INPUT_KEYBOARD };
     input.u.ki.wVk = vk;
     if (up) input.u.ki.dwFlags = KEYUP;
     var arr = new INPUT[1]; arr[0] = input;
     // transient 0/1 under concurrent input (the app's hook may inject in
-    // parallel): retry before giving up
+    // parallel): retry with spaced attempts before giving up
     for (int attempt = 0; attempt < 8; attempt++) {
+      SetLastError(0);
       if (SendInput(1, arr, Marshal.SizeOf(typeof(INPUT))) == 1) return;
-      System.Threading.Thread.Sleep(120);
+      System.Threading.Thread.Sleep(120 + attempt * 60);
     }
-    throw new InvalidOperationException("sendinput delivered 0/1 for vk " + vk);
+    throw new InvalidOperationException("sendinput delivered 0/1 for vk " + vk +
+      " (lasterror " + Marshal.GetLastWin32Error() + ")");
   }
 
   // exact hold-and-release primitive for chords
@@ -124,8 +128,13 @@ function Send-Tap([ushort]$vk) {
 # captured by the app for the later paste), optional bezel keys while the
 # modifiers stay held, then release Ctrl -> paste. Release order mirrors a
 # human hand: v taps inside the hold, ctrl up first, shift up after.
+function Safe-Key([scriptblock]$op, [string]$what) {
+  # best-effort keyboard op: report and continue instead of crashing the run
+  try { & $op } catch { Write-Host "e2e-windows: warn: $what failed: $_" }
+}
 function Open-Bezel {
-  Send-KeyUp 0x11; Send-KeyUp 0x10     # defensive: no stale modifiers from a failed prior beat
+  Safe-Key { Send-KeyUp 0x11 } "defensive ctrl up"
+  Safe-Key { Send-KeyUp 0x10 } "defensive shift up"
   Send-KeyDown 0x11; Send-KeyDown 0x10; Start-Sleep -Milliseconds 120
   Send-Tap 0x56
   Start-Sleep -Milliseconds 500
