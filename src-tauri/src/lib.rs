@@ -822,7 +822,7 @@ pub fn run() {
                         errors
                     }
 
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
                     {
                         app.handle().plugin(
                             tauri_plugin_global_shortcut::Builder::new()
@@ -853,6 +853,22 @@ pub fn run() {
                         }
                         errors
                     }
+
+                    // Windows: the daemon LL-hook stream already delivers every
+                    // chord (and the held-chord keys the shortcuts cannot see).
+                    // Registering the global-shortcut plugin as well makes each
+                    // chord fire twice — bezel shown twice, walk steps doubled,
+                    // search toggled on then off before typing lands.
+                    #[cfg(target_os = "windows")]
+                    {
+                        log::info!(
+                            "chords owned by the daemon hook stream (main={:?} prev={:?} next={:?}); global-shortcut plugin registration skipped to avoid double dispatch",
+                            settings.hotkey,
+                            settings.hotkey_prev,
+                            settings.hotkey_next
+                        );
+                        Vec::new()
+                    }
                 };
                 if register_errors.is_empty() {
                     #[cfg(target_os = "linux")]
@@ -866,7 +882,7 @@ pub fn run() {
                         settings.hotkey_next
                     );
                     }
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
                     log::info!(
                         "global shortcuts registered: main={:?} prev={:?} next={:?}",
                         settings.hotkey,
