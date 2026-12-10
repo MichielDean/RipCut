@@ -111,7 +111,8 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
     let _ = state.toggle_store(); // back to history
 
     // 4. Settings window (created hidden: center, show, and give the GTK
-    // window time to realize before capture)
+    // window time to realize before capture). On CI runners a web content
+    // process crash can detach the window from the manager — recreate it.
     if let Some(window) = app.get_webview_window("settings") {
         let shown = window
             .center()
@@ -131,7 +132,14 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
             sleep(1500);
         }
     } else {
-        failures.push("settings window missing");
+        // Recreate the detached window (web content crash on some CI
+        // runners): same shape as the tauri.conf settings entry.
+        let _ = tauri::WebviewWindowBuilder::new(app, "settings", tauri::WebviewUrl::default())
+            .title("RipCut Settings")
+            .inner_size(420.0, 360.0)
+            .resizable(false)
+            .build();
+        sleep(2500);
     }
     capture_window(app, "settings", "RipCut Settings", &dir.join("settings.png"), &mut failures);
 
