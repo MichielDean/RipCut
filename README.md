@@ -1,37 +1,43 @@
+<div align="center">
+
+<img src="icon.png" alt="RipCut icon" width="96" />
+
 # RipCut
 
-A cross-platform clipboard manager inspired by [Flycut](https://github.com/Termit/Flycut)
-(and its ancestor [Jumpcut](https://github.com/snark.github.io)), built with
-Tauri 2 + Rust + React.
+**Hold the chord, tap to cycle, release to paste.**
+A cross-platform clipboard manager in [Flycut](https://github.com/Termit/Flycut)/[Jumpcut](https://github.com/snark.github.io) spirit — walnut and parchment, Tauri 2 + Rust + React.
+
+[![Rust](https://img.shields.io/badge/Rust-stable-965722?logo=rust&logoColor=fdf9ef)](https://www.rust-lang.org)
+[![Tauri](https://img.shields.io/badge/Tauri-2-a05f1c?logo=tauri&logoColor=fdf9ef)](https://v2.tauri.app)
+[![React](https://img.shields.io/badge/React-TS-6d4a1e?logo=react&logoColor=fdf9ef)](https://react.dev)
+[![Platform](https://img.shields.io/badge/%20Linux%20%7C%20macOS%20%7C%20Windows-f3e9d6?logoColor=3a2c1c&labelColor=3a2c1c)](https://github.com/MichielDean/RipCut/releases)
+
+</div>
+
+---
 
 ## The interaction (the reason this exists)
 
-- Normal `Ctrl/Cmd+V` works exactly like always.
-- **Hold** `Ctrl/Cmd+Shift` and **tap** `V` → a semi-transparent bezel appears
-  with the newest clipboard item selected.
-- Tap `V` again (still holding the chord) → step back one position.
+- Normal <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd> works exactly like always.
+- **Hold** <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd> and **tap** <kbd>V</kbd> → a semi-transparent bezel appears with the newest clipboard item selected.
+- Tap <kbd>V</kbd> again (still holding the chord) → step back one position.
 - **Release** the modifiers → the selected item pastes into the app you were in.
-- `1`–`9`/`0` jump to that history position while the bezel is open.
-- `Esc` cancels.
+- <kbd>1</kbd>–<kbd>9</kbd>/<kbd>0</kbd> jump to that history position while the bezel is open.
+- <kbd>Esc</kbd> cancels.
 
 ## Status
 
 - [x] Cycling chord (global shortcut → show/cycle, modifier release → paste)
 - [x] Bezel UI (translucent, blurred, highlighted selection, yellow tint for favorites)
 - [x] Background clipboard watcher with dedupe (text)
-- [x] **Configurable hotkey** — settings JSON at the app config dir (`hotkey` field,
-      e.g. `"Ctrl+Alt+B"`); change takes effect live via the settings command
-- [x] **Favorites store** — `F` switches store in the bezel, `Shift+F` moves the
-      displayed item to favorites (Flycut parity)
-- [x] **Save to file** — `S` writes the displayed item to `~/Desktop/Clipping
-      <timestamp>.txt`; `Shift+S` also removes it from the store
+- [x] **Configurable hotkey** — settings JSON at the app config dir (`hotkey` field, e.g. `"Ctrl+Alt+B"`); change takes effect live via the settings command
+- [x] **Favorites store** — `F` switches store in the bezel, `Shift+F` moves the displayed item to favorites (Flycut parity)
+- [x] **Save to file** — `S` writes the displayed item to `~/Desktop/Clipping <timestamp>.txt`; `Shift+S` also removes it from the store
 - [x] **Persistence** — history + favorites survive restarts (JSON in the app data dir)
 - [x] Number keys 1–9/0 jump to a position; Esc cancels
-- [x] **Preferences window** — press-to-record hotkey inputs (separate main,
-      prev, next chord strings), move-pasted-to-top toggle, live-apply
+- [x] **Preferences window** — press-to-record hotkey inputs (separate main, prev, next chord strings), move-pasted-to-top toggle, live-apply
 - [ ] Image / file capture, rich-format restore
-- [x] Wayland fallback paths (portal global shortcuts; paste via ydotool/wtype
-      on Wayland, enigo on X11 — see Platform notes)
+- [x] Wayland fallback paths (portal global shortcuts; paste via ydotool/wtype on Wayland, enigo on X11 — see Platform notes)
 - [ ] macOS/Windows smoke tests (compiled and unit-tested on Linux; needs hands-on runs)
 - [ ] Distribution signing and notarization (releases are self-signed; Gatekeeper/SmartScreen warn on first run)
 - [x] In-app updates and system tray
@@ -40,16 +46,15 @@ Tauri 2 + Rust + React.
 
 | Key | Action |
 |---|---|
-| chord repeat (`Ctrl/Cmd+Shift+V`) | step back one position |
+| <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> (chord repeat) | step back one position |
 | prev / next chord (configurable) | step back / forward one position |
 | release modifiers | paste the selected item |
-| `1`–`9`, `0` | jump to that position (0 = 10th) |
-| `F` | toggle history ↔ favorites (favorites is yellow-tinted) |
-| `Shift+F` | move displayed item to favorites |
-| `S` | save displayed item as a Desktop clipping file |
-| `Shift+S` | same + remove from store |
-| `Esc` | cancel |
-
+| <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd> | jump to that position (0 = 10th) |
+| <kbd>F</kbd> | toggle history ↔ favorites (favorites is yellow-tinted) |
+| <kbd>Shift</kbd>+<kbd>F</kbd> | move displayed item to favorites |
+| <kbd>S</kbd> | save displayed item as a Desktop clipping file |
+| <kbd>Shift</kbd>+<kbd>S</kbd> | same + remove from store |
+| <kbd>Esc</kbd> | cancel |
 
 ## Releases
 
