@@ -583,6 +583,17 @@ pub fn run() {
                                 state.step_back();
                                 emit_view(&app_handle, &state);
                             }
+                            // walk keys under the held chord: the daemon
+                            // stream is the only dispatcher once the bezel
+                            // is visible (the shortcut handler skips then)
+                            keyhook::vk::LEFT => {
+                                state.step_back();
+                                emit_view(&app_handle, &state);
+                            }
+                            keyhook::vk::RIGHT => {
+                                state.step_forward();
+                                emit_view(&app_handle, &state);
+                            }
                             keyhook::vk::BACKSPACE => {
                                 if searching {
                                     let _ = state.pop_search_char();
