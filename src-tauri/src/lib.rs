@@ -651,9 +651,16 @@ pub fn run() {
                 let (tx, rx) = std::sync::mpsc::channel::<()>();
                 *paste_tx.lock().unwrap() = Some(tx);
 
-                std::thread::spawn(move || {
+                std::thread::spawn({
+                    let paste_armed = paste_armed.clone();
+                    move || {
                     while rx.recv().is_ok() {
                         log::debug!("paste bridge triggered");
+                        // Exactly one paste per trigger: Enter (bezel) or the
+                        // chord release or the e2e server each send here; a
+                        // chord release right after an Enter paste (bezel
+                        // already closed) must not paste again.
+                        paste_armed.store(false, Ordering::SeqCst);
                         let state: tauri::State<AppState> = app_handle.state();
                         match state.selected_item() {
                             Some(item) => {
@@ -737,6 +744,7 @@ pub fn run() {
                             }
                         }
                         state.clear_search();
+                    }
                     }
                 });
             }
@@ -854,20 +862,46 @@ pub fn run() {
                         errors
                     }
 
-                    // Windows: the daemon LL-hook stream already delivers every
-                    // chord (and the held-chord keys the shortcuts cannot see).
-                    // Registering the global-shortcut plugin as well makes each
-                    // chord fire twice — bezel shown twice, walk steps doubled,
-                    // search toggled on then off before typing lands.
+                    // Windows: the daemon LL-hook stream sees every key, but
+                    // it only acts while the bezel is open. Reintroducing the
+                    // global-shortcut plugin gives the bezel its opener; the
+                    // handler skips while the bezel is visible so each key is
+                    // dispatched exactly once (daemon owns the visible state;
+                    // shortcuts own the closed state).
                     #[cfg(target_os = "windows")]
                     {
-                        log::info!(
-                            "chords owned by the daemon hook stream (main={:?} prev={:?} next={:?}); global-shortcut plugin registration skipped to avoid double dispatch",
-                            settings.hotkey,
-                            settings.hotkey_prev,
-                            settings.hotkey_next
-                        );
-                        Vec::new()
+                        app.handle().plugin(
+                            tauri_plugin_global_shortcut::Builder::new()
+                                .with_handler(move |app, fired, event| {
+                                    log::debug!("shortcut handler fired: {fired:?} {event:?}");
+                                    if event.state()
+                                        != tauri_plugin_global_shortcut::ShortcutState::Pressed
+                                    {
+                                        return;
+                                    }
+                                    let visible = app
+                                        .get_webview_window("main")
+                                        .map(|w| w.is_visible().unwrap_or(false))
+                                        .unwrap_or(false);
+                                    if visible {
+                                        return;
+                                    }
+                                    let current = app.state::<settings::Settings>();
+                                    let role = resolve_role(&fired, &current);
+                                    if role == 255u8 {
+                                        return;
+                                    }
+                                    platform::dispatch_role(app, role, &overlay_visible, &paste_armed);
+                                })
+                                .build(),
+                        )?;
+                        let mut errors = Vec::new();
+                        for (shortcut, _) in &shortcuts {
+                            if let Err(e) = app.global_shortcut().register(shortcut.clone()) {
+                                errors.push(format!("{:?}: {e}", shortcut));
+                            }
+                        }
+                        errors
                     }
                 };
                 if register_errors.is_empty() {
@@ -882,7 +916,7 @@ pub fn run() {
                         settings.hotkey_next
                     );
                     }
-                    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+                    #[cfg(not(target_os = "linux"))]
                     log::info!(
                         "global shortcuts registered: main={:?} prev={:?} next={:?}",
                         settings.hotkey,
