@@ -168,7 +168,7 @@ $script:Results = New-Object System.Collections.Generic.List[object]
 function Record([string]$scenario, [bool]$pass, [string]$detail, [string[]]$shots = @()) {
   $script:Results.Add([pscustomobject]@{ scenario = $scenario; pass = $pass; detail = $detail; screenshots = $shots }) | Out-Null
   Write-Manifest
-  if ($pass) { Write-Host "e2e-windows: pass $scenario" } else { Write-Host "e2e-windows: FAIL $scenario: $detail" }
+  if ($pass) { Write-Host "e2e-windows: pass $scenario" } else { Write-Host "e2e-windows: FAIL ${scenario}: ${detail}" }
 }
 function Write-Manifest {
   # WinPS 5.1 Set-Content -Encoding UTF8 writes a BOM; write without one so

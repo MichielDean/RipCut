@@ -161,7 +161,7 @@ jobs:
       - name: runtime deps (linux - display, injection, clipboard, window manager)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y -qq xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
+          sudo apt-get install -y -qq xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
       - name: npm ci + tsc/vite build
         run: npm ci && npm run build
       - name: debug build (frontend embedded)

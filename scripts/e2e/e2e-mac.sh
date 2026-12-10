@@ -70,13 +70,43 @@ wait_for() {
 # ── TCC provisioning (runner images ship with SIP disabled) ─────────
 tcc_grant() { # tcc_grant <db-path> <service> <client> [indirect-bundle]
   local db="$1" service="$2" client="$3" indirect="${4:-}"
-  local eit="NULL" eic="'UNUSED'"
-  if [[ -n "$indirect" ]]; then
-    eit="0"; eic="'$indirect'"
-  fi
-  sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, policy_id, indirect_object_identifier_type, indirect_object_identifier, indirect_object_code_identity, flags, last_modified)
-    VALUES ('$service', '$client', 1, 2, 2, 1, X'', 2, $eit, $eic, NULL, 0, $TS);" 2>>"$WORK/tcc-errors.log" \
-    || echo "tcc insert failed for $service client=$client (see $WORK/tcc-errors.log)" >&2
+  [[ -f "$db" ]] || { echo "tcc: db missing: $db" >&2; return 1; }
+  # schema-drift safe: emit a value per detected column, matched by name
+  local values cols col
+  cols="$(sudo sqlite3 "$db" 'PRAGMA table_info(access);' 2>>"$WORK/tcc-errors.log" \
+    | cut -d'|' -f2 | grep -v '^$')"
+  [[ -n "$cols" ]] || { echo "tcc: cannot read columns of $db (see $WORK/tcc-errors.log)" >&2; return 1; }
+  values=""
+  for col in $cols; do
+    case "$col" in
+      service) values+=",'$service'" ;;
+      client) values+=",'$client'" ;;
+      client_type) values+=",1" ;;
+      auth_value) values+=",2" ;;
+      auth_reason) values+=",2" ;;
+      auth_version) values+=",1" ;;
+      csreq) values+=",NULL" ;;
+      policy_id) values+=",2" ;;
+      indirect_object_identifier_type)
+        values+=",$([[ -n "$indirect" ]] && echo 0 || echo NULL)" ;;
+      indirect_object_identifier)
+        if [[ -n "$indirect" ]]; then
+          values+=",'$indirect'"
+        else
+          values+=",'UNUSED'"
+        fi ;;
+      indirect_object_code_identity) values+=",NULL" ;;
+      flags) values+=",0" ;;
+      last_modified) values+=",$TS" ;;
+      boot_uuid) values+=",'00000000-0000-0000-0000-000000000000'" ;;
+      *) echo "tcc: unexpected column '$col' in $db — extend the mapper" >&2; return 1 ;;
+    esac
+  done
+  local out
+  out="$(sudo sqlite3 "$db" "INSERT OR REPLACE INTO access ($(echo "$cols" | paste -sd, -)) VALUES (${values#,});" 2>&1)" \
+    || { echo "tcc insert failed for $service client=$client: $out" >&2; return 1; }
+  sudo sqlite3 "$db" "SELECT service, client, auth_value FROM access WHERE service='$service';" \
+    | sed "s/^/tcc: /" >&2
 }
 
 provision_tcc() {

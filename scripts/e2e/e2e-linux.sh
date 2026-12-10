@@ -274,7 +274,9 @@ start_xvfb() {
     xdpyinfo >/dev/null 2>&1 && break
     sleep 0.25
   done
-  xdpyinfo >/dev/null 2>&1 || die "Xvfb did not come up"
+  # xdotool fallback: xdpyinfo may be absent even when the display is up
+  xdpyinfo >/dev/null 2>&1 || xdotool getdisplaygeometry >/dev/null 2>&1 || \
+    die "Xvfb did not come up"
   # A real window manager so global key grabs, focus return and the
   # overlay behave as in real use.
   openbox >/dev/null 2>&1 &
@@ -575,6 +577,8 @@ print(item if isinstance(item, str) else "")' "$(store_items | sed -n '3p')" 2>/
 for need in Xvfb xdotool xclip openbox import convert python3 dbus-run-session; do
   command -v "$need" >/dev/null || die "missing dependency: $need"
 done
+# display probe tool (x11-utils); xdotool covers the same check if absent
+command -v xdpyinfo >/dev/null || true
 python3 -c "import tkinter" 2>/dev/null || die "tkinter missing (apt install python3-tk)"
 
 rm -rf "$OUT" && mkdir -p "$OUT" "$OUT/work"
