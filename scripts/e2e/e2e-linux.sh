@@ -50,7 +50,7 @@ write_manifest() {
   python3 - "$RESULTS_TSV" "$OUT/e2e-result.json" "$os_name" <<'PY'
 import csv, json, sys, base64
 tsv, out, os_name = sys.argv[1], sys.argv[2], sys.argv[3]
-rows = list(csv.reader(open(tsv, delimiter="\t")))
+rows = list(csv.reader(open(tsv), delimiter="\t"))
 manifest = {"os": os_name, "scenarios": [
     {"scenario": r[0], "pass": r[1] == "pass", "detail": r[2],
      "screenshots": r[3].split(",") if len(r) > 3 and r[3] else []}
@@ -124,15 +124,19 @@ print(cnt)
 PY
 }
 
-wait_for() { # wait_for <seconds> <command...> — retry until it exits 0
+wait_for() { # wait_for <seconds> <function-name...> — retry until it exits 0
   local timeout="$1"; shift
   local deadline=$((SECONDS + timeout))
   while (( SECONDS < deadline )); do
-    "$@" >/dev/null 2>&1 && return 0
+    if "$@"; then
+      return 0
+    fi
     sleep 0.5
   done
   return 1
 }
+
+app_ready() { [[ -s "$SETTINGS" ]]; }
 
 wait_front_text() { # bounded poll until the newest history item is the given text
   local text="$1" timeout="${2:-$APP_TIMEOUT}"
@@ -161,7 +165,9 @@ bezel_active_name() { xdotool getactivewindow getwindowname 2>/dev/null; }
 
 # ── paste target (real foreground app: a Tk text window) ────────────
 TARGET_PY="$WORK/paste-target.py"
-cat > "$TARGET_PY" <<'PY'
+
+write_target_script() {
+  cat > "$TARGET_PY" <<'PY'
 import subprocess
 import tkinter as tk
 
@@ -171,9 +177,15 @@ root.geometry("420x220+100+120")
 text = tk.Text(root, font=("DejaVu Sans", 12))
 text.pack(fill="both", expand=True)
 text.insert("1.0", "start")
+text.mark_set("insert", "end")
+
+def to_end(_event=None):
+    text.mark_set("insert", "end")
+    return None
 
 def select_all(event):
     text.tag_add("sel", "1.0", "end-1c")
+    return "break"
 
 def copy_sel(event):
     content = text.get("1.0", "end-1c")
@@ -182,20 +194,23 @@ def copy_sel(event):
 
 def clear_buf(event):
     text.delete("1.0", "end")
+    text.mark_set("insert", "end")
     return "break"
 
+root.bind("<FocusIn>", to_end)
 root.bind("<Control-slash>", select_all)
-root.bind("<Control-c>", copy_sel)
 root.bind("<Control-a>", select_all)
+root.bind("<Control-c>", copy_sel)
 root.bind("<Control-C>", copy_sel)
-root.bind("<Control-minus>", clear_buf)   # xdotool uses minus for '-'
 root.bind("<F2>", clear_buf)
 root.focus_force()
 text.focus_set()
 root.mainloop()
 PY
+}
 
 start_target() {
+  write_target_script
   python3 "$TARGET_PY" >/dev/null 2>&1 &
   PY_TARGET_PID=$!
   sleep 1
@@ -237,17 +252,26 @@ cleanup() {
   [[ -n "$PY_TARGET_PID" ]] && kill "$PY_TARGET_PID" >/dev/null 2>&1
   [[ -n "$XVFB_PID" ]] && kill "$XVFB_PID" >/dev/null 2>&1
   wait 2>/dev/null
+  # the app runs under dbus-run-session; nothing may outlive the job
+  pkill -f "$APP" >/dev/null 2>&1
 }
 trap cleanup EXIT
 
 start_xvfb() {
+  # a pre-existing socket means the display is already owned by another
+  # session — taking it over would make every probe hit the wrong display
+  [[ -e "/tmp/.X11-unix/X${DISPLAY_N#:}" ]] && \
+    die "display $DISPLAY_N already in use; pick another with E2E_DISPLAY"
   Xvfb "$DISPLAY_N" -screen 0 1280x800x24 >/dev/null 2>&1 &
   XVFB_PID=$!
+  local i
+  # the socket file appears before connections are served: wait for a
+  # real server connection, not just the file
   for i in {1..40}; do
-    [[ -e /tmp/.X11-unix/X99 ]] && break
+    xdpyinfo >/dev/null 2>&1 && break
     sleep 0.25
   done
-  [[ -e /tmp/.X11-unix/X99 ]] || die "Xvfb did not come up"
+  xdpyinfo >/dev/null 2>&1 || die "Xvfb did not come up"
   # A real window manager so global key grabs, focus return and the
   # overlay behave as in real use.
   openbox >/dev/null 2>&1 &
@@ -277,25 +301,37 @@ start_app() {
   dbus-run-session -- "$APP" > "$WORK/app-stdout.log" 2>&1 &
   APP_PID=$!
   # ready when the app itself has (re)written settings.json
-  wait_for "$APP_TIMEOUT" [[ -s "$SETTINGS" ]] || { cat "$WORK/app-stdout.log"; die "app never became ready (settings.json)"; }
+  wait_for "$APP_TIMEOUT" app_ready || { cat "$WORK/app-stdout.log"; die "app never became ready (settings.json)"; }
   sleep 1.5
 }
 
 kill_app() {
   [[ -n "$APP_PID" ]] && { kill "$APP_PID" >/dev/null 2>&1; wait "$APP_PID" 2>/dev/null; APP_PID=""; }
+  sleep 0.5
+  # dbus-run-session's child ripcut may outlive its parent — kill it by
+  # name too, or a second launch shares the store with a zombie
+  pkill -f "$APP" >/dev/null 2>&1
   sleep 1
 }
 
 # ── scenario implementations ─────────────────────────────────────────
 
 scenario_capture_text() {
-  local text="e2e-alpha-$RANDOM$RANDOM"
+  # two distinctive texts: the "aabb" seed doubles as the search
+  # scenario's query hit and the "beta" seed gives the walk something to
+  # step to
+  local text="e2e-aabb-alpha-$RANDOM$RANDOM"
+  local beta="e2e-beta-$RANDOM$RANDOM"
   clip_write_text "$text"
   if wait_front_text "$text" 30; then
-    record "capture-text" pass "system copy reached stores.json: $text (front)"
+    record "capture-text" pass "system copies reached stores.json: $text (and a second seed)"
   else
     record "capture-text" fail "text never appeared at the front of stores.json; front=$(store_front_text)"
+    return 0
   fi
+  clip_write_text "$beta"
+  wait_front_text "$beta" 30 && record "capture-order" pass "second seed captured: newest-first order confirmed" \
+    || record "capture-order" fail "second seed never captured (front=$(store_front_text))"
 }
 
 scenario_bezel_open() {
@@ -317,10 +353,16 @@ scenario_walk() {
   focus_target
   reset_target
   # expected: one Left = the second-newest persisted item
-  local expected
-  expected="$(store_items | sed -n '2p')"
-  local expected_text
-  expected_text="$(python3 -c 'import json,sys;print(json.loads(sys.argv[1]))' "$expected" 2>/dev/null)"
+  local expected_text="" expected_json
+  expected_json="$(store_items | sed -n '2p')"
+  expected_text="$(python3 -c 'import json,sys
+v = sys.argv[1].strip()
+item = json.loads(v) if v else ""
+print(item if isinstance(item, str) else "")' "$expected_json" 2>/dev/null)"
+  if [[ -z "$expected_text" ]]; then
+    record "walk-prev-paste" fail "store lacks a text item at position 2"
+    xdotool key Escape 2>/dev/null; return 0
+  fi
   chord_open
   sleep 0.8
   shot "bezel-walk.png"
@@ -378,18 +420,30 @@ PY
 scenario_round_trip() {
   focus_target
   reset_target
+  # put unrelated content on the clipboard first: the bridge's clipboard
+  # write below must visibly change it
+  clip_write_text "e2e-pre-trip-$RANDOM"
+  sleep 2.5
   local expected_text
-  expected_text="$(store_front_text)"
-  clip_write_text "e2e-pre-trip-$RANDOM"   # non-front content in the buffer first
+  expected_text="$(store_items | sed -n '2p' | python3 -c 'import json,sys
+v = sys.stdin.read().strip()
+item = json.loads(v) if v else ""
+print(item if isinstance(item, str) else "")' 2>/dev/null)"
+  if [[ -z "$expected_text" ]]; then
+    record "paste-back-roundtrip" fail "store lacks a text item at position 2"
+    xdotool key Escape 2>/dev/null; return 0
+  fi
   chord_open
   sleep 0.8
+  xdotool key 1      # jump to position 1: the pre-trip copy is now front
+  sleep 0.5
   xdotool key Return
   sleep 2.5
   local got clip
   got="$(readback_target)"
   clip="$(clip_read_text)"
   if [[ "$got" == "$expected_text" && "$clip" == "$expected_text" ]]; then
-    record "paste-back-roundtrip" pass "bezel item '$expected_text' written to the clipboard and read back from the foreground target"
+    record "paste-back-roundtrip" pass "bezel item '$expected_text' written to the clipboard (buffer held pre-trip text before) and read back from the foreground target"
   else
     record "paste-back-roundtrip" fail "clipboard '$(printf '%s' "$clip" | head -c 60)' / readback '$(printf '%s' "$got" | head -c 120)', wanted '$expected_text'"
   fi
@@ -466,6 +520,9 @@ scenario_self_paste_guard() {
   # the front, and here it must not.
   kill_app
   write_settings 8 false
+  # the clipboard may still hold phase-1 leftovers (e.g. an image): put
+  # harmless text there so the fresh app's first capture is not an image
+  clip_write_text "e2e-phase2-reset"
   rm -f "$STORE"
   start_app
   clip_write_text "e2e-selfp-a"; sleep 1.2
@@ -478,19 +535,30 @@ scenario_self_paste_guard() {
   reset_target
   chord_open
   sleep 0.8
-  xdotool key 2      # jump to position 2 → "e2e-selfp-c"
+  xdotool key 2      # jump to position 2 → the third-newest item ("e2e-selfp-b")
   sleep 0.5
   xdotool key Return
   sleep 3            # the 1.5 s self-paste window fully elapses
-  local got front
-  got="$(readback_target)"
+  # 1) passive first: clipboard now holds the paste
+  # 1) passive first: clipboard now holds the paste
+  local clip front cnt expected_text
+  expected_text="$(python3 -c 'import json,sys
+v = sys.argv[1].strip()
+item = json.loads(v) if v else ""
+print(item if isinstance(item, str) else "")' "$(store_items | sed -n '3p')" 2>/dev/null)"
+  clip="$(clip_read_text)"
+  # 2) the store, read BEFORE any readback copy pollutes it
   front="$(store_front_text)"
-  local cnt
-  cnt="$(store_count_of 'e2e-selfp-c')"
-  if [[ "$got" == "e2e-selfp-c" && "$front" == "e2e-selfp-d" && "$cnt" == 1 && "$(store_len)" == 4 ]]; then
-    record "self-paste-guard" pass "pasted 'e2e-selfp-c' confirmed in the target; history stayed [d,c,b,a] — the app's own paste was not re-captured"
+  cnt="$(store_count_of "$expected_text")"
+  # 3) then the foreground proof (this write may legitimately be captured
+  #    by the watcher — the guard assertion above is already decided)
+  local got
+  got="$(readback_target)"
+  if [[ "$clip" == "$expected_text" && "$got" == "$expected_text" \
+        && "$front" == "e2e-selfp-d" && "$cnt" == 1 && "$(store_len)" == 5 ]]; then
+    record "self-paste-guard" pass "pasted '$expected_text' confirmed in the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)"
   else
-    record "self-paste-guard" fail "readback '$got', front='$front', count_of_c=$cnt, len=$(store_len)"
+    record "self-paste-guard" fail "clipped='$clip', readback '$got', front='$front', count_of_item=$cnt, len=$(store_len)"
   fi
   xdotool key Escape 2>/dev/null || true
 }
@@ -502,7 +570,8 @@ for need in Xvfb xdotool xclip openbox import convert python3 dbus-run-session; 
 done
 python3 -c "import tkinter" 2>/dev/null || die "tkinter missing (apt install python3-tk)"
 
-rm -rf "$OUT" && mkdir -p "$OUT"
+rm -rf "$OUT" && mkdir -p "$OUT" "$OUT/work"
+: > "$RESULTS_TSV"
 rm -rf "$XDG_DATA_HOME" "$XDG_CONFIG_HOME"
 mkdir -p "$APP_DATA" "$APP_CONFIG"
 

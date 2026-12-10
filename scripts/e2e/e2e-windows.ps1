@@ -120,6 +120,7 @@ function Send-Tap([ushort]$vk) {
 # modifiers stay held, then release Ctrl → paste. Release order mirrors a
 # human hand: v taps inside the hold, ctrl up first, shift up after.
 function Open-Bezel {
+  Send-KeyUp 0x11; Send-KeyUp 0x10     # defensive: no stale modifiers from a failed prior beat
   Send-KeyDown 0x11; Send-KeyDown 0x10; Start-Sleep -Milliseconds 120
   Send-Tap 0x56
   Start-Sleep -Milliseconds 500
@@ -252,12 +253,18 @@ function Bezel-Visible {
 }
 
 function Scenario-CaptureText {
-  $text = "e2e-alpha-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+  $text = "e2e-aabb-alpha-$([guid]::NewGuid().ToString('N').Substring(0,8))"
   Set-ClipText $text
-  if (Wait-FrontText $text 40) {
-    Record "capture-text" $true "clipboard write captured at the front of stores.json: $text"
-  } else {
+  if (-not (Wait-FrontText $text 40)) {
     Record "capture-text" $false "clipboard text never reached stores.json; front=$(Front-Item)"
+    return
+  }
+  $text2 = "e2e-beta-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+  Set-ClipText $text2
+  if (Wait-FrontText $text2 40) {
+    Record "capture-order" $true "both copies captured newest-first: $text2 (front), $text (behind it)"
+  } else {
+    Record "capture-order" $false "second copy never captured; front=$(Front-Item)"
   }
 }
 
@@ -332,17 +339,23 @@ function Scenario-SearchPaste {
 
 function Scenario-RoundTrip {
   Reset-Notepad
-  $expected = Front-Item
-  if ($expected -isnot [string]) { Record "paste-back-roundtrip" $false "no text item at the front"; return }
-  Set-ClipText "e2e-pre-trip-$($expected.Length)"   # buffer must not already hold the answer
+  # unrelated content on the clipboard first: the bridge's clipboard write
+  # below must visibly change it
+  Set-ClipText "e2e-pre-trip"
+  Start-Sleep -Seconds (2.0)
+  $storeState = Read-Store
+  $expected = $storeState.history[1]
+  if ($expected -isnot [string]) { Record "paste-back-roundtrip" $false "store lacks a text item at position 2"; return }
   Open-Bezel
   Start-Sleep -Milliseconds 400
-  Close-Chord
+  Send-Tap 0x31                       # jump to position 1: pre-trip is now front
+  Start-Sleep -Milliseconds 400
+  Close-Chord                         # release-to-paste
   Start-Sleep -Seconds 2.5
   $clip = Get-ClipText
   $got = Invoke-Readback
   if ($clip -eq $expected -and $got -eq $expected) {
-    Record "paste-back-roundtrip" $true "bezel item '$expected' written to the clipboard and read back out of Notepad"
+    Record "paste-back-roundtrip" $true "bezel item '$expected' written to the clipboard (buffer held pre-trip text before) and read back out of Notepad"
   } else {
     Record "paste-back-roundtrip" $false "clipboard '$clip' / Notepad '$got', wanted '$expected'"
   }
@@ -410,6 +423,8 @@ function Scenario-Image {
 function Scenario-SelfPasteGuard {
   Stop-App
   Write-Settings 8 $false
+  # clear any phase-1 image left on the clipboard before the fresh app starts
+  Set-ClipText "e2e-phase2-reset"
   Start-App
   foreach ($t in @("a", "b", "c", "d")) {
     Set-ClipText "e2e-selfp-$t"
@@ -417,22 +432,29 @@ function Scenario-SelfPasteGuard {
   }
   if (-not (Wait-FrontText "e2e-selfp-d" 30)) {
     Record "self-paste-guard" $false "setup: d never captured (front=$(Front-Item))"; return
-  }
-  Reset-Notepad
+  }  Reset-Notepad
   Open-Bezel
   Start-Sleep -Milliseconds 400
-  Send-Tap $VK_2                       # jump to position 2 -> "e2e-selfp-c"
+  Send-Tap $VK_2                       # jump to position 2 -> the third-newest item
   Start-Sleep -Milliseconds 400
   [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
   Start-Sleep -Seconds 3               # the 1.5 s self-paste window fully elapses
   Close-Chord                          # modifiers were never released: paste-safe now
-  $got = Invoke-Readback
+  Start-Sleep -Seconds 2               # the 1.5 s self-paste window fully elapses
+  # 1) passive first (Get-Clipboard does not change ownership)
+  $clip = Get-ClipText
+  $storeState = Read-Store
+  $expected = $storeState.history[2]
+  if ($expected -isnot [string]) { Record "self-paste-guard" $false "store lacks a text item at position 3"; return }
   $front = Front-Item
-  $countC = @((Read-Store).history | Where-Object { $_ -eq "e2e-selfp-c" }).Count
-  if ($got -eq "e2e-selfp-c" -and $front -eq "e2e-selfp-d" -and $countC -eq 1) {
-    Record "self-paste-guard" $true "pasted 'e2e-selfp-c' into Notepad; history stayed [d,c,b,a] — the app's own paste was not re-captured"
+  $count = @($storeState.history | Where-Object { $_ -eq $expected }).Count
+  $len = $storeState.history.Count
+  # 2) then the readback proof (this copy may be captured — the assertion above is decided)
+  $got = Invoke-Readback
+  if ($clip -eq $expected -and $got -eq $expected -and $front -eq "e2e-selfp-d" -and $count -eq 1 -and $len -eq 5) {
+    Record "self-paste-guard" $true "pasted '$expected' into Notepad; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)"
   } else {
-    Record "self-paste-guard" $false "Notepad '$got', front=$front, occurrences=$countC"
+    Record "self-paste-guard" $false "clipboard '$clip', Notepad '$got', front=$front, occurrences=$count, len=$len"
   }
 }
 

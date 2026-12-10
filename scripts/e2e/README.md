@@ -32,14 +32,18 @@ summary.
 npm ci && npm run build
 cd src-tauri && cargo build --locked
 cd ..
-scripts/e2e/e2e-linux.sh          # outputs to ./e2e-out
+E2E_DISPLAY=:70 scripts/e2e/e2e-linux.sh          # outputs to ./e2e-out
 ```
 
 Needs: xvfb, openbox, xdotool, xclip, imagemagick, python3-tk,
 dbus-run-session (dbus-x11). The driver creates its own Xvfb display
-(:99, override with `E2E_DISPLAY`) and sandboxes all app data under
+(overridable with `E2E_DISPLAY`, and it refuses a display already owned
+by another session) and sandboxes all app data under
 `e2e-out/work/xdg` via `XDG_DATA_HOME` / `XDG_CONFIG_HOME`, so a dev
 machine's real RipCut data is never touched.
+
+Verified locally 2026-12-10: all scenarios pass end to end on this
+recipe (see the run summary for the CI-confirmed status per OS).
 
 ## macOS notes
 

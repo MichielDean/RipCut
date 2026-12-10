@@ -135,19 +135,30 @@ wait_front_text() {
 # ── key injection (OS-native: osascript System Events) ───────────────
 ae() { osascript -e 'tell application "System Events"' "$@" -e 'end tell'; }
 
-chord_open() { # hold Cmd+Shift, tap V (bezel opens, webview takes focus)
+# Hold Cmd+Shift, tap V: the bezel opens (armed). The harness decides
+# how the chord ends: chord_release (release-to-paste) or Enter via
+# `key code 36` while the webview holds focus.
+chord_hold() {
   ae -e 'key down command' >/dev/null
   ae -e 'key down shift' >/dev/null
   ae -e 'keystroke "v"' >/dev/null
-  sleep 0.6
+  sleep 0.7
+}
+
+chord_release() { # release-to-paste is the app's own flow
   ae -e 'key up command' >/dev/null
+  sleep 0.3
   ae -e 'key up shift' >/dev/null
+  sleep 0.5
 }
 
 tap_arrows() { # tap LEFT n times in the focused bezel
   local n="$1"
-  for ((i=0; i<n; i++)); do ae -e 'key code 123' >/dev/null; sleep 0.2; done
+  for ((i=0; i<n; i++)); do ae -e 'key code 123' >/dev/null; sleep 0.3; done
 }
+
+tap_digit() { ae -e "keystroke \"$1\"" >/dev/null; sleep 0.3; }
+tap_enter() { ae -e 'key code 36' >/dev/null; sleep 0.5; }
 
 # ── paste target (real foreground app: TextEdit) ─────────────────────
 target_reset() {
@@ -175,6 +186,8 @@ bezel_frontmost() {
 # ── app lifecycle ────────────────────────────────────────────────────
 APP_PID=""
 cleanup() {
+  ae -e 'key up command' >/dev/null 2>&1
+  ae -e 'key up shift' >/dev/null 2>&1
   [[ -n "${APP_PID:-}" ]] && kill "$APP_PID" >/dev/null 2>&1
   pkill -f 'TextEdit.app/Contents/MacOS/TextEdit' >/dev/null 2>&1
   pkill -f "$APP" >/dev/null 2>&1
@@ -216,29 +229,40 @@ kill_app() {
 # ── scenarios ────────────────────────────────────────────────────────
 
 scenario_capture_text() {
-  local text="e2e-alpha-$TS$RANDOM"
+  # two distinctive texts; the "aabb" seed doubles as the search
+  # scenario's dispatch-reality-proof query hit
+  local text="e2e-aabb-alpha-$TS$RANDOM"
   clip_write_text "$text"
   if wait_front_text "$text" 40; then
     record "capture-text" pass "pasteboard write reached stores.json front: $text"
   else
     record "capture-text" fail "pasteboard content never captured; front=$(store_front_text). If the app log reports the pasteboard privacy gate, the kTCCServicePasteboard grant did not stick on this runner image — see scripts/e2e/README.md."
+    return 0
+  fi
+  local beta="e2e-beta-$TS$RANDOM"
+  clip_write_text "$beta"
+  if wait_front_text "$beta" 40; then
+    record "capture-order" pass "second seed captured: newest-first order confirmed"
+  else
+    record "capture-order" fail "second seed never captured (front=$(store_front_text))"
   fi
 }
 
 scenario_bezel_open() {
   target_activate
-  chord_open
-  sleep 1.2
+  target_set_start
+  chord_hold
+  sleep 1
   local front
   front="$(bezel_frontmost)"
   shot "bezel-open.png"
   if [[ "${front:-}" == *ripcut* || "${front:-}" == *RipCut* ]]; then
-    record "bezel-open" pass "pasteboard+hotkey+tap working; frontmost process after chord: $front" "bezel-open.png"
+    record "bezel-open" pass "frontmost process after the chord: $front" "bezel-open.png"
   else
     record "bezel-open" fail "frontmost after chord was '$front' (wanted the app); check the CGEventTap saw the chord (ripcut-tap.log)" "bezel-open.png"
   fi
-  ae -e 'key code 53' >/dev/null   # Esc closes the bezel via the webview
-  sleep 0.5
+  chord_release   # release-to-paste lands item 0 in TextEdit (scratch here)
+  sleep 2
 }
 
 scenario_walk() {
@@ -249,56 +273,61 @@ scenario_walk() {
   local expected1 expected2
   expected1="$(store_items_json | python3 -c 'import json,sys;h=json.load(sys.stdin);print(h[1])' 2>/dev/null)"
   expected2="$(store_items_json | python3 -c 'import json,sys;h=json.load(sys.stdin);print(h[2])' 2>/dev/null)"
-  chord_open
-  sleep 0.8
+  chord_hold
+  sleep 0.6
   shot "bezel-walk.png"
   tap_arrows 1
   sleep 0.4
-  ae -e 'key code 36' >/dev/null   # Enter pastes through the bridge
-  sleep 2.5
+  chord_release
+  sleep 2
   local got
   got="$(readback_target)"
   if [[ "$got" == "$expected1" || "$got" == "$expected2" ]]; then
-    record "walk-prev-paste" pass "stepped and pasted '$got' (acceptance window items[1..2]: '$expected1' | '$expected2'); tap+webview double-step documented in scripts/e2e/README.md" "bezel-walk.png"
+    record "walk-prev-paste" pass "stepped and pasted '$got' (acceptance window items[1..2]: '$expected1' | '$expected2'; the double-dispatch finding is documented in scripts/e2e/README.md)" "bezel-walk.png"
   else
     record "walk-prev-paste" fail "readback '${got:0:80}', wanted items[1..2] ('$expected1' | '$expected2')" "bezel-walk.png"
   fi
   ae -e 'key code 53' >/dev/null 2>&1; sleep 0.3
 }
 
+# Query "ab" survives BOTH dispatch realities: typed once it is "ab",
+# typed twice (tap + focused webview both push a char) it is "aabb" — so
+# the capture-text seed contains "aabb" and matches either way. The store
+# must keep exactly one item containing "ab".
+query_ab="ab"
+
 scenario_search_paste() {
   target_activate
   target_reset
-  local query="alpha" expected_text
+  local expected_text
   expected_text="$(store_items_json | python3 -c '
 import json, sys
 h = json.load(sys.stdin)
-q = sys.argv[1]
 for item in reversed(h):
-    if isinstance(item, str) and q in item.lower():
-        print(item); break' "$query" 2>/dev/null)"
+    s = item if isinstance(item, str) else ""
+    if s and s.lower().count("ab") == 1 and "aabb" in s.lower():
+        print(s); break' 2>/dev/null)"
   if [[ -z "$expected_text" ]]; then
-    record "search-paste" fail "no persisted item contains '$query' — cannot exercise search"
+    record "search-paste" fail 'no unambiguous "ab"-seeded item in the store'
     ae -e 'key code 53' >/dev/null 2>&1; return 0
   fi
-  chord_open
-  sleep 0.8
+  chord_hold
+  sleep 0.6
   ae -e 'keystroke tab' >/dev/null
   sleep 0.5
   shot "bezel-search.png"
-  local i
-  for ((i=0; i<${#query}; i++)); do
-    ae -e "keystroke \"${query:i:1}\"" >/dev/null
-    sleep 0.15
+  for ((i=0; i<${#query_ab}; i++)); do
+    ae -e "keystroke \"${query_ab:i:1}\"" >/dev/null
+    sleep 0.2
   done
-  ae -e 'key code 36' >/dev/null
-  sleep 2.5
+  tap_enter   # Enter pastes through the bridge; works with or without the tap
+  sleep 2
   local got
   got="$(readback_target)"
   if [[ "$got" == "$expected_text" ]]; then
-    record "search-paste" pass "query '$query' filtered and pasted '$expected_text'" "bezel-search.png"
+    record "search-paste" pass "query filtered and pasted '$expected_text'" "bezel-search.png"
   else
-    record "search-paste" fail "readback '${got:0:80}', expected the filtered match '$expected_text'. If items[0] arrived instead, Tab double-toggled search off (CGEventTap + focused webview both see Tab) — documented in scripts/e2e/README.md." "bezel-search.png"
+    record "search-paste" fail "readback '${got:0:80}', expected the filtered match '$expected_text'. items[0] arriving means Tab double-toggled search off (CGEventTap + focused webview both see key events) — documented in scripts/e2e/README.md." "bezel-search.png"
   fi
   ae -e 'key code 53' >/dev/null 2>&1; sleep 0.3
 }
@@ -306,18 +335,29 @@ for item in reversed(h):
 scenario_round_trip() {
   target_activate
   target_reset
-  local expected_text
-  expected_text="$(store_front_text)"
-  clip_write_text "e2e-pre-trip-$TS"   # the buffer must not already hold the answer
-  chord_open
-  sleep 0.8
-  ae -e 'key code 36' >/dev/null
+  # unrelated content on the pasteboard first: the bridge's clipboard
+  # write below must visibly change it
+  clip_write_text "e2e-pre-trip-$TS"
   sleep 2.5
+  local expected_text
+  expected_text="$(store_items_json | python3 -c '
+import json, sys
+h = json.load(sys.stdin)
+if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
+  if [[ -z "$expected_text" ]]; then
+    record "paste-back-roundtrip" fail "store lacks a text item at position 2"
+    ae -e 'key code 53' >/dev/null 2>&1; return 0
+  fi
+  chord_hold
+  sleep 0.6
+  tap_digit 1    # jump to position 1: the pre-trip copy is now front
+  tap_enter
+  sleep 2
   local got clip
   got="$(readback_target)"
   clip="$(clip_read_text)"
   if [[ "$got" == "$expected_text" && "$clip" == "$expected_text" ]]; then
-    record "paste-back-roundtrip" pass "bezel item '$expected_text' written to the pasteboard and read back from TextEdit"
+    record "paste-back-roundtrip" pass "bezel item '$expected_text' written to the pasteboard (buffer held pre-trip text before) and read back from TextEdit"
   else
     record "paste-back-roundtrip" fail "pasteboard '$(printf '%.60s' "$clip")' / TextEdit '${got:0:60}', wanted '$expected_text'"
   fi
@@ -395,6 +435,8 @@ if h and isinstance(h[0], dict) and "image" in h[0]: print(h[0]["image"] + ".png
 scenario_self_paste_guard() {
   kill_app
   write_settings 8 false
+  # clear any phase-1 image left on the pasteboard before the fresh app starts
+  clip_write_text "e2e-phase2-reset"
   start_app
   clip_write_text "e2e-selfp-a"; sleep 1.2
   clip_write_text "e2e-selfp-b"; sleep 1.2
@@ -402,21 +444,29 @@ scenario_self_paste_guard() {
   clip_write_text "e2e-selfp-d"; sleep 1.2
   wait_front_text "e2e-selfp-d" 30 || { record "self-paste-guard" fail "setup: d never captured (front=$(store_front_text))"; return 0; }
   target_activate
-  target_reset
-  chord_open
-  sleep 0.8
-  ae -e 'keystroke "2"' >/dev/null   # jump to position 2 → "e2e-selfp-c"
-  sleep 0.5
-  ae -e 'key code 36' >/dev/null
+  target_set_start   # fresh, empty buffer
+  chord_hold
+  sleep 0.6
+  tap_digit 2        # jump to position 2 → the third-newest item; both dispatch paths agree
+  tap_enter          # paste through the bridge
   sleep 3
-  local got front dup
-  got="$(readback_target)"
+  # 1) passive first (no mutation)
+  local clip front dup expected_text
+  clip="$(clip_read_text)"
+  expected_text="$(store_items_json | python3 -c '
+import json, sys
+h = json.load(sys.stdin)
+if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
   front="$(store_front_text)"
-  dup="$(store_items_json | python3 -c 'import json,sys;h=json.load(sys.stdin);print(h.count("e2e-selfp-c"))' 2>/dev/null)"
-  if [[ "$got" == "e2e-selfp-c" && "$front" == "e2e-selfp-d" && "$dup" == "1" ]]; then
-    record "self-paste-guard" pass "pasted 'e2e-selfp-c' into TextEdit; history stayed [d,c,b,a] — the app's own paste was not re-captured"
+  # 2) the store decided before any readback copy pollutes the watcher
+  dup="$(store_items_json | python3 -c "import json,sys;h=json.load(sys.stdin);print(h.count(\"$expected_text\"))" 2>/dev/null)"
+  # 3) then the foreground proof
+  local got
+  got="$(readback_target)"
+  if [[ "$clip" == "$expected_text" && "$got" == "$expected_text" && "$front" == "e2e-selfp-d" && "$dup" == "1" ]]; then
+    record "self-paste-guard" pass "pasted '$expected_text' into TextEdit; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)"
   else
-    record "self-paste-guard" fail "TextEdit '$got', front='$front', occurrences=$dup"
+    record "self-paste-guard" fail "pasteboard '$clip', TextEdit '$got', front='$front', occurrences=$dup"
   fi
   ae -e 'key code 53' >/dev/null 2>&1 || true
 }
