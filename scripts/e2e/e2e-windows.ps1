@@ -1,4 +1,4 @@
-# e2e-windows.ps1 — full-chain end-to-end suite on a real Windows session.
+# e2e-windows.ps1 -- full-chain end-to-end suite on a real Windows session.
 #
 # All assertions come from externally observable state: the real system
 # clipboard (Get/Set-Clipboard), the app's own on-disk store
@@ -11,7 +11,7 @@
 #   - the daemon LL-hook stream owns the bezel keys while visible;
 #   - the global-shortcut plugin owns the closed-state opener;
 #   - releasing Ctrl (when the hotkey carries Ctrl) pastes whatever is
-#     selected — so hold Ctrl+Shift through open + walk, then release.
+#     selected -- so hold Ctrl+Shift through open + walk, then release.
 #
 # Output: <out>\e2e-result.json + PNGs; nonzero exit on any failure;
 # the app and Notepad are killed in the finally block.
@@ -117,7 +117,7 @@ function Send-Tap([ushort]$vk) {
 
 # hold ctrl+shift, tap V (bezel opens; Notepad's foreground window is
 # captured by the app for the later paste), optional bezel keys while the
-# modifiers stay held, then release Ctrl → paste. Release order mirrors a
+# modifiers stay held, then release Ctrl -> paste. Release order mirrors a
 # human hand: v taps inside the hold, ctrl up first, shift up after.
 function Open-Bezel {
   Send-KeyUp 0x11; Send-KeyUp 0x10     # defensive: no stale modifiers from a failed prior beat
@@ -135,7 +135,7 @@ $VK_RETURN= [ushort]0x0D
 $VK_ESC   = [ushort]0x1B
 $VK_2     = [ushort]0x32
 
-# ── clipboard (real system clipboard) ────────────────────────────────
+# -- clipboard (real system clipboard) --------------------------------
 function Set-ClipText([string]$text) {
   [System.Windows.Forms.Clipboard]::Clear()
   Start-Sleep -Milliseconds 200
@@ -144,7 +144,7 @@ function Set-ClipText([string]$text) {
 }
 function Get-ClipText { [string][System.Windows.Forms.Clipboard]::GetText() }
 
-# ── the app's own store (as persisted, JSON) ─────────────────────────
+# -- the app's own store (as persisted, JSON) -------------------------
 function Read-Store {
   try { return (Get-Content $store -Raw -ErrorAction Stop | ConvertFrom-Json) } catch { return $null }
 }
@@ -163,7 +163,7 @@ function Wait-FrontText([string]$text, [int]$secs = 30) {
   return $false
 }
 
-# ── results manifest ─────────────────────────────────────────────────
+# -- results manifest -------------------------------------------------
 $script:Results = New-Object System.Collections.Generic.List[object]
 function Record([string]$scenario, [bool]$pass, [string]$detail, [string[]]$shots = @()) {
   $script:Results.Add([pscustomobject]@{ scenario = $scenario; pass = $pass; detail = $detail; screenshots = $shots }) | Out-Null
@@ -283,7 +283,7 @@ function Scenario-BezelOpen {
   if ($visible) {
     Record "bezel-open" $true "a visible RipCut window was enumerated right after the chord (SendInput chord seen by the global-shortcut layer)" "bezel-open.png"
   } else {
-    Record "bezel-open" $false "no visible RipCut window after the chord — the opener hotkey never fired" "bezel-open.png"
+    Record "bezel-open" $false "no visible RipCut window after the chord -- the opener hotkey never fired" "bezel-open.png"
   }
 }
 
@@ -326,7 +326,7 @@ function Scenario-SearchPaste {
   Close-Chord                          # releasing ctrl+shift is now paste-safe
   Start-Sleep -Milliseconds 200
   Take-Shot "bezel-search.png"
-  # typed chars also land in focused Notepad (scratch pollution) — the
+  # typed chars also land in focused Notepad (scratch pollution) -- the
   # assertion reads Notepad's end-of-buffer paste, so prefix typing is fine
   [System.Windows.Forms.SendKeys]::SendWait($query)
   Start-Sleep -Milliseconds 500
@@ -453,7 +453,7 @@ function Scenario-SelfPasteGuard {
   $front = Front-Item
   $count = @($storeState.history | Where-Object { $_ -eq $expected }).Count
   $len = $storeState.history.Count
-  # 2) then the readback proof (this copy may be captured — the assertion above is decided)
+  # 2) then the readback proof (this copy may be captured -- the assertion above is decided)
   $got = Invoke-Readback
   if ($clip -eq $expected -and $got -eq $expected -and $front -eq "e2e-selfp-d" -and $count -eq 1 -and $len -eq 5) {
     Record "self-paste-guard" $true "pasted '$expected' into Notepad; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)"
@@ -462,7 +462,7 @@ function Scenario-SelfPasteGuard {
   }
 }
 
-# ── main ──────────────────────────────────────────────────────────────
+# -- main --------------------------------------------------------------
 if (-not (Test-Path $app)) { throw "app binary missing: $app (build first: npm run build; cargo build in src-tauri)" }
 try { New-Item -ItemType Directory -Force -Path $out, $appData | Out-Null } catch {}
 

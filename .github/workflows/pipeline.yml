@@ -172,7 +172,9 @@ jobs:
         run: scripts/e2e/e2e-linux.sh
       - name: run full-chain e2e (windows)
         if: runner.os == 'Windows'
-        shell: powershell
+        # pwsh (7) is preinstalled on runners; powershell 5.1's parser
+        # rejects the file on constructs 7 accepts — parse locally with 7
+        shell: pwsh
         run: scripts/e2e/e2e-windows.ps1
       - name: run full-chain e2e (macos)
         if: runner.os == 'macOS'
