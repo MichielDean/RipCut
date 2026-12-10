@@ -13,8 +13,8 @@ mod win_impl {
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, SetWindowsHookExW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
-        KBDLLHOOKSTRUCT_FLAGS, MSG, WH_KEYBOARD_LL,
+        CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK,
+        KBDLLHOOKSTRUCT, KBDLLHOOKSTRUCT_FLAGS, MSG, WH_KEYBOARD_LL,
     };
 
     pub const PORT: u16 = 45721;
@@ -40,8 +40,7 @@ mod win_impl {
         if code as u32 == HC_ACTION {
             let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
             if let Some(sender) = SENDER_CB.get() {
-                let is_press =
-                    (kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080)) == KBDLLHOOKSTRUCT_FLAGS(0);
+                let is_press = (kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080)) == KBDLLHOOKSTRUCT_FLAGS(0);
                 let mut line = Vec::with_capacity(10);
                 line.push(if is_press { b'1' } else { b'0' });
                 line.push(b' ');
@@ -103,10 +102,7 @@ mod win_impl {
                 if let Ok(s) = std::net::TcpStream::connect(("127.0.0.1", PORT)) {
                     s.set_nodelay(true).ok();
                     *reconnect.stream.lock().unwrap() = Some(s);
-                    tcp_log(&format!(
-                        "hook-daemon: connected pid={}",
-                        std::process::id()
-                    ));
+                    tcp_log(&format!("hook-daemon: connected pid={}", std::process::id()));
                 }
             }
         });
