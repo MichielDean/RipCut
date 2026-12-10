@@ -918,8 +918,20 @@ pub fn bezel_search_back(app: AppHandle) {
 /// Enter in the focused bezel: paste through the shared bridge (clipboard
 /// write + paste simulation + hide). Identical to the chord-release path.
 #[tauri::command]
-pub fn paste_selected(paste: tauri::State<crate::PasteTx>) {
-    if let Some(tx) = paste.0.lock().unwrap().as_ref() {
+pub fn paste_selected(
+    app: AppHandle,
+    paste: tauri::State<crate::PasteTx>,
+    router: tauri::State<crate::RouterCell>,
+) {
+    // Paste seam: disarm the router core so this entry point inherits the
+    // exactly-one-paste rule (ADR 0001) — required if a key stream ever
+    // lands on mac/linux, where a stale arm would otherwise paste again.
+    router
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .disarm();
+    if let Some(tx) = paste.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         let _ = tx.send(());
     }
 }

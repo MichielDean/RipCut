@@ -10,11 +10,15 @@
 
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
-use crate::state::{AppState, Store};
 use crate::resolve_role;
+use crate::state::{AppState, Store};
 
 fn fired(mods: Modifiers, key: Code) -> Shortcut {
-    Shortcut { mods, key, id: 911_042 }
+    Shortcut {
+        mods,
+        key,
+        id: 911_042,
+    }
 }
 
 fn pass(name: &str) {
@@ -49,32 +53,49 @@ pub fn run_selftest() -> i32 {
 
     // 1. every letter parses
     let all_letters_parse = ('a'..='z').all(|letter| {
-        settings_with(&format!("Ctrl+Shift+{letter}"), "Ctrl+Shift+Left", "Ctrl+Shift+Right")
-            .shortcut()
-            .is_some()
+        settings_with(
+            &format!("Ctrl+Shift+{letter}"),
+            "Ctrl+Shift+Left",
+            "Ctrl+Shift+Right",
+        )
+        .shortcut()
+        .is_some()
     });
-    check!("all letter hotkeys parse", all_letters_parse, "a-z with modifiers");
+    check!(
+        "all letter hotkeys parse",
+        all_letters_parse,
+        "a-z with modifiers"
+    );
 
     // 2. role resolution on the default settings
     let settings = settings_with("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
     check!(
         "main chord resolves to main",
-        resolve_role(&fired(Modifiers::CONTROL | Modifiers::ALT, Code::KeyV), &settings) == 0,
+        resolve_role(
+            &fired(Modifiers::CONTROL | Modifiers::ALT, Code::KeyV),
+            &settings
+        ) == Some(crate::keyrouter::Role::Main),
         "Ctrl+Alt+V fired"
     );
     check!(
         "prev resolves to prev",
-        resolve_role(&fired(Modifiers::CONTROL | Modifiers::SHIFT, Code::ArrowLeft), &settings) == 1,
+        resolve_role(
+            &fired(Modifiers::CONTROL | Modifiers::SHIFT, Code::ArrowLeft),
+            &settings
+        ) == Some(crate::keyrouter::Role::Prev),
         "Ctrl+Shift+Left fired"
     );
     check!(
         "next resolves to next",
-        resolve_role(&fired(Modifiers::CONTROL | Modifiers::SHIFT, Code::ArrowRight), &settings) == 2,
+        resolve_role(
+            &fired(Modifiers::CONTROL | Modifiers::SHIFT, Code::ArrowRight),
+            &settings
+        ) == Some(crate::keyrouter::Role::Next),
         "Ctrl+Shift+Right fired"
     );
     check!(
         "unknown key resolves to none",
-        resolve_role(&fired(Modifiers::CONTROL, Code::KeyY), &settings) == 255,
+        resolve_role(&fired(Modifiers::CONTROL, Code::KeyY), &settings) == None,
         "Ctrl+Y fired"
     );
 
@@ -82,7 +103,10 @@ pub fn run_selftest() -> i32 {
     let rebind = settings_with("Ctrl+Alt+D", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
     check!(
         "saved hotkey change applies to role resolution",
-        resolve_role(&fired(Modifiers::CONTROL | Modifiers::ALT, Code::KeyD), &rebind) == 0,
+        resolve_role(
+            &fired(Modifiers::CONTROL | Modifiers::ALT, Code::KeyD),
+            &rebind
+        ) == Some(crate::keyrouter::Role::Main),
         "Ctrl+Alt+D fired after re-save"
     );
 
@@ -148,9 +172,10 @@ pub fn run_selftest() -> i32 {
         "is_recent_self_paste true within window"
     );
 
-    println!(
-        "selftest: {} checks, {} failures",
-        11, failures
-    );
-    if failures == 0 { 0 } else { 1 }
+    println!("selftest: {} checks, {} failures", 11, failures);
+    if failures == 0 {
+        0
+    } else {
+        1
+    }
 }
