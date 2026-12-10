@@ -54,7 +54,7 @@ jobs:
         working-directory: src-tauri
         run: cargo build --locked
       - name: upload binary
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.name }}
           path: src-tauri/target/debug/ripcut*
@@ -93,7 +93,7 @@ jobs:
           - os: macos-latest
             name: macos
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: bin-${{ matrix.name }}
           path: bin
@@ -112,7 +112,7 @@ jobs:
       - name: capture screenshots
         run: chmod +x bin/ripcut && ./bin/ripcut --shots=shots
         if: runner.os == 'macOS'
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: shots-${{ matrix.name }}
           path: shots/
@@ -124,7 +124,7 @@ jobs:
     needs: [shots, semver]
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           pattern: shots-*
           path: shots
