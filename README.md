@@ -74,8 +74,12 @@ cd src-tauri && cargo run --release
 npx tauri icon icon.png   # regenerate platform icons after changing icon.png
 ```
 
-`scripts/test-machine.sh` syncs the working tree to a test machine and runs it
-there; `scripts/test-all.sh` runs the full local gate.
+All suites run in GitHub Actions on every push — nothing executes on your
+machines: `build.yml` runs rust tests plus the headless selftest and a debug
+build per OS; `screenshots.yml` captures real-window screenshots on all
+three platforms and opens the draft preview release behind the
+`release-approval` gate. `cargo test` locally is still fine for a quick
+check.
 
 Rust unit tests:
 
