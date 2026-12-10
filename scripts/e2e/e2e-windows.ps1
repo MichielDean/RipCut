@@ -53,8 +53,8 @@ public static class WinE2E {
   }
   [StructLayout(LayoutKind.Sequential)]
   struct MOUSEINPUT {
-    public long dx;
-    public long dy;
+    public int dx;
+    public int dy;
     public uint mouseData;
     public uint dwFlags;
     public uint time;
