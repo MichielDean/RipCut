@@ -27,17 +27,19 @@ use keyhook_placeholder as keyhook;
 pub mod keyhook_placeholder;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use keyhook_placeholder as keyhook;
-mod selftest;
-mod shots;
+mod keyrouter;
 mod platform;
+mod selftest;
 mod settings;
+mod shots;
 mod state;
 mod updates;
+
+pub use keyrouter::{Action, Role};
 
 #[cfg(target_os = "windows")]
 use paste_win::{capture_foreground, restore_and_send_ctrl_v};
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
@@ -51,8 +53,8 @@ extern "C" {
     fn AXIsProcessTrusted() -> bool;
 }
 
-use state::AppState;
 use settings::Settings;
+use state::AppState;
 
 #[cfg(target_os = "macos")]
 use serde_json::json;
@@ -73,6 +75,149 @@ pub(crate) fn emit_view(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
 /// Managed handle to the paste-bridge trigger channel; the focused bezel's
 /// Enter (mac) sends through it.
 pub struct PasteTx(pub Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>);
+
+/// The managed key router: one core shared by every dispatch owner
+/// (plugin shortcuts, wayland portal, daemon key stream). See keyrouter.rs.
+pub struct RouterCell(pub Mutex<keyrouter::Core>);
+
+/// What the executor does with router-emitted actions. Deliberately thin:
+/// all state decisions live in the router core.
+pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[keyrouter::Action]) {
+    use tauri::Manager;
+
+    if actions.is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    for action in actions {
+        match action {
+            keyrouter::Action::OpenBezel => {
+                if let Some(window) = app.get_webview_window("main") {
+                    #[cfg(target_os = "windows")]
+                    crate::capture_foreground();
+                    let _ = window.emit(SHOW_EVENT, ());
+                    emit_view(app, &state);
+                    window.show().ok();
+                    #[cfg(target_os = "macos")]
+                    window.set_focus().ok();
+                    // Linux bezel keys live in the webview (Flycut model):
+                    // the bezel must take focus so the webview's key
+                    // handlers drive digits/arrows/Enter — there is no
+                    // global hook on Linux.
+                    #[cfg(target_os = "linux")]
+                    window.set_focus().ok();
+                }
+            }
+            keyrouter::Action::Cycle => {
+                if let Some(window) = app.get_webview_window("main") {
+                    state.step_back();
+                    let _ = window.emit(STEP_EVENT, ());
+                    emit_view(app, &state);
+                }
+            }
+            keyrouter::Action::HideBezel => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.hide();
+                }
+            }
+            keyrouter::Action::EmitView => emit_view(app, &state),
+            keyrouter::Action::RequestPaste => {
+                let paste_tx = app.state::<PasteTx>().0.clone();
+                let tx = paste_tx.lock().unwrap().clone();
+                if let Some(tx) = tx {
+                    let _ = tx.send(());
+                }
+            }
+            keyrouter::Action::ToggleSearch => {
+                let _ = state.toggle_search();
+            }
+            keyrouter::Action::ClearSearch => {
+                let _ = state.clear_search();
+            }
+            keyrouter::Action::PushSearch(c) => {
+                let _ = state.push_search_char(*c);
+            }
+            keyrouter::Action::PopSearch => {
+                let _ = state.pop_search_char();
+            }
+            keyrouter::Action::StepBack => state.step_back(),
+            keyrouter::Action::StepForward => state.step_forward(),
+            keyrouter::Action::Jump(n) => state.jump(*n),
+            keyrouter::Action::Favorite => {
+                let _ = state.favorite_selected();
+            }
+            keyrouter::Action::Save { with_shift } => {
+                match state.save_selected_to_file(*with_shift) {
+                    Some(path) => log::info!("clipping saved: {}", path.display()),
+                    None => log::error!("clipping save failed"),
+                }
+            }
+            keyrouter::Action::ToggleStore => {
+                let _ = state.toggle_store();
+            }
+        }
+    }
+}
+
+/// Whether the configured chord is a ctrl-flavoured chord: the ctrl keyup
+/// falls through as the chord release only then.
+fn chord_uses_ctrl(settings: &settings::Settings) -> bool {
+    settings
+        .hotkey
+        .to_lowercase()
+        .split('+')
+        .any(|t| matches!(t.trim(), "ctrl" | "control" | "cmd" | "command"))
+}
+
+/// Bridge between a fired global shortcut and the router. The Windows
+/// skip-while-visible rule for shortcut-sourced roles lives in the router
+/// core (ShortcutPolicy), not here.
+fn shortcut_to_router(app: &tauri::AppHandle<tauri::Wry>, fired: &PluginShortcut) {
+    let current = app.state::<settings::Settings>();
+    let Some(role) = resolve_role(fired, &current) else {
+        return;
+    };
+    drop(current);
+    let bezel_visible = app
+        .get_webview_window("main")
+        .map(|w| w.is_visible().unwrap_or(false))
+        .unwrap_or(false);
+    let router = app.state::<RouterCell>();
+    let mut core = router.0.lock().unwrap();
+    let actions = core.role(role, bezel_visible);
+    execute_actions(app, &actions);
+}
+
+/// Adapter: daemon/hook stream event → router input. The vk modules are
+/// identical across platforms, so one mapping serves all.
+fn key_from_vk(vk: u32) -> Option<keyrouter::Key> {
+    use keyhook::vk;
+    Some(match vk {
+        vk::ESC => keyrouter::Key::Esc,
+        vk::TAB => keyrouter::Key::Tab,
+        vk::RETURN => keyrouter::Key::Return,
+        vk::BACKSPACE => keyrouter::Key::Backspace,
+        vk::SPACE => keyrouter::Key::Space,
+        vk::LEFT => keyrouter::Key::Left,
+        vk::UP => keyrouter::Key::Up,
+        vk::RIGHT => keyrouter::Key::Right,
+        vk::DOWN => keyrouter::Key::Down,
+        vk::SHIFT_L | vk::SHIFT_R => keyrouter::Key::Modifier(keyrouter::Modifier::Shift),
+        vk::CTRL_L | vk::CTRL_R => keyrouter::Key::Modifier(keyrouter::Modifier::Ctrl),
+        // Windows virtual-key codes; stable across every vk module.
+        0xA4 | 0xA5 | vk::LWIN => keyrouter::Key::Modifier(keyrouter::Modifier::Other),
+        _ => {
+            use keyrouter::Key;
+            if let Some(letter) = vk::letter(vk) {
+                Key::Letter(letter)
+            } else if let Some(digit) = vk::digit(vk) {
+                Key::Digit(digit)
+            } else {
+                return None;
+            }
+        }
+    })
+}
 
 /// Runs a window operation on the main thread. macOS HIToolbox (TSM input
 /// source queries during show/hide/focus) asserts the main queue and
@@ -109,15 +254,53 @@ fn simulate_paste() -> Result<(), String> {
     Ok(())
 }
 
+/// Bridge between the daemon key stream and the router: translate the raw
+/// event, snapshot the real window/search state, run the core, execute.
+fn handle_key_event(app: &tauri::AppHandle<tauri::Wry>, event: keyhook::KeyEvent) {
+    let keyhook::KeyEvent { is_press, vk } = event;
+    #[cfg(debug_assertions)]
+    state::debug_file_log(
+        app,
+        &format!("keypress event: press={} vk={vk:#06x}", is_press),
+    );
+
+    let Some(code) = key_from_vk(vk) else {
+        return;
+    };
+    let router = app.state::<RouterCell>();
+    let mut core = router.0.lock().unwrap();
+    // The chord uses-ctrl fact is a run-time settings value; refresh it
+    // before the ctrl-up event that would consult it.
+    if matches!(code, keyrouter::Key::Modifier(keyrouter::Modifier::Ctrl)) && !is_press {
+        core.set_chord_uses_ctrl(chord_uses_ctrl(&app.state::<settings::Settings>()));
+    }
+
+    let bezel_visible = app
+        .get_webview_window("main")
+        .map(|w| w.is_visible().unwrap_or(false))
+        .unwrap_or(false);
+    let searching = bezel_visible && app.state::<AppState>().view().searching;
+    let actions = core.key(keyrouter::KeyInput {
+        code,
+        is_press,
+        bezel_visible,
+        searching,
+    });
+    execute_actions(app, &actions);
+}
+
 use tauri_plugin_global_shortcut::Shortcut as PluginShortcut;
 
 /// Role resolution shared by the shortcut handler and the self-test: maps a
-/// fired shortcut to main(0)/prev(1)/next(2)/none(255) using current settings.
-pub fn resolve_role(fired: &PluginShortcut, settings: &settings::Settings) -> u8 {
+/// fired shortcut to its Role using current settings.
+pub fn resolve_role(
+    fired: &PluginShortcut,
+    settings: &settings::Settings,
+) -> Option<keyrouter::Role> {
     [
-        (settings.hotkey.as_str(), 0u8),
-        (settings.hotkey_prev.as_str(), 1u8),
-        (settings.hotkey_next.as_str(), 2u8),
+        (settings.hotkey.as_str(), keyrouter::Role::Main),
+        (settings.hotkey_prev.as_str(), keyrouter::Role::Prev),
+        (settings.hotkey_next.as_str(), keyrouter::Role::Next),
     ]
     .iter()
     .find_map(|(desc, r)| {
@@ -133,7 +316,6 @@ pub fn resolve_role(fired: &PluginShortcut, settings: &settings::Settings) -> u8
         .unwrap_or(false)
         .then_some(*r)
     })
-    .unwrap_or(255u8)
 }
 
 /// Writes panics to a fixed file so background threads (rdev listener, paste
@@ -155,7 +337,11 @@ fn install_panic_logging() {
         eprintln!("{}", message.trim());
         if let Some(path) = &path {
             use std::io::Write;
-            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
                 let _ = writeln!(file, "{}", message.trim());
             }
         }
@@ -196,12 +382,19 @@ pub fn run() {
             }
         });
     }
-    let overlay_visible = Arc::new(AtomicBool::new(false));
-    let paste_armed = Arc::new(AtomicBool::new(false));
-    let paste_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>> =
-        Arc::new(Mutex::new(None));
+    let paste_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>> = Arc::new(Mutex::new(None));
+    // Flags replaced by the router core: bezel-visible and paste-arm state
+    // live inside keyrouter::Core behind its interface (ADR 0001).
+    let router = RouterCell(Mutex::new(keyrouter::Core::new(
+        true,
+        #[cfg(target_os = "windows")]
+        keyrouter::ShortcutPolicy::SkipWhenVisible,
+        #[cfg(not(target_os = "windows"))]
+        keyrouter::ShortcutPolicy::Always,
+    )));
 
     tauri::Builder::default()
+        .manage(router)
         .manage(AppState::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -236,7 +429,7 @@ pub fn run() {
                 settings.save(&path);
             }
             let hotkey_desc = settings.hotkey.clone();
-            
+
             let _shortcut = settings.shortcut();
 
             // Accessibility: report trust; the grant is raised via System
@@ -288,209 +481,20 @@ pub fn run() {
                 state.set_save_dir(settings::clipping_dir());
             }
 
-            // Keyboard hook: installs a minimal low-level hook and a worker
-            // that handles chord release + bezel keys (digits, F, S, Esc).
-            {
-                let overlay_visible = overlay_visible.clone();
-                let paste_tx = paste_tx.clone();
-                let paste_armed = paste_armed.clone();
+            // Daemon/hook key stream -> the key router. Every dispatch
+            // decision lives in keyrouter::Core; this adapter translates the
+            // raw virtual key and snapshots the real window/search state per
+            // event (the router gates on real window state, not a flag).
+            std::thread::spawn({
                 let app_handle = app_handle.clone();
-                let last_paste: Arc<Mutex<Option<std::time::Instant>>> =
-                    Arc::new(Mutex::new(None));
-                // event_rx from run() scope: consumed here (single receiver)
-
-
-                std::thread::spawn(move || {
-                    let last_paste = last_paste;
-                    let overlay_visible = overlay_visible;
-                    let shift_held = Arc::new(AtomicBool::new(false));
-                    let ctrl_held = Arc::new(AtomicBool::new(false));
-                    let on_event = move |event: keyhook::KeyEvent| {
-                        let keyhook::KeyEvent { is_press, vk } = event;
-
-                        #[cfg(debug_assertions)]
-                        state::debug_file_log(
-                            &app_handle,
-                            &format!("keypress event: press={} vk={vk:#06x}", is_press),
-                        );
-
-                        if keyhook::vk::is_modifier(vk) {
-                            if is_press && (vk == keyhook::vk::SHIFT_L || vk == keyhook::vk::SHIFT_R) {
-                                shift_held.store(true, Ordering::SeqCst);
-                            } else if is_press && (vk == keyhook::vk::CTRL_L || vk == keyhook::vk::CTRL_R) {
-                                ctrl_held.store(true, Ordering::SeqCst);
-                            } else if !is_press && (vk == keyhook::vk::SHIFT_L || vk == keyhook::vk::SHIFT_R) {
-                                shift_held.store(false, Ordering::SeqCst);
-                            }
-
-                            // ctrl keyup falls through as the chord release
-                            // (only when the configured chord uses Ctrl)
-                            let is_ctrl_up = !is_press
-                                && (vk == keyhook::vk::CTRL_L || vk == keyhook::vk::CTRL_R);
-                            let chord_uses_ctrl = is_ctrl_up
-                                && app_handle
-                                    .state::<settings::Settings>()
-                                    .hotkey
-                                    .to_lowercase()
-                                    .split('+')
-                                    .any(|t| matches!(t.trim(), "ctrl" | "control" | "cmd" | "command"));
-                            if !chord_uses_ctrl {
-                                return;
-                            }
-                            state::debug_file_log(&app_handle, "chord ctrl released");
-                            if !paste_armed.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            paste_armed.store(false, Ordering::SeqCst);
-                            if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
-                                let _ = tx.send(());
-                            }
-                            return;
-                        }
-
-                        if !is_press {
-                            return;
-                        }
-
-                        {
-                            #[cfg(debug_assertions)]
-                            state::debug_file_log(
-                                &app_handle,
-                                &format!("keypress event: press={} vk={vk:#06x}", is_press),
-                            );
-
-                            if vk == keyhook::vk::SPACE {
-                                state::debug_file_log(
-                                    &app_handle,
-                                    &format!(
-                                        "space keypress: ctrl={} shift={} overlay={}",
-                                        ctrl_held.load(Ordering::SeqCst),
-                                        shift_held.load(Ordering::SeqCst),
-                                        overlay_visible.load(Ordering::SeqCst)
-                                    ),
-                                );
-                            }
-                        }
-
-                        // Gate on the real window state, not a flag
-                        let visible = app_handle
-                            .get_webview_window("main")
-                            .map(|window| window.is_visible().unwrap_or(false))
-                            .unwrap_or(false);
-                        if !visible {
-                            return;
-                        }
-                        let state: tauri::State<AppState> = app_handle.state();
-                        let shift = shift_held.load(Ordering::SeqCst);
-                        let searching = state.view().searching;
-                        match vk {
-                            keyhook::vk::ESC => {
-                                if searching {
-                                    // Esc exits search first, leaves the bezel open
-                                    let _ = state.clear_search();
-                                    emit_view(&app_handle, &state);
-                                    return;
-                                }
-                                if let Some(window) = app_handle.get_webview_window("main") {
-                                    let _ = window.hide();
-                                }
-                                overlay_visible.store(false, Ordering::SeqCst);
-                            }
-                            keyhook::vk::TAB => {
-                                state::debug_file_log(&app_handle, "TAB pressed -> toggling search");
-                                let _ = state.toggle_search();
-                                // searching is sticky: releasing the chord
-                                // must not paste (that's Tab's whole purpose)
-                                paste_armed.store(false, Ordering::SeqCst);
-                                emit_view(&app_handle, &state);
-                            }
-                            keyhook::vk::RETURN => {
-                                state::debug_file_log(&app_handle, "ENTER pressed in bezel");
-                                if let Some(tx) = paste_tx.lock().unwrap().as_ref() {
-                                    let _ = tx.send(());
-                                }
-                                overlay_visible.store(false, Ordering::SeqCst);
-                            }
-                            keyhook::vk::UP => {
-                                state.step_forward();
-                                emit_view(&app_handle, &state);
-                            }
-                            keyhook::vk::DOWN => {
-                                state.step_back();
-                                emit_view(&app_handle, &state);
-                            }
-                            // walk keys under the held chord: the daemon
-                            // stream is the only dispatcher once the bezel
-                            // is visible (the shortcut handler skips then)
-                            keyhook::vk::LEFT => {
-                                state.step_back();
-                                emit_view(&app_handle, &state);
-                            }
-                            keyhook::vk::RIGHT => {
-                                state.step_forward();
-                                emit_view(&app_handle, &state);
-                            }
-                            keyhook::vk::BACKSPACE => {
-                                if searching {
-                                    let _ = state.pop_search_char();
-                                    emit_view(&app_handle, &state);
-                                }
-                            }
-                            keyhook::vk::SPACE => {
-                                // chord abort: Ctrl+Shift+Space closes the bezel
-                                let chord = ctrl_held.load(Ordering::SeqCst)
-                                    && shift_held.load(Ordering::SeqCst);
-                                if chord {
-                                    state::debug_file_log(&app_handle, "chord+space -> abort bezel");
-                                    paste_armed.store(false, Ordering::SeqCst);
-                                    if let Some(window) = app_handle.get_webview_window("main") {
-                                        let _ = window.hide();
-                                    }
-                                    overlay_visible.store(false, Ordering::SeqCst);
-                                } else if searching {
-                                    let _ = state.push_search_char(' ');
-                                    emit_view(&app_handle, &state);
-                                }
-                            }
-                            keyhook::vk::A..=keyhook::vk::Z => {
-                                let letter = (vk as u8 - b'A' + b'a') as char;
-                                if searching {
-                                    let _ = state.push_search_char(letter);
-                                } else if letter == 'f' && shift {
-                                    let _ = state.favorite_selected();
-                                } else if letter == 's' {
-                                    match state.save_selected_to_file(shift) {
-                                        Some(path) => log::info!("clipping saved: {}", path.display()),
-                                        None => log::error!("clipping save failed"),
-                                    }
-                                } else if letter == 'f' {
-                                    let _ = state.toggle_store();
-                                }
-                                emit_view(&app_handle, &state);
-                            }
-                            vk if keyhook::vk::digit(vk).is_some() => {
-                                let digit = keyhook::vk::digit(vk).unwrap() as usize;
-                                if searching {
-                                    let _ = state.push_search_char(std::char::from_digit(digit as u32, 10).unwrap());
-                                } else {
-                                    state.jump(digit);
-                                }
-                                emit_view(&app_handle, &state);
-                            }
-                            _ => {}
-                        }
-                    };
-                    // one event at a time, outside the hook callback (hook
-                    // callbacks must never block — Windows silently removes
-                    // a slow low-level hook)
+                move || {
                     while let Ok(event) = event_rx.recv() {
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            on_event(event)
+                            handle_key_event(&app_handle, event);
                         }));
                     }
-                });
-            }
-
+                }
+            });
             // Paste bridge: on chord release, write the selected item and paste it.
             {
                 let app_handle = app_handle.clone();
@@ -499,15 +503,13 @@ pub fn run() {
                 *paste_tx.lock().unwrap() = Some(tx);
 
                 std::thread::spawn({
-                    let paste_armed = paste_armed.clone();
                     move || {
                     while rx.recv().is_ok() {
                         log::debug!("paste bridge triggered");
-                        // Exactly one paste per trigger: Enter (bezel) or the
-                        // chord release worker sends here; a
-                        // chord release right after an Enter paste (bezel
-                        // already closed) must not paste again.
-                        paste_armed.store(false, Ordering::SeqCst);
+                        // The exactly-one-paste invariant lives in the router
+                        // core: it consumes the paste-arm before emitting
+                        // RequestPaste, so a chord release right after an
+                        // Enter paste sends nothing.
                         let state: tauri::State<AppState> = app_handle.state();
                         match state.selected_item() {
                             Some(item) => {
@@ -636,8 +638,6 @@ pub fn run() {
                                 settings.hotkey_prev.clone(),
                                 settings.hotkey_next.clone(),
                             ),
-                            overlay_visible.clone(),
-                            paste_armed.clone(),
                             status_cell.clone(),
                         );
                         Vec::new()
@@ -651,15 +651,7 @@ pub fn run() {
                                     {
                                         return;
                                     }
-                                    // which shortcut fired? Resolve against the
-                                    // CURRENT settings — a runtime snapshot would
-                                    // strand hotkeys saved after launch.
-                                    let current = app.state::<settings::Settings>();
-                                    let role = resolve_role(&fired, &current);
-                                    if role == 255u8 {
-                                        return;
-                                    }
-                                    platform::dispatch_role(app, role, &overlay_visible, &paste_armed);
+                                    shortcut_to_router(app, &fired);
                                 })
                                 .build(),
                         )?;
@@ -683,15 +675,7 @@ pub fn run() {
                                     {
                                         return;
                                     }
-                                    // which shortcut fired? Resolve against the
-                                    // CURRENT settings — a runtime snapshot would
-                                    // strand hotkeys saved after launch.
-                                    let current = app.state::<settings::Settings>();
-                                    let role = resolve_role(&fired, &current);
-                                    if role == 255u8 {
-                                        return;
-                                    }
-                                    platform::dispatch_role(app, role, &overlay_visible, &paste_armed);
+                                    shortcut_to_router(app, &fired);
                                 })
                                 .build(),
                         )?;
@@ -721,19 +705,7 @@ pub fn run() {
                                     {
                                         return;
                                     }
-                                    let visible = app
-                                        .get_webview_window("main")
-                                        .map(|w| w.is_visible().unwrap_or(false))
-                                        .unwrap_or(false);
-                                    if visible {
-                                        return;
-                                    }
-                                    let current = app.state::<settings::Settings>();
-                                    let role = resolve_role(&fired, &current);
-                                    if role == 255u8 {
-                                        return;
-                                    }
-                                    platform::dispatch_role(app, role, &overlay_visible, &paste_armed);
+                                    shortcut_to_router(app, &fired);
                                 })
                                 .build(),
                         )?;

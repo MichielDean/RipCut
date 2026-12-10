@@ -9,7 +9,6 @@
 //! XWayland enigo path, because a native Wayland window never receives X11
 //! synthetic keys.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -28,7 +27,6 @@ pub struct PlatformStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paste: Option<String>,
 }
-
 
 pub type StatusCell = Arc<Mutex<PlatformStatus>>;
 
@@ -78,9 +76,7 @@ pub mod linux {
     /// the app bundle).
     pub fn on_path(cmd: &str) -> bool {
         std::env::var_os("PATH")
-            .map(|paths| {
-                std::env::split_paths(&paths).any(|dir| dir.join(cmd).exists())
-            })
+            .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(cmd).exists()))
             .unwrap_or(false)
     }
 
@@ -127,8 +123,7 @@ pub mod linux {
 
     fn simulate_via_enigo() -> Result<(), String> {
         use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-        let mut enigo =
-            Enigo::new(&Settings::default()).map_err(|e| format!("enigo init: {e}"))?;
+        let mut enigo = Enigo::new(&Settings::default()).map_err(|e| format!("enigo init: {e}"))?;
         let _ = enigo.key(Key::Shift, Direction::Release);
         std::thread::sleep(std::time::Duration::from_millis(30));
         let _ = enigo.key(Key::Control, Direction::Press);
@@ -186,8 +181,6 @@ pub mod linux {
     pub async fn portal_run(
         app: tauri::AppHandle<tauri::Wry>,
         triggers: Vec<(String, String)>, // (role id, xdg trigger), "main"/"prev"/"next"
-        overlay_visible: Arc<AtomicBool>,
-        paste_armed: Arc<AtomicBool>,
         status_cell: super::StatusCell,
     ) -> PortalOutcome {
         use ashpd::desktop::global_shortcuts::{
@@ -228,7 +221,8 @@ pub mod linux {
 
             // Roles cross from the async signal stream to the same blocking
             // worker loop shape the X11 hook worker uses.
-            let (listener_tx, listener_rx) = tokio::sync::mpsc::channel::<u8>(8);
+            let (listener_tx, listener_rx) =
+                tokio::sync::mpsc::channel::<crate::keyrouter::Role>(8);
             tauri::async_runtime::spawn(async move {
                 use futures_util::StreamExt;
                 let mut activated = activated;
@@ -236,11 +230,8 @@ pub mod linux {
                 // unbinds every shortcut.
                 let _session = session;
                 while let Some(event) = activated.next().await {
-                    let role = match event.shortcut_id() {
-                        "main" => 0u8,
-                        "prev" => 1u8,
-                        "next" => 2u8,
-                        _ => continue,
+                    let Some(role) = crate::keyrouter::Role::parse(event.shortcut_id()) else {
+                        continue;
                     };
                     if listener_tx.send(role).await.is_err() {
                         break;
@@ -250,7 +241,7 @@ pub mod linux {
             std::thread::spawn(move || {
                 let mut listener_rx = listener_rx;
                 while let Some(role) = listener_rx.blocking_recv() {
-                    super::dispatch_role(&app, role, &overlay_visible, &paste_armed);
+                    crate::platform::run_role(&app, role);
                 }
             });
 
@@ -329,59 +320,19 @@ pub mod linux {
     }
 }
 
-/// One bezel action dispatcher shared by the plugin handler (X11/mac/win)
-/// and the Wayland portal listener, so both paths behave identically.
-/// Role 0 = main chord (show/cycle), 1 = prev, 2 = next.
-pub fn dispatch_role(
-    app: &tauri::AppHandle<tauri::Wry>,
-    role: u8,
-    overlay_visible: &Arc<AtomicBool>,
-    paste_armed: &Arc<AtomicBool>,
-) {
-    use tauri::{Emitter, Manager};
-
-    let state: tauri::State<crate::AppState> = app.state();
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    let visible = window.is_visible().unwrap_or(false);
-    match role {
-        1 => {
-            if visible {
-                state.step_back();
-                crate::emit_view(app, &state);
-            }
-        }
-        2 => {
-            if visible {
-                state.step_forward();
-                crate::emit_view(app, &state);
-            }
-        }
-        0 => {
-            if visible {
-                state.step_back();
-                let _ = window.emit(crate::STEP_EVENT, ());
-                crate::emit_view(app, &state);
-            } else {
-                #[cfg(target_os = "windows")]
-                crate::capture_foreground();
-                let _ = window.emit(crate::SHOW_EVENT, ());
-                crate::emit_view(app, &state);
-                window.show().ok();
-                #[cfg(target_os = "macos")]
-                window.set_focus().ok();
-                // Linux bezel keys live in the webview (Flycut model): the
-                // bezel must take focus so the webview's key handlers drive
-                // digits/arrows/Enter — there is no global hook on Linux.
-                #[cfg(target_os = "linux")]
-                window.set_focus().ok();
-                overlay_visible.store(true, Ordering::SeqCst);
-                paste_armed.store(true, Ordering::SeqCst);
-            }
-        }
-        _ => {}
-    }
+/// One role dispatcher shared by shortcut and portal callers: consults the
+/// key router (its ShortcutPolicy owns the Windows skip-while-visible rule)
+/// and executes the emitted actions.
+pub fn run_role(app: &tauri::AppHandle<tauri::Wry>, role: crate::keyrouter::Role) {
+    use tauri::Manager;
+    let bezel_visible = app
+        .get_webview_window("main")
+        .map(|w| w.is_visible().unwrap_or(false))
+        .unwrap_or(false);
+    let router = app.state::<crate::RouterCell>();
+    let mut core = router.0.lock().unwrap();
+    let actions = core.role(role, bezel_visible);
+    crate::execute_actions(app, &actions);
 }
 
 /// Starts the portal fallback on the async runtime and records the outcome
@@ -390,8 +341,6 @@ pub fn dispatch_role(
 pub fn spawn_portal_fallback(
     app: tauri::AppHandle<tauri::Wry>,
     hotkeys: (String, String, String),
-    overlay_visible: Arc<AtomicBool>,
-    paste_armed: Arc<AtomicBool>,
     status_cell: StatusCell,
 ) {
     let triggers = vec![
@@ -400,14 +349,7 @@ pub fn spawn_portal_fallback(
         ("next".to_string(), linux::xdg_trigger(&hotkeys.2)),
     ];
     tauri::async_runtime::spawn(async move {
-        let outcome = linux::portal_run(
-            app,
-            triggers,
-            overlay_visible,
-            paste_armed,
-            status_cell.clone(),
-        )
-        .await;
+        let outcome = linux::portal_run(app, triggers, status_cell.clone()).await;
         if outcome == linux::PortalOutcome::Failed {
             log::warn!(
                 "wayland: global shortcuts unavailable; use the tray menu to show the bezel"
