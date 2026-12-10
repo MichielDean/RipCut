@@ -68,8 +68,6 @@ cd src-tauri && cargo run --release
 npx tauri icon icon.png   # regenerate platform icons after changing icon.png
 ```
 
-`scripts/test-machine.sh` syncs the working tree to a test machine and runs it
-there; `scripts/test-all.sh` runs the full local gate.
 
 Rust unit tests:
 
