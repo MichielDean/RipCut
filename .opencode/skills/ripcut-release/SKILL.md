@@ -1,0 +1,23 @@
+---
+name: ripcut-release
+description: RipCut release procedure. Triggers on releasing, tagging, bumping version, updater config, latest.json, signing artifacts, or CI release failures.
+---
+
+# RipCut Release
+
+## Steps
+
+1. **Bump the version in three files**: `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` (keep them identical). Update `src-tauri/Cargo.lock` by running `cargo check` in `src-tauri` (CI runs `cargo test --locked`, so a stale lock file breaks CI).
+2. **Run the gates locally, in the worktree**: `npm ci && npm run build`, then `cargo test --locked` in `src-tauri`.
+3. **Land on `main` first, then tag**: merge the work, `git pull -f` in the primary checkout, then tag the post-merge `origin/main` commit: `git tag vX.Y.Z origin/main && git push origin vX.Y.Z`. Tag-push triggers `.github/workflows/release.yml`, which builds all three platforms and publishes the GitHub release.
+4. **Verify the run**: `gh run list -R MichielDean/RipCut` — all three `build` jobs (linux/macos/windows) must succeed. On failure, read the exact failing log lines with `gh run view <id> --log-failed`, fix, push the fix to main, and re-cut the tag: delete the local and remote tag, re-tag the new HEAD, push.
+5. **Verify the release assets**: `gh release view vX.Y.Z -R MichielDean/RipCut` must list deb + AppImage (linux), dmg + app.tar.gz (macOS), setup.exe + msi (windows), each installer with its `.sig` signature file, plus `latest.json`.
+6. **Verify the live update feed**: `curl -sL https://github.com/MichielDean/RipCut/releases/latest/download/latest.json` shows the new version and signed entries under `platforms` for every platform.
+
+## Reference
+
+- **Windows-only code is uncheckable from Linux** (`cfg(windows)` modules like `keyhook.rs`): Windows-only fixes only surface in CI. After a release run reveals one, fix and re-cut the tag rather than assuming local builds prove anything.
+- **Two `[[bin]]` entries** exist (`ripcut` + `hookdaemon`); the `default-run = "ripcut"` line in `Cargo.toml` is what lets the Tauri bundler find the main binary. Keep it.
+- **Updater support**: in-app updates apply on NSIS-installed Windows (not MSI), AppImage Linux (not deb), and the macOS app. Other installers get updates by re-download.
+- **Signing key storage**: see AGENTS.md "Signing Key Handling" — the key lives in `pass` as `ripcut/tauri-updater-signing-key`; CI uses the two GitHub secrets. Changing the key changes the embedded `pubkey` and strands older installs, so regenerate only deliberately.
+- **CI runs free** while the repo stays public; a private RipCut triggers GitHub's spending-limit block, where every job dies at start with a billing message in the run annotations.
