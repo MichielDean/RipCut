@@ -364,7 +364,8 @@ for item in reversed(h):
     ae -e "keystroke \"${query_ab:i:1}\"" >/dev/null
     sleep 0.2
   done
-  tap_enter   # Enter pastes through the bridge; works with or without the tap
+  sleep 0.6
+  chord_release  # release-pastes the selection: the same trigger walk uses
   sleep 2
   local got
   got="$(readback_target)"
@@ -394,8 +395,9 @@ if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
   fi
   chord_hold
   sleep 0.6
-  tap_digit 1    # jump to position 1: the pre-trip copy is now front
-  tap_enter
+  tap_arrows 1   # step to position 1: the pre-trip copy is now front
+  sleep 0.4
+  chord_release  # release-pastes the selection (the same trigger walk uses)
   sleep 2
   local got clip
   got="$(readback_target)"
@@ -496,8 +498,9 @@ scenario_self_paste_guard() {
   target_set_start   # fresh, empty buffer
   chord_hold
   sleep 0.6
-  tap_digit 2        # jump to position 2 → the third-newest item; both dispatch paths agree
-  tap_enter          # paste through the bridge
+  tap_arrows 2       # step to position 2 → the third-newest item (both dispatch paths agree)
+  sleep 0.4
+  chord_release      # release-pastes the selection (the same trigger walk uses)
   sleep 3
   # 1) passive first (no mutation)
   local clip front dup expected_text
