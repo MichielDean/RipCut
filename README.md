@@ -27,7 +27,8 @@ Tauri 2 + Rust + React.
       <timestamp>.txt`; `Shift+S` also removes it from the store
 - [x] **Persistence** — history + favorites survive restarts (JSON in the app data dir)
 - [x] Number keys 1–9/0 jump to a position; Esc cancels
-- [ ] Preferences window (config file + commands exist; UI pending)
+- [x] **Preferences window** — press-to-record hotkey inputs (separate main,
+      prev, next chord strings), move-pasted-to-top toggle, live-apply
 - [ ] Image / file capture, rich-format restore
 - [ ] Wayland fallback paths (X11 is the current Linux target)
 - [ ] macOS/Windows smoke tests (compiled and unit-tested on Linux; needs hands-on runs)
@@ -37,6 +38,7 @@ Tauri 2 + Rust + React.
 | Key | Action |
 |---|---|
 | chord repeat (`Ctrl/Cmd+Shift+V`) | step back one position |
+| prev / next chord (configurable) | step back / forward one position |
 | release modifiers | paste the selected item |
 | `1`–`9`, `0` | jump to that position (0 = 10th) |
 | `F` | toggle history ↔ favorites (favorites is yellow-tinted) |
