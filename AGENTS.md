@@ -20,6 +20,14 @@ store (GPG-encrypted) and the GitHub secrets service. A weekly automated
 scan of `$HOME` and `/tmp` for the key's base64 prefix catches accidental
 plaintext copies; investigate and `shred` any hit it reports.
 
+## Commits
+
+Every commit subject is a release input: `scripts/next-version.sh` and the
+pipeline's `semver` job parse it for the version bump, so write it in
+conventional commit form. Commit-message authoring, type selection, and the
+pre-push dry run live in `.opencode/skills/conventional-commits/SKILL.md`.
+Load that skill whenever writing or reviewing a commit message in this repo.
+
 ## Releases
 
 Release procedure (version bumps, tag flow, signing artifacts, update-feed
