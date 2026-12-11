@@ -301,8 +301,8 @@ start_target() {
   local ok="" i
   for i in {1..30}; do
     sleep 0.5
-    ok="$(osascript -e 'tell application "System Events" to name of (windows of (first process whose name contains "Python")) contains "RipCutTarget"' 2>>"$WORK/target.log")"
-    [[ "$ok" == "true" ]] && break
+    ok="$(osascript -e 'tell application "System Events" to name of (first window of (first process whose name contains "Python"))' 2>>"$WORK/target.log")" || true
+    [[ "$ok" == "RipCutTarget" ]] && break
   done
   if [[ "$ok" != "true" ]]; then
     echo "e2e-mac: RipCutTarget window never appeared"
