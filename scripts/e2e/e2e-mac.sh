@@ -41,7 +41,7 @@ write_manifest() {
   python3 - "$RESULTS_TSV" "$OUT/e2e-result.json" "$os_name" <<'PY'
 import csv, json, sys
 tsv, out, os_name = sys.argv[1], sys.argv[2], sys.argv[3]
-rows = list(csv.reader(open(tsv, delimiter="\t")))
+rows = list(csv.reader(open(tsv), delimiter="\t"))
 manifest = {"os": os_name, "scenarios": [
     {"scenario": r[0], "pass": r[1] == "pass", "detail": r[2],
      "screenshots": r[3].split(",") if len(r) > 3 and r[3] else []}
@@ -203,8 +203,9 @@ readback_or_simulated_paste() { # if the app's own (trust-gated) paste never
   got="$(readback_target)"
   if [[ -z "$got" ]]; then
     target_activate
-    ae -e 'key code 9 using {command down}' >/dev/null
-    sleep 1.2
+    sleep 0.5
+    ae -e 'keystroke "v" using {command down}' >/dev/null
+    sleep 1.5
     got="$(readback_target)"
     printf '%s' "$got"
     return 0
