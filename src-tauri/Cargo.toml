@@ -1,6 +1,6 @@
 [package]
 name = "ripcut"
-version = ""
+version = "0.2.0"
 default-run = "ripcut"
 description = "Cross-platform clipboard manager inspired by Flycut"
 authors = []
