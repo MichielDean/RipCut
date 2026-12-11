@@ -136,6 +136,7 @@ jobs:
     if: startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request'
     timeout-minutes: 60
     runs-on: ${{ matrix.os }}
+    needs: [build]
     strategy:
       fail-fast: false
       matrix:
@@ -155,26 +156,18 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      # reuse the already-built, already-tested binary from the build
+      # stage — the e2e legs compile nothing
+      - uses: actions/download-artifact@v8
         with:
-          node-version: 22
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: build deps (linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+          name: bin-${{ matrix.name }}
+          path: src-tauri/target/debug
       - name: runtime deps (linux - display, injection, clipboard, window manager)
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
-      - name: npm ci + tsc/vite build
-        run: npm ci && npm run build
-      - name: debug build (frontend embedded)
-        working-directory: src-tauri
-        run: cargo build --locked
+          chmod +x src-tauri/target/debug/ripcut
       - name: run full-chain e2e (linux)
         if: runner.os == 'Linux'
         env:
