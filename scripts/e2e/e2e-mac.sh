@@ -403,7 +403,9 @@ keystroke "v"
 delay 0.5
 keystroke tab
 delay 0.4
-keystroke "ab"'
+keystroke "ab"
+key up command
+key up shift'
   shot "bezel-search.png"  # bezel still open with the filtered view
   helper_release  # release-pastes the selection (CI dispatch, same handler)
   sleep 2
@@ -545,7 +547,9 @@ keystroke "v"
 delay 0.7
 key code 123 using {control down, shift down}
 delay 0.4
-key code 123 using {control down, shift down}'  # chord + 2 prev steps, one round-trip
+key code 123 using {control down, shift down}
+key up command
+key up shift'  # chord + 2 prev steps, one round-trip
   helper_release   # release-pastes the selection (CI dispatch, same handler)
   sleep 3
   # 1) passive first (no mutation)
