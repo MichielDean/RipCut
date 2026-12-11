@@ -23,6 +23,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 OUT="${E2E_OUT:-$REPO_ROOT/e2e-out}"
 WORK="$OUT/work"
+TARGET_PY="$WORK/target.py"
 os_name="macos"
 mkdir -p "$WORK"
 
