@@ -176,11 +176,12 @@ ae() { osascript -e 'tell application "System Events"' "$@" -e 'end tell'; }
 # (several seconds each on CI runners), so batching is what keeps the
 # mac leg minutes instead of an hour. `delay`s inside the script set the
 # beat pacing.
-fast() { osascript >/dev/null 2>&1 <<ASEOF
+fast() { osascript >/dev/null 2>>"$WORK/osascript-err.log" <<ASEOF
 tell application "System Events"
 $1
 end tell
 ASEOF
+true
 }
 
 # Hold Cmd+Shift, tap V: the bezel opens (armed). The harness decides
