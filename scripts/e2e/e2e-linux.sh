@@ -200,25 +200,6 @@ start_target() {
   xdotool windowactivate --sync "$id" >/dev/null 2>&1 || xdotool windowfocus --sync "$id"
   TARGET_WIN="$id"
 }
-start_target() {
-  write_target_script
-  python3 "$TARGET_PY" >"$WORK/target-stdout.log" 2>"$WORK/target-stderr.log" &
-  PY_TARGET_PID=$!
-  # tk can take a few seconds to map its first window on a cold job
-  local id="" i
-  for i in {1..30}; do
-    sleep 0.5
-    id="$(xdotool search --onlyvisible --name '^RipCutTarget$' | head -1)"
-    [[ -n "$id" ]] && break
-  done
-  if [[ -z "$id" ]]; then
-    echo "e2e-linux: RipCutTarget window never appeared (interpreter: $PYX)"
-    tail -20 "$WORK/target-stderr.log" 2>/dev/null >&2 || true
-    return 1
-  fi
-  xdotool windowactivate --sync "$id" >/dev/null 2>&1 || xdotool windowfocus --sync "$id"
-  TARGET_WIN="$id"
-}
 
 focus_target() {
   xdotool windowactivate --sync "$TARGET_WIN" >/dev/null 2>&1 || xdotool windowfocus --sync "$TARGET_WIN"

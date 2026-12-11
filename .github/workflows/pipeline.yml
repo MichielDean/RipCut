@@ -93,10 +93,14 @@ jobs:
         working-directory: src-tauri
         run: cargo build --locked
       - name: upload binary
+        # the app spawns hookdaemon.exe from its own directory at runtime
+        # (the event-stream broker relies on it) — ship both
         uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.name }}
-          path: src-tauri/target/debug/ripcut*
+          path: |
+            src-tauri/target/debug/ripcut*
+            src-tauri/target/debug/hookdaemon*
           if-no-files-found: error
 
   semver:

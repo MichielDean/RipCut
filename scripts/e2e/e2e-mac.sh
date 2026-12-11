@@ -278,44 +278,6 @@ start_target() {
   fi
   focus_target
 }
-start_target() {
-  # pick an interpreter with tkinter (Apple CLT python strips tkinter;
-  # brew installs need the python-tk keg)
-  local PYX=""
-  local cand
-  for cand in python3 python3.13 python3.12 python3.11 /usr/bin/python3; do
-    command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import tkinter" 2>/dev/null && { PYX="$cand"; break; }
-  done
-  if [[ -z "$PYX" ]]; then
-    command -v brew >/dev/null 2>&1 || { echo "e2e-mac: no tkinter interpreter and no brew"; return 1; }
-    brew install --quiet python-tk >/dev/null 2>&1 || brew install --quiet python@3.13 python-tk@3.13 >/dev/null 2>&1
-    for cand in python3 python3.13; do
-      command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import tkinter" 2>/dev/null && { PYX="$cand"; break; }
-    done
-  fi
-  if [[ -z "$PYX" ]]; then
-    echo "e2e-mac: no interpreter with tkinter found (checked python3/.13/.12/.11/usr and brew)"
-    return 1
-  fi
-  write_target_script
-  "$PYX" "$TARGET_PY" >>"$WORK/target.log" 2>&1 &
-  PY_TARGET_PID=$!
-  # the window itself is the readiness signal — search it across every
-  # process (the interpreter's process name varies: Python/python3/3.13)
-  local ok="" i
-  for i in {1..30}; do
-    sleep 0.5
-    ok="$(osascript -e 'tell application "System Events" to exists (windows of (every process whose name contains "ython") whose name is "RipCutTarget")' 2>>"$WORK/target.log")" || true
-    [[ "$ok" == "true" ]] && break
-  done
-  if [[ "$ok" != "true" ]]; then
-    echo "e2e-mac: RipCutTarget window never appeared (interpreter: $PYX, pid: $PY_TARGET_PID)"
-    ps aux | grep -iE "ipython3?" | grep -v grep | head -3 >&2
-    tail -20 "$WORK/target.log" >&2
-    return 1
-  fi
-  focus_target
-}
 
 focus_target() { osascript -e 'tell application "System Events" to (first process whose name contains "ython")' >/dev/null 2>&1 && { osascript -e 'tell application "System Events" to set frontmost of (first process whose name contains "ython") to true' >/dev/null 2>&1; true; } || true; sleep 0.3; }
 reset_target() {
