@@ -144,8 +144,9 @@ jobs:
             name: linux
           - os: windows-latest
             name: windows
-          - os: macos-latest
-            name: macos
+        # macOS (arm) dropped from the always-on e2e matrix: the arm
+        # runner's slow System Events round-trips made the pipeline 45+.
+        # mac e2e still runs via workflow_dispatch (e2e full) on demand.
     defaults:
       run:
         shell: bash
@@ -228,7 +229,7 @@ jobs:
           import json, os, sys
 
           summaries = open(sys.argv[1], "a")
-          order = ["linux", "windows", "macos"]
+          order = ["linux", "windows"]
           per = {}
           for name in order:
               path = f"e2e-download/e2e-{name}/e2e-result.json"
@@ -249,11 +250,12 @@ jobs:
                       scenarios.append((key, row.get("pass", False)))
 
           summaries.write("## E2E — full-chain suite (real clipboard, injected keystrokes, on-disk store assertions)\n\n")
-          summaries.write("| scenario | linux | windows | macos |\n|---|---|---|---|\n")
+          summaries.write("| scenario | linux | windows |\n|---|---|---|---|\n")
           overall_fail = False
           for name, _ in scenarios:
               cells = []
               for osname in order:
+                  pass
                   row = None
                   for item in per.get(osname) or []:
                       if item.get("scenario") == name:
