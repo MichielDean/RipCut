@@ -4,18 +4,12 @@ description: Semantic versioning and CI release flow for this repo. Use for any 
 
 # Semantic versioning — RipCut
 
-Version decision is mechanical, from conventional commits. Author every
-commit as `<type>[: scope]: <imperative summary>`:
-
-## Commit types and versions
-
-- `feat:` — new user-visible capability. Bumps the minor version.
-- `feat!:` / any subject containing `!:` — breaks compatibility with the
-  previous release. Bumps the major version.
-- `fix:` — user-visible defect fix. Bumps the patch version.
-- `chore:`, `docs:`, `ci:`, `refactor:` — anything else. Bumps the patch
-  version when pushed to main (every approved main push ships), and never
-  bumps when there are no new commits since the last tag.
+Version decision is mechanical, from conventional commit subjects since the
+last `v*` tag (`scripts/next-version.sh` is the authority: subjects
+containing `!:` → major, `feat`-prefixed → minor, `fix`-prefixed → patch,
+anything else → patch where commits exist). Commit-message authoring rules
+live in `.opencode/skills/conventional-commits/SKILL.md`; keep authoring
+guidance there and version calculation in this file.
 
 ## Dry run
 
