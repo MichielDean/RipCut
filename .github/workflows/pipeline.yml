@@ -118,11 +118,13 @@ jobs:
         with: { fetch-depth: 0 }
       - id: dryrun
         run: |
-          read -r CURRENT NEXT SHOULD < <(scripts/next-version.sh | tr '\t' ' ') \
-            || { echo "semver: next-version.sh produced no parsable output"; scripts/next-version.sh 2>&1 || true; exit 1; }
-          if [[ -z "$CURRENT" || -z "$SHOULD" ]]; then
-            echo "semver: script printed empty fields"
-            scripts/next-version.sh 2>&1 || true
+          raw="$(scripts/next-version.sh 2>&1 || true)"
+          echo "semver raw output: [$raw]" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "semver pwd: $(pwd), script bytes: $(wc -c < scripts/next-version.sh 2>&1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "semver tags: $(git tag -l 'v*' | tr '\n' ' ') | last tag: $(git describe --tags --match 'v*' --abbrev=0 2>&1 || echo none)" | tee -a "$GITHUB_STEP_SUMMARY"
+          read -r CURRENT NEXT SHOULD < <(echo "$raw" | tr '\t' ' ' || true)
+          if [[ -z "$CURRENT" || -z "$NEXT" || -z "$SHOULD" ]]; then
+            echo "semver: fields empty (current=$CURRENT next=$NEXT should=$SHOULD) — failing"
             exit 1
           fi
           echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
