@@ -146,8 +146,8 @@ jobs:
             name: windows
           # Intel (x64) mac runner: the arm runners' synthetic-input
           # round-trips made the mac leg run 45+ minutes end to end.
-          # macos-15-intel: supported standard label (~2027 horizon)
-          - os: macos-15-intel
+          # macos-26-intel = newest Intel label (Tahoe, 4 vCPU / 14 GB)
+          - os: macos-26-intel
             name: macos
     defaults:
       run:
