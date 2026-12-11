@@ -275,10 +275,23 @@ PY
 }
 
 start_target() {
-  # tkinter comes with Apple's system python3; brew's python needs python-tk
-  python3 -c "import tkinter" 2>/dev/null || { brew install --quiet python-tk || return 1; }
+  # pick an interpreter with tkinter (Apple CLT python strips tkinter;
+  # brew installs need the python-tk keg)
+  local PYX=""
+  local cand
+  for cand in python3 python3.13 python3.12 python3.11 /usr/bin/python3; do
+    command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import tkinter" 2>/dev/null && { PYX="$cand"; break; }
+  done
+  if [[ -z "$PYX" ]]; then
+    command -v brew >/dev/null 2>&1 || { echo "e2e-mac: no tkinter interpreter and no brew"; return 1; }
+    brew install --quiet python-tk >/dev/null 2>&1 || brew install --quiet python@3.13 python-tk@3.13 >/dev/null 2>&1
+    for cand in python3 python3.13; do
+      command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import tkinter" 2>/dev/null && { PYX="$cand"; break; }
+    done
+  fi
+  [[ -n "$PYX" ]] || { echo "e2e-mac: no interpreter with tkinter found"; return 1; }
   write_target_script
-  python3 "$TARGET_PY" >>"$WORK/target.log" 2>&1 &
+  "$PYX" "$TARGET_PY" >>"$WORK/target.log" 2>&1 &
   PY_TARGET_PID=$!
   local ok="" i
   for i in {1..30}; do
