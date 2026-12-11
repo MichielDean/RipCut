@@ -118,7 +118,13 @@ jobs:
         with: { fetch-depth: 0 }
       - id: dryrun
         run: |
-          read -r CURRENT NEXT SHOULD < <(scripts/next-version.sh | tr '\t' ' ')
+          read -r CURRENT NEXT SHOULD < <(scripts/next-version.sh | tr '\t' ' ') \
+            || { echo "semver: next-version.sh produced no parsable output"; scripts/next-version.sh 2>&1 || true; exit 1; }
+          if [[ -z "$CURRENT" || -z "$SHOULD" ]]; then
+            echo "semver: script printed empty fields"
+            scripts/next-version.sh 2>&1 || true
+            exit 1
+          fi
           echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
           echo "next=$NEXT" >> "$GITHUB_OUTPUT"
           echo "should_release=$SHOULD" >> "$GITHUB_OUTPUT"
@@ -412,6 +418,7 @@ jobs:
         run: |
           VER="v${{ needs.semver.outputs.next }}"
           NEW="${VER#v}"
+          [[ -n "$NEW" ]] || { echo "release: semver version output empty — refusing to bump"; exit 1; }
           sed -i 's/"version": "[^"]*"/"version": "'"$NEW"'"/' package.json
           sed -i 's/"version": "[^"]*"/"version": "'"$NEW"'"/' src-tauri/tauri.conf.json
           sed -i 's/^version = "[^"]*"/version = "'"$NEW"'"/' src-tauri/Cargo.toml
