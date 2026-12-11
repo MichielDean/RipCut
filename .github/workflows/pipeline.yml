@@ -416,11 +416,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          # full history + tags so next-version.sh can compute the bump
+          # here directly — cross-job semver outputs proved unreliable
       - name: bump version files (package.json, tauri.conf.json, Cargo.toml, Cargo.lock)
         run: |
-          VER="v${{ needs.semver.outputs.next }}"
-          NEW="${VER#v}"
-          [[ -n "$NEW" ]] || { echo "release: semver version output empty — refusing to bump"; exit 1; }
+          read -r CURRENT NEW SHOULD < <(scripts/next-version.sh | tr '\t' ' ') \
+            || { scripts/next-version.sh 2>&1 || true; exit 1; }
+          [[ "$SHOULD" == "true" && -n "$NEW" && "$NEW" != "$CURRENT" ]] \
+            || { echo "release: no releasable bump computed (current=$CURRENT next=$NEW should=$SHOULD)"; exit 1; }
+          VER="v$NEW"
           sed -i 's/"version": "[^"]*"/"version": "'"$NEW"'"/' package.json
           sed -i 's/"version": "[^"]*"/"version": "'"$NEW"'"/' src-tauri/tauri.conf.json
           sed -i 's/^version = "[^"]*"/version = "'"$NEW"'"/' src-tauri/Cargo.toml
