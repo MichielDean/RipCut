@@ -218,6 +218,10 @@ readback_or_simulated_paste() { # if the app's own (trust-gated) paste never
   if [[ -z "$got" ]]; then
     focus_target
     echo "fallback: process-targeted cmd+v at $(date +%H:%M:%S)" >>"$OUT/logs/fallback.log" 2>&1 || true
+    # defensive modifier clear: stale shift/cmd state turns the paste into
+    # the app's own hotkey instead of a paste (seen in CI logs)
+    fast 'key up command
+key up shift'
     osascript -e 'tell application "System Events" to tell (first process whose name contains "ython") to keystroke "v" using {command down}' >>"$OUT/logs/fallback.log" 2>&1 || true
     sleep 1.5
     got="$(readback_target)"
