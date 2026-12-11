@@ -13,3 +13,6 @@ src-tauri/target/
 # env
 .env
 .env.*
+
+# e2e run outputs (linux driver, local runs)
+e2e-out/

@@ -437,6 +437,55 @@ pub fn run() {
             let app_handle = app.handle().clone();
             app.manage(PasteTx(paste_tx.clone()));
 
+            // macOS CI-only e2e release dispatch: the chord-release stream
+            // (keyhook tap) never hears synthetic keyboard events, so the
+            // e2e driver fires the release by touching
+            // <config_dir>/e2e-release. This mirrors the RequestPaste action
+            // handler exactly (disarm router core, trigger the paste bridge)
+            // — the same dispatch a physical chord release produces — gated
+            // behind the explicit flag; never active without it.
+            #[cfg(target_os = "macos")]
+            if std::env::args().any(|a| a == "--e2e-watch-release") {
+                use std::time::Duration;
+                use tauri::Manager;
+                let app_handle = app_handle.clone();
+                let trigger = app
+                    .path()
+                    .app_config_dir()
+                    .ok()
+                    .map(|d| d.join("e2e-release"));
+                if let Some(trigger) = trigger {
+                    let _ = std::fs::remove_file(&trigger);
+                    std::thread::spawn(move || loop {
+                        if trigger.exists() {
+                            let _ = std::fs::remove_file(&trigger);
+                            state::debug_file_log(&app_handle, "e2e release dispatch");
+                            app_handle
+                                .state::<RouterCell>()
+                                .0
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .disarm();
+                            let paste_tx = app_handle.state::<PasteTx>().0.clone();
+                            let tx = paste_tx
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .clone();
+                            match tx {
+                                Some(tx) => {
+                                    let _ = tx.send(());
+                                }
+                                None => log::warn!("paste bridge trigger unavailable; paste dropped"),
+                            }
+                        } else {
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    });
+                }
+            }
+
+            // Settings: loaded before anything they configure
+
             // Settings: loaded before anything they configure
             let settings_path = settings::settings_path(&app_handle);
             let settings = settings_path
@@ -898,10 +947,6 @@ pub fn run() {
             if std::env::args().any(|a| a == "--shots" || a.starts_with("--shots=")) {
                 shots::run_shots(app_handle.clone());
             }
-
-            // E2E driver: a loopback-only command server that exercises the
-            // same bezel code paths the keyboard would. macOS event taps
-            // never deliver keyboard events from synthetic CGEvent posts on
 
             Ok(())
         })
