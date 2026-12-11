@@ -218,7 +218,7 @@ readback_or_simulated_paste() { # if the app's own (trust-gated) paste never
   if [[ -z "$got" ]]; then
     focus_target
     echo "fallback: process-targeted cmd+v at $(date +%H:%M:%S)" >>"$OUT/logs/fallback.log" 2>&1 || true
-    osascript -e 'tell application "System Events" to tell process "Python" to keystroke "v" using {command down}' >>"$OUT/logs/fallback.log" 2>&1 || true
+    osascript -e 'tell application "System Events" to tell (first process whose name contains "ython") to keystroke "v" using {command down}' >>"$OUT/logs/fallback.log" 2>&1 || true
     sleep 1.5
     got="$(readback_target)"
     printf '%s' "$got"
@@ -298,22 +298,24 @@ start_target() {
   write_target_script
   "$PYX" "$TARGET_PY" >>"$WORK/target.log" 2>&1 &
   PY_TARGET_PID=$!
-  # the window itself is the readiness signal (title RipCutTarget)
+  # the window itself is the readiness signal — search it across every
+  # process (the interpreter's process name varies: Python/python3/3.13)
   local ok="" i
   for i in {1..30}; do
     sleep 0.5
-    ok="$(osascript -e 'tell application "System Events" to name of (first window of (first process whose name contains "Python"))' 2>>"$WORK/target.log")" || true
-    [[ "$ok" == "RipCutTarget" ]] && break
+    ok="$(osascript -e 'tell application "System Events" to exists (windows of (every process whose name contains "ython") whose name is "RipCutTarget")' 2>>"$WORK/target.log")" || true
+    [[ "$ok" == "true" ]] && break
   done
   if [[ "$ok" != "true" ]]; then
-    echo "e2e-mac: RipCutTarget window never appeared"
+    echo "e2e-mac: RipCutTarget window never appeared (interpreter: $PYX, pid: $PY_TARGET_PID)"
+    ps aux | grep -iE "ipython3?" | grep -v grep | head -3 >&2
     tail -20 "$WORK/target.log" >&2
     return 1
   fi
   focus_target
 }
 
-focus_target() { osascript -e 'tell application "System Events" to tell process "Python" to set frontmost to true' >/dev/null 2>&1 || true; sleep 0.3; }
+focus_target() { osascript -e 'tell application "System Events" to (first process whose name contains "ython")' >/dev/null 2>&1 && { osascript -e 'tell application "System Events" to set frontmost of (first process whose name contains "ython") to true' >/dev/null 2>&1; true; } || true; sleep 0.3; }
 reset_target() {
   focus_target
   fast 'keystroke "a" using {command down}
