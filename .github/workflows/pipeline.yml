@@ -144,7 +144,9 @@ jobs:
             name: linux
           - os: windows-latest
             name: windows
-          - os: macos-latest
+          # macos-13 = Intel (x64): the arm runners' synthetic-input
+          # round-trips made the mac leg run 45+ minutes end to end
+          - os: macos-13
             name: macos
     defaults:
       run:
