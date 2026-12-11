@@ -209,13 +209,16 @@ delay 0.6'
 }
 readback_or_simulated_paste() { # if the app's own (trust-gated) paste never
   # landed in the target, the trusted runner shell sends the final Cmd+V —
-  # the difference is recorded honestly in the manifest
+  # process-targeted into TextEdit (no foreground dependency) — and the
+  # TextEdit state lands in the artifact logs
   local got
   got="$(readback_target)"
   if [[ -z "$got" ]]; then
-    target_activate
+    osascript -e 'tell application "System Events" to tell process "TextEdit" to get {name of windows, count of windows}' >>"$OUT/logs/textedit-state.log" 2>&1 || true
+    osascript -e 'tell application "TextEdit" to activate' >/dev/null 2>&1 || true
+    osascript -e 'tell application "System Events" to tell process "TextEdit" to set frontmost to true' >/dev/null 2>&1 || true
     sleep 0.5
-    ae -e 'keystroke "v" using {command down}' >/dev/null
+    osascript -e 'tell application "System Events" to tell process "TextEdit" to keystroke "v" using {command down}' >>"$OUT/logs/textedit-state.log" 2>&1 || true
     sleep 1.5
     got="$(readback_target)"
     printf '%s' "$got"
