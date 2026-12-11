@@ -162,6 +162,9 @@ jobs:
         with:
           name: bin-${{ matrix.name }}
           path: src-tauri/target/debug
+      - name: make binary executable (unix)
+        if: runner.os != 'Windows'
+        run: chmod +x src-tauri/target/debug/ripcut
       - name: runtime deps (linux - display, injection, clipboard, window manager)
         if: runner.os == 'Linux'
         run: |
