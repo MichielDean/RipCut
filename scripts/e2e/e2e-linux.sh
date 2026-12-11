@@ -172,7 +172,19 @@ TARGET_PY="$WORK/paste-target.py"
 write_target_script() { return 0; }
 
 start_target() {
-  E2E_TARGET_OUT="$WORK/tkbuffer.txt" python3 "$REPO_ROOT/scripts/e2e/mirror-target.py" >"$WORK/target-stdout.log" 2>"$WORK/target-stderr.log" &
+  # the default python3 on CI runners may be an interpreter without
+  # tkinter (pyenv shim) even though apt python3-tk is installed; pick
+  # one that actually imports tkinter
+  local PYX=""
+  local cand
+  for cand in /usr/bin/python3 python3; do
+    command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import tkinter" 2>/dev/null && { PYX="$cand"; break; }
+  done
+  if [[ -z "$PYX" ]]; then
+    echo "e2e-linux: no interpreter with tkinter found (python3-tk must be installed)"
+    return 1
+  fi
+  E2E_TARGET_OUT="$WORK/tkbuffer.txt" "$PYX" "$REPO_ROOT/scripts/e2e/mirror-target.py" >"$WORK/target-stdout.log" 2>"$WORK/target-stderr.log" &
   PY_TARGET_PID=$!
   local id="" i
   for i in {1..30}; do
@@ -180,7 +192,11 @@ start_target() {
     id="$(xdotool search --onlyvisible --name '^RipCutTarget$' | head -1)"
     [[ -n "$id" ]] && break
   done
-  [[ -n "$id" ]] || { tail -20 "$WORK/target-stderr.log" 2>/dev/null >&2; return 1; }
+  if [[ -z "$id" ]]; then
+    echo "e2e-linux: RipCutTarget window never appeared (interpreter: $PYX)"
+    tail -20 "$WORK/target-stderr.log" 2>/dev/null >&2 || true
+    return 1
+  fi
   xdotool windowactivate --sync "$id" >/dev/null 2>&1 || xdotool windowfocus --sync "$id"
   TARGET_WIN="$id"
 }
@@ -195,7 +211,11 @@ start_target() {
     id="$(xdotool search --onlyvisible --name '^RipCutTarget$' | head -1)"
     [[ -n "$id" ]] && break
   done
-  [[ -n "$id" ]] || { tail -20 "$WORK/target-stderr.log" 2>/dev/null >&2; return 1; }
+  if [[ -z "$id" ]]; then
+    echo "e2e-linux: RipCutTarget window never appeared (interpreter: $PYX)"
+    tail -20 "$WORK/target-stderr.log" 2>/dev/null >&2 || true
+    return 1
+  fi
   xdotool windowactivate --sync "$id" >/dev/null 2>&1 || xdotool windowfocus --sync "$id"
   TARGET_WIN="$id"
 }
