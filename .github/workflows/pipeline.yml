@@ -128,7 +128,7 @@ jobs:
           echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
           echo "next=$NEXT" >> "$GITHUB_OUTPUT"
           echo "should_release=$SHOULD" >> "$GITHUB_OUTPUT"
-          echo "## Next version\n\`v$NEXT\` (current v$CURRENT, release: $SHOULD)" >> "$GITHUB_STEP_SUMMARY"
+          echo "## Next version\n\`v$NEXT\` (current v$CURRENT, release: $SHOULD) — commit range: \$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || echo none)..HEAD" >> "$GITHUB_STEP_SUMMARY"
 
   shots:
     name: capture (${{ matrix.name }})

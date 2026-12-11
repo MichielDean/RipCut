@@ -161,12 +161,31 @@ $VK_2     = [ushort]0x32
 
 # -- clipboard (real system clipboard) --------------------------------
 function Set-ClipText([string]$text) {
-  [System.Windows.Forms.Clipboard]::Clear()
-  Start-Sleep -Milliseconds 200
-  [System.Windows.Forms.Clipboard]::SetText($text)
-  Start-Sleep -Milliseconds 300
+  # "Requested Clipboard operation did not succeed" is a transient on
+  # runner sessions (clipboard contention): retry before failing a scenario
+  for ($attempt = 1; $attempt -le 6; $attempt++) {
+    try {
+      [System.Windows.Forms.Clipboard]::Clear()
+      Start-Sleep -Milliseconds 150
+      [System.Windows.Forms.Clipboard]::SetText($text)
+      Start-Sleep -Milliseconds 250
+      return
+    } catch {
+      Start-Sleep -Milliseconds (200 * $attempt)
+    }
+  }
+  throw "clipboard SetText failed after retries: $text"
 }
-function Get-ClipText { [string][System.Windows.Forms.Clipboard]::GetText() }
+function Get-ClipText([int]$maxAgeMs = 0) {
+  for ($attempt = 1; $attempt -le 6; $attempt++) {
+    try {
+      return [string][System.Windows.Forms.Clipboard]::GetText()
+    } catch {
+      Start-Sleep -Milliseconds (200 * $attempt)
+    }
+  }
+  return ""
+}
 
 # -- the app's own store (as persisted, JSON) -------------------------
 function Read-Store {
