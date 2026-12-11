@@ -144,9 +144,10 @@ jobs:
             name: linux
           - os: windows-latest
             name: windows
-          # macos-13 = Intel (x64): the arm runners' synthetic-input
-          # round-trips made the mac leg run 45+ minutes end to end
-          - os: macos-13
+          # Intel (x64) mac runner: the arm runners' synthetic-input
+          # round-trips made the mac leg run 45+ minutes end to end.
+          # macos-15-intel: supported standard label (~2027 horizon)
+          - os: macos-15-intel
             name: macos
     defaults:
       run:
