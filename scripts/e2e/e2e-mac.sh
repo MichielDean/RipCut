@@ -289,17 +289,25 @@ start_target() {
       command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import tkinter" 2>/dev/null && { PYX="$cand"; break; }
     done
   fi
-  [[ -n "$PYX" ]] || { echo "e2e-mac: no interpreter with tkinter found"; return 1; }
+  if [[ -z "$PYX" ]]; then
+    echo "e2e-mac: no interpreter with tkinter found (checked python3/.13/.12/.11/usr and brew)"
+    return 1
+  fi
   write_target_script
   "$PYX" "$TARGET_PY" >>"$WORK/target.log" 2>&1 &
   PY_TARGET_PID=$!
+  # the window itself is the readiness signal (title RipCutTarget)
   local ok="" i
   for i in {1..30}; do
     sleep 0.5
-    ok="$(osascript -e 'tell application "System Events" to (exists process "Python")' 2>/dev/null)"
+    ok="$(osascript -e 'tell application "System Events" to name of (windows of (first process whose name contains "Python")) contains "RipCutTarget"' 2>>"$WORK/target.log")"
     [[ "$ok" == "true" ]] && break
   done
-  [[ "$ok" == "true" ]] || { tail -20 "$WORK/target.log" >&2; return 1; }
+  if [[ "$ok" != "true" ]]; then
+    echo "e2e-mac: RipCutTarget window never appeared"
+    tail -20 "$WORK/target.log" >&2
+    return 1
+  fi
   focus_target
 }
 
@@ -307,7 +315,8 @@ focus_target() { osascript -e 'tell application "System Events" to tell process 
 reset_target() {
   focus_target
   fast 'keystroke "a" using {command down}
-key code 51'  # select all + delete, one round-trip
+key code 51' || echo "e2e-mac: warn: target reset keystrokes failed: $?"
+  sleep 0.3
 }
 readback_target() { cat "$OUT/tkbuffer.txt" 2>/dev/null; }
 
@@ -657,7 +666,7 @@ record "accessibility-trust" pass "TCC rows inserted and verified in db; app AXI
 
 # paste target up and focused before the app launches
 pkill -f "$TARGET_PY" 2>/dev/null || true
-start_target
+start_target || { echo "e2e-mac: FAIL paste-target setup"; record "paste-target" fail "Tk target never came up (see target.log)"; write_manifest; exit 1; }
 reset_target
 
 write_settings 5 true
