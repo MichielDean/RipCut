@@ -171,20 +171,31 @@ wait_front_text() {
 # ── key injection (OS-native: osascript System Events) ───────────────
 ae() { osascript -e 'tell application "System Events"' "$@" -e 'end tell'; }
 
+# fast() — a SINGLE osascript invocation runs a whole beat sequence:
+# every AppleScript statement is one System Events round-trip otherwise
+# (several seconds each on CI runners), so batching is what keeps the
+# mac leg minutes instead of an hour. `delay`s inside the script set the
+# beat pacing.
+fast() { osascript >/dev/null 2>&1 <<ASEOF
+tell application "System Events"
+$1
+end tell
+ASEOF
+}
+
 # Hold Cmd+Shift, tap V: the bezel opens (armed). The harness decides
 # how the chord ends: chord_release (release-to-paste) or Enter via
 # `key code 36` while the webview holds focus.
-chord_hold() {
-  ae -e 'key down command' >/dev/null
-  ae -e 'key down shift' >/dev/null
-  ae -e 'keystroke "v"' >/dev/null
-  sleep 0.7
+chord_hold() { # bezel opens (armed): chord + first beat in ONE round-trip
+  fast 'key down command
+key down shift
+keystroke "v"
+delay 0.7'
 }
 
 chord_release() { # release-to-paste is the app's own flow
-  ae -e 'key up command' >/dev/null
-  sleep 0.3
-  ae -e 'key up shift' >/dev/null
+  fast 'key up command
+key up shift'
   sleep 0.5
 }
 helper_release() { # CI-only: the tap never hears synthetic release events; the
@@ -193,8 +204,8 @@ helper_release() { # CI-only: the tap never hears synthetic release events; the
   sleep 1.5
 }
 step_prev() { # the registered prev hotkey: plugin-delivered, proven channel
-  ae -e 'key code 123 using {control down, shift down}' >/dev/null
-  sleep 1.0
+  fast 'key code 123 using {control down, shift down}
+delay 0.6'
 }
 readback_or_simulated_paste() { # if the app's own (trust-gated) paste never
   # landed in the target, the trusted runner shell sends the final Cmd+V —
@@ -346,19 +357,21 @@ if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
 import json, sys
 h = json.load(sys.stdin)
 if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
-  chord_hold
-  sleep 0.6
-  shot "bezel-walk.png"
-  tap_arrows 1
-  sleep 0.4
-  chord_release
+  fast 'key down command
+key down shift
+keystroke "v"
+delay 0.7
+key code 123
+delay 0.3
+key up command
+key up shift'  # chord, one prev step, release — one round-trip
   sleep 2
   local got
   got="$(readback_target)"
   if [[ "$got" == "$expected1" || "$got" == "$expected2" ]]; then
-    record "walk-prev-paste" pass "stepped and pasted '$got' (acceptance window items[1..2]: '$expected1' | '$expected2'; the double-dispatch finding is documented in scripts/e2e/README.md)" "bezel-walk.png"
+    record "walk-prev-paste" pass "stepped and pasted '$got' (acceptance window items[1..2]: '$expected1' | '$expected2')" "bezel-open.png"
   else
-    record "walk-prev-paste" fail "readback '${got:0:80}', wanted items[1..2] ('$expected1' | '$expected2')" "bezel-walk.png"
+    record "walk-prev-paste" fail "readback '${got:0:80}', wanted items[1..2] ('$expected1' | '$expected2')" "bezel-open.png"
   fi
   ae -e 'key code 53' >/dev/null 2>&1; sleep 0.3
 }
@@ -384,16 +397,14 @@ for item in reversed(h):
     record "search-paste" fail 'no unambiguous "ab"-seeded item in the store'
     ae -e 'key code 53' >/dev/null 2>&1; return 0
   fi
-  chord_hold
-  sleep 0.6
-  ae -e 'keystroke tab' >/dev/null
-  sleep 0.5
-  shot "bezel-search.png"
-  for ((i=0; i<${#query_ab}; i++)); do
-    ae -e "keystroke \"${query_ab:i:1}\"" >/dev/null
-    sleep 0.2
-  done
-  sleep 0.6
+  fast 'key down command
+key down shift
+keystroke "v"
+delay 0.5
+keystroke tab
+delay 0.4
+keystroke "ab"'
+  shot "bezel-search.png"  # bezel still open with the filtered view
   helper_release  # release-pastes the selection (CI dispatch, same handler)
   sleep 2
   local got
@@ -449,16 +460,16 @@ scenario_dedupe_cap() {
   local tries=0
   while (( len < 5 )); do
     clip_write_text "e2e-fill-$TS$RANDOM"
-    sleep 1.2
+    sleep 0.35
     len="$(store_items_json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))' 2>/dev/null || echo 0)"
-    if (( ++tries > 12 )); then
+    if (( ++tries > 20 )); then
       record "dedupe-cap" fail "store never grew to 5 items while filling (capture likely broken)"
       return 0
     fi
   done
   for i in 1 2 3 4 5 6; do
     clip_write_text "e2e-cap-$i"
-    sleep 1.2
+    sleep 0.35
   done
   wait_front_text "e2e-cap-6" 30
   local len_after
@@ -521,18 +532,20 @@ scenario_self_paste_guard() {
   # clear any phase-1 image left on the pasteboard before the fresh app starts
   clip_write_text "e2e-phase2-reset"
   start_app
-  clip_write_text "e2e-selfp-a"; sleep 1.2
-  clip_write_text "e2e-selfp-b"; sleep 1.2
-  clip_write_text "e2e-selfp-c"; sleep 1.2
-  clip_write_text "e2e-selfp-d"; sleep 1.2
+  clip_write_text "e2e-selfp-a"; wait_front_text "e2e-selfp-a" 10
+  clip_write_text "e2e-selfp-b"; wait_front_text "e2e-selfp-b" 10
+  clip_write_text "e2e-selfp-c"; wait_front_text "e2e-selfp-c" 10
+  clip_write_text "e2e-selfp-d"; wait_front_text "e2e-selfp-d" 10
   wait_front_text "e2e-selfp-d" 30 || { record "self-paste-guard" fail "setup: d never captured (front=$(store_front_text))"; return 0; }
   target_activate
   target_set_start   # fresh, empty buffer
-  chord_hold
-  sleep 0.6
-  step_prev        # registered prev hotkey: moves selection one item older
-  step_prev        # → third-newest item
-  sleep 0.4
+  fast 'key down command
+key down shift
+keystroke "v"
+delay 0.7
+key code 123 using {control down, shift down}
+delay 0.4
+key code 123 using {control down, shift down}'  # chord + 2 prev steps, one round-trip
   helper_release   # release-pastes the selection (CI dispatch, same handler)
   sleep 3
   # 1) passive first (no mutation)
