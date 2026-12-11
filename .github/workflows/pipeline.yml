@@ -146,8 +146,9 @@ jobs:
             name: windows
           # Intel (x64) mac runner: the arm runners' synthetic-input
           # round-trips made the mac leg run 45+ minutes end to end.
-          # macos-26-intel = newest Intel label (Tahoe, 4 vCPU / 14 GB)
-          - os: macos-26-intel
+          # 26-intel stayed queued 30+ min (no capacity there); 15-intel
+          # is the settled image with capacity
+          - os: macos-15-intel
             name: macos
     defaults:
       run:
