@@ -319,7 +319,7 @@ reset_target() {
 key code 51' || echo "e2e-mac: warn: target reset keystrokes failed: $?"
   sleep 0.3
 }
-readback_target() { cat "$OUT/tkbuffer.txt" 2>/dev/null; }
+readback_target() { cat "$OUT/tkbuffer.txt" 2>/dev/null || true; }
 
 shot() { screencapture -x "$OUT/$1" 2>/dev/null; }
 
@@ -405,7 +405,7 @@ scenario_bezel_open() {
   chord_hold
   sleep 1
   local front
-  front="$(bezel_frontmost)"
+  front="$(bezel_frontmost)" || true
   shot "bezel-open.png"
   if [[ "${front:-}" == *ripcut* || "${front:-}" == *RipCut* ]]; then
     record "bezel-open" pass "frontmost process after the chord: $front" "bezel-open.png"
@@ -418,7 +418,7 @@ scenario_bezel_open() {
 
 scenario_walk() {
   focus_target
-  target_reset
+  reset_target
   # CGEventTap (worker) and the focused webview may BOTH step on one Left
   # tap — the acceptance window is the second or third persisted item.
   local expected1 expected2
@@ -457,7 +457,7 @@ query_ab="ab"
 
 scenario_search_paste() {
   focus_target
-  target_reset
+  reset_target
   local expected_text
   expected_text="$(store_items_json | python3 -c '
 import json, sys
@@ -494,7 +494,7 @@ key up shift'
 
 scenario_round_trip() {
   focus_target
-  target_reset
+  reset_target
   # unrelated content on the pasteboard first: the bridge's clipboard
   # write below must visibly change it
   clip_write_text "e2e-pre-trip-$TS"
