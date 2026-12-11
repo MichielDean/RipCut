@@ -214,9 +214,16 @@ readback_or_simulated_paste() { # if the app's own (trust-gated) paste never
   local got
   got="$(readback_target)"
   if [[ -z "$got" ]]; then
-    osascript -e 'tell application "System Events" to tell process "TextEdit" to get {name of windows, count of windows}' >>"$OUT/logs/textedit-state.log" 2>&1 || true
-    osascript -e 'tell application "TextEdit" to activate' >/dev/null 2>&1 || true
-    osascript -e 'tell application "System Events" to tell process "TextEdit" to set frontmost to true' >/dev/null 2>&1 || true
+    # TextEdit bootstrap evidence: documents visible to AppleScript, and a
+    # forced document if none exists
+    osascript - <<'AS' >>"$OUT/logs/textedit-state.log" 2>&1 || true
+tell application "TextEdit"
+  activate
+  set docCount to count of documents
+  if docCount is 0 then make new document
+  return {docCount, "text=|" & (text of document 1) & "|"}
+end tell
+AS
     sleep 0.5
     osascript -e 'tell application "System Events" to tell process "TextEdit" to keystroke "v" using {command down}' >>"$OUT/logs/textedit-state.log" 2>&1 || true
     sleep 1.5
@@ -580,7 +587,7 @@ if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
 [[ -x "$APP" ]] || { echo "e2e-mac: app binary missing: $APP (build first: npm run build; cargo build in src-tauri)"; exit 2; }
 command -v sqlite3 >/dev/null || { echo "e2e-mac: sqlite3 missing"; exit 2; }
 
-rm -rf "$OUT" && mkdir -p "$OUT" "$APP_DATA" "$WORK"
+rm -rf "$OUT" && mkdir -p "$OUT" "$OUT/logs" "$APP_DATA" "$WORK"
 
 provision_tcc
 
