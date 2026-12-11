@@ -295,11 +295,11 @@ jobs:
                           row = item
                           break
                   if row is None:
-                      if per.get(osname) is None:
-                          cells.append("—")
-                      else:
-                          cells.append("missing")
-                          overall_fail = True
+                      # a leg the scenario never ran on (mac has
+                      # accessibility-trust; windows folds capture-text
+                      # into capture-order) is "n/a", not a failure —
+                      # crashed legs fail their own e2e job
+                      cells.append("—")
                   elif row.get("pass"):
                       cells.append("✅ pass")
                   else:
