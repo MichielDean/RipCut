@@ -78,6 +78,12 @@ jobs:
           sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
       - name: tsc + vite build
         run: npm ci && npm run build
+      # platform-specific tests only: modules named platform::* gated on
+      # their target_os (windows paste/hook suites etc.); the shared pure-
+      # logic suites run once in the test job on linux
+      - name: platform tests (this os only)
+        working-directory: src-tauri
+        run: cargo test --locked "platform::"
       - name: build app (debug binary, frontend embedded)
         working-directory: src-tauri
         run: cargo build --locked
