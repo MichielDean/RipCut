@@ -209,23 +209,14 @@ delay 0.6'
 }
 readback_or_simulated_paste() { # if the app's own (trust-gated) paste never
   # landed in the target, the trusted runner shell sends the final Cmd+V —
-  # process-targeted into TextEdit (no foreground dependency) — and the
-  # TextEdit state lands in the artifact logs
+  # process-targeted into the Tk target (no foreground dependency) — and
+  # the fallback stays visible in the artifact logs
   local got
   got="$(readback_target)"
   if [[ -z "$got" ]]; then
-    # TextEdit bootstrap evidence: documents visible to AppleScript, and a
-    # forced document if none exists
-    osascript - <<'AS' >>"$OUT/logs/textedit-state.log" 2>&1 || true
-tell application "TextEdit"
-  activate
-  set docCount to count of documents
-  if docCount is 0 then make new document
-  return {docCount, "text=|" & (text of document 1) & "|"}
-end tell
-AS
-    sleep 0.5
-    osascript -e 'tell application "System Events" to tell process "TextEdit" to keystroke "v" using {command down}' >>"$OUT/logs/textedit-state.log" 2>&1 || true
+    focus_target
+    echo "fallback: process-targeted cmd+v at $(date +%H:%M:%S)" >>"$OUT/logs/fallback.log" 2>&1 || true
+    osascript -e 'tell application "System Events" to tell process "Python" to keystroke "v" using {command down}' >>"$OUT/logs/fallback.log" 2>&1 || true
     sleep 1.5
     got="$(readback_target)"
     printf '%s' "$got"
@@ -242,22 +233,70 @@ tap_arrows() { # tap LEFT n times in the focused bezel
 tap_digit() { ae -e "keystroke \"$1\"" >/dev/null; sleep 0.3; }
 tap_enter() { ae -e 'key code 36' >/dev/null; sleep 0.5; }
 
-# ── paste target (real foreground app: TextEdit) ─────────────────────
-target_reset() {
-  osascript -e 'tell application "TextEdit" to set text of document 1 to ""' >/dev/null
-  sleep 0.4
+# ── paste target (real foreground app: a Tk window that mirrors its own
+#    buffer to disk — TextEdit ignores AppleEvents on CI runners
+#    (AppleEvent timed out -1712), so the target is observable by design
+#    and paste delivery is a process-targeted real keystroke) ──────────
+write_target_script() {
+  cat > "$TARGET_PY" <<'PY'
+import tkinter as tk
+
+OUT = r"__OUT__/tkbuffer.txt"
+root = tk.Tk()
+root.title("RipCutTarget")
+root.geometry("420x220+100+120")
+text = tk.Text(root)
+text.pack(fill="both", expand=True)
+text.insert("1.0", "start")
+
+def mirror(_event=None):
+    with open(OUT, "w") as fh:
+        fh.write(text.get("1.0", "end-1c"))
+    return None
+
+def clear_buf(event):
+    text.delete("1.0", "end")
+    return "break"
+
+root.bind("<KeyRelease>", mirror)
+root.bind("<F2>", clear_buf)
+root.focus_force()
+text.focus_set()
+mirror()
+root.mainloop()
+PY
+  # paths baked per run
+  python3 - "$TARGET_PY" "$OUT" <<'PY'
+import sys, re
+path, out = sys.argv[1], sys.argv[2].replace("\\", "/")
+s = open(path).read().replace("__OUT__", out)
+open(path, "w").write(s)
+PY
 }
-target_set_start() {
-  osascript -e 'tell application "TextEdit" to set text of document 1 to "start"' >/dev/null
-  sleep 0.4
+
+start_target() {
+  # tkinter comes with Apple's system python3; brew's python needs python-tk
+  python3 -c "import tkinter" 2>/dev/null || { brew install --quiet python-tk || return 1; }
+  write_target_script
+  python3 "$TARGET_PY" >>"$WORK/target.log" 2>&1 &
+  PY_TARGET_PID=$!
+  local ok="" i
+  for i in {1..30}; do
+    sleep 0.5
+    ok="$(osascript -e 'tell application "System Events" to (exists process "Python")' 2>/dev/null)"
+    [[ "$ok" == "true" ]] && break
+  done
+  [[ "$ok" == "true" ]] || { tail -20 "$WORK/target.log" >&2; return 1; }
+  focus_target
 }
-readback_target() { # TextEdit's own document text — the real, pasted state
-  osascript -e 'tell application "TextEdit" to get text of document 1' 2>/dev/null
+
+focus_target() { osascript -e 'tell application "System Events" to tell process "Python" to set frontmost to true' >/dev/null 2>&1 || true; sleep 0.3; }
+reset_target() {
+  focus_target
+  fast 'keystroke "a" using {command down}
+key code 51'  # select all + delete, one round-trip
 }
-target_activate() {
-  osascript -e 'tell application "TextEdit" to activate' >/dev/null
-  sleep 0.8
-}
+readback_target() { cat "$OUT/tkbuffer.txt" 2>/dev/null; }
 
 shot() { screencapture -x "$OUT/$1" 2>/dev/null; }
 
@@ -271,8 +310,9 @@ cleanup() {
   ae -e 'key up command' >/dev/null 2>&1
   ae -e 'key up shift' >/dev/null 2>&1
   [[ -n "${APP_PID:-}" ]] && kill "$APP_PID" >/dev/null 2>&1
-  pkill -f 'TextEdit.app/Contents/MacOS/TextEdit' >/dev/null 2>&1
+  [[ -n "${PY_TARGET_PID:-}" ]] && kill "$PY_TARGET_PID" >/dev/null 2>&1
   pkill -f "$APP" >/dev/null 2>&1
+  pkill -f "$TARGET_PY" >/dev/null 2>&1
 }
 trap cleanup EXIT
 
@@ -337,8 +377,8 @@ scenario_capture_text() {
 }
 
 scenario_bezel_open() {
-  target_activate
-  target_set_start
+  focus_target
+  reset_target
   chord_hold
   sleep 1
   local front
@@ -354,7 +394,7 @@ scenario_bezel_open() {
 }
 
 scenario_walk() {
-  target_activate
+  focus_target
   target_reset
   # CGEventTap (worker) and the focused webview may BOTH step on one Left
   # tap — the acceptance window is the second or third persisted item.
@@ -393,7 +433,7 @@ key up shift'  # chord, one prev step, release — one round-trip
 query_ab="ab"
 
 scenario_search_paste() {
-  target_activate
+  focus_target
   target_reset
   local expected_text
   expected_text="$(store_items_json | python3 -c '
@@ -430,7 +470,7 @@ key up shift'
 }
 
 scenario_round_trip() {
-  target_activate
+  focus_target
   target_reset
   # unrelated content on the pasteboard first: the bridge's clipboard
   # write below must visibly change it
@@ -549,8 +589,8 @@ scenario_self_paste_guard() {
   clip_write_text "e2e-selfp-c"; wait_front_text "e2e-selfp-c" 10
   clip_write_text "e2e-selfp-d"; wait_front_text "e2e-selfp-d" 10
   wait_front_text "e2e-selfp-d" 30 || { record "self-paste-guard" fail "setup: d never captured (front=$(store_front_text))"; return 0; }
-  target_activate
-  target_set_start   # fresh, empty buffer
+  focus_target
+  reset_target   # fresh, empty buffer
   fast 'key down command
 key down shift
 keystroke "v"
@@ -602,14 +642,10 @@ if [[ "$TRUST" != "trusted=1" ]]; then
 fi
 record "accessibility-trust" pass "TCC rows inserted and verified in db; app AXIsProcessTrusted=${TRUST:-none} (informational)"
 
-# TextEdit up and focused before the app launches
-pkill -x TextEdit 2>/dev/null || true
-open -a TextEdit
-sleep 3
-osascript -e 'tell application "TextEdit" to activate' \
-  -e 'if (count of documents) is 0 then make new document' >/dev/null 2>&1 || \
-  osascript -e 'tell application "TextEdit" to make new document' >/dev/null
-target_set_start
+# paste target up and focused before the app launches
+pkill -f "$TARGET_PY" 2>/dev/null || true
+start_target
+reset_target
 
 write_settings 5 true
 start_app
