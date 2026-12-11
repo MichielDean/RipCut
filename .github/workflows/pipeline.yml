@@ -12,6 +12,10 @@ on:
       tag:
         description: release tag (v*) — publishes signed installers
         required: true
+      e2e_mode:
+        description: e2e scope — core (fast gate) or full (complete chain)
+        required: false
+        default: full
   push:
     branches: [main]
     tags: ["v*"]
@@ -169,15 +173,23 @@ jobs:
         run: cargo build --locked
       - name: run full-chain e2e (linux)
         if: runner.os == 'Linux'
+        env:
+          # PR/push runs: the fast core gate; dispatch with
+          # e2e_mode=full gets the complete chain on demand
+          E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
         run: scripts/e2e/e2e-linux.sh
       - name: run full-chain e2e (windows)
         if: runner.os == 'Windows'
         # pwsh (7) is preinstalled on runners; powershell 5.1's parser
         # rejects the file on constructs 7 accepts — parse locally with 7
+        env:
+          E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
         shell: pwsh
         run: scripts/e2e/e2e-windows.ps1
       - name: run full-chain e2e (macos)
         if: runner.os == 'macOS'
+        env:
+          E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
         run: scripts/e2e/e2e-mac.sh
       - uses: actions/upload-artifact@v7
         if: always()

@@ -600,14 +600,25 @@ target_set_start
 write_settings 5 true
 start_app
 
-scenario_capture_text
-scenario_bezel_open
-scenario_walk
-scenario_search_paste
-scenario_round_trip
-scenario_dedupe_cap
-scenario_image
-scenario_self_paste_guard
+# Scenario gating: core mode (fast PR gate, per the test pyramid) runs
+# capture, bezel-open and the paste-back round trip; full mode is the
+# complete chain and runs on demand (workflow_dispatch, E2E_MODE=full).
+MODE="${E2E_MODE:-full}"
+want() {
+  [[ "$MODE" == full ]] && return 0
+  case "$1" in
+    scenario_capture_text|scenario_bezel_open|scenario_round_trip) return 0 ;;
+  esac
+  return 1
+}
+want scenario_capture_text && scenario_capture_text
+want scenario_bezel_open && scenario_bezel_open
+want scenario_walk && scenario_walk
+want scenario_search_paste && scenario_search_paste
+want scenario_round_trip && scenario_round_trip
+want scenario_dedupe_cap && scenario_dedupe_cap
+want scenario_image && scenario_image
+want scenario_self_paste_guard && scenario_self_paste_guard
 
 # report accessibility coverage of the tap at the end for diagnosis
 if [[ -f "$APP_DATA/ripcut-tap.log" ]]; then

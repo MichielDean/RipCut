@@ -596,14 +596,25 @@ start_target || die "paste target failed to start"
 start_app
 
 failures=0
-scenario_capture_text   || failures=$((failures+1))
-scenario_bezel_open     || failures=$((failures+1))
-scenario_walk           || failures=$((failures+1))
-scenario_search_paste   || failures=$((failures+1))
-scenario_round_trip     || failures=$((failures+1))
-scenario_dedupe_cap     || failures=$((failures+1))
-scenario_image          || failures=$((failures+1))
-scenario_self_paste_guard || failures=$((failures+1))
+# Scenario gating: core mode (fast PR gate, per the test pyramid) runs
+# capture, bezel-open and the paste-back round trip; full mode is the
+# complete chain and runs on demand (workflow_dispatch, E2E_MODE=full).
+MODE="${E2E_MODE:-full}"
+want() {
+  [[ "$MODE" == full ]] && return 0
+  case "$1" in
+    scenario_capture_text|scenario_bezel_open|scenario_round_trip) return 0 ;;
+  esac
+  return 1
+}
+want scenario_capture_text && { scenario_capture_text || failures=$((failures+1)); }
+want scenario_bezel_open && { scenario_bezel_open || failures=$((failures+1)); }
+want scenario_walk && { scenario_walk || failures=$((failures+1)); }
+want scenario_search_paste && { scenario_search_paste || failures=$((failures+1)); }
+want scenario_round_trip && { scenario_round_trip || failures=$((failures+1)); }
+want scenario_dedupe_cap && { scenario_dedupe_cap || failures=$((failures+1)); }
+want scenario_image && { scenario_image || failures=$((failures+1)); }
+want scenario_self_paste_guard && { scenario_self_paste_guard || failures=$((failures+1)); }
 
 write_manifest
 grep -q '	fail	' "$RESULTS_TSV" && exit 1

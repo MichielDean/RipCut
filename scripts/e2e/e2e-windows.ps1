@@ -512,14 +512,20 @@ try {
   # Notepad is the foreground capture target from before the app started.
   Focus-Notepad
 
-  Scenario-CaptureText
-  Scenario-BezelOpen
-  Scenario-Walk
-  Scenario-SearchPaste
-  Scenario-RoundTrip
-  Scenario-DedupeCap
-  Scenario-Image
-  Scenario-SelfPasteGuard
+  # Scenario gating: core mode (fast PR gate, per the test pyramid) runs
+  # capture, bezel-open and the paste-back round trip; full mode is the
+  # complete chain and runs on demand (workflow_dispatch, E2E_MODE=full).
+  $mode = if ($env:E2E_MODE) { $env:E2E_MODE } else { "full" }
+  $coreOnly = ("capture-text", "bezel-open", "paste-back-roundtrip")
+  function Want([string]$name) { ($mode -eq "full") -or ($coreOnly -contains $name) }
+  if (Want "capture-text") { Scenario-CaptureText }
+  if (Want "bezel-open") { Scenario-BezelOpen }
+  if (Want "walk-prev-paste") { Scenario-Walk }
+  if (Want "search-paste") { Scenario-SearchPaste }
+  if (Want "paste-back-roundtrip") { Scenario-RoundTrip }
+  if (Want "dedupe-cap") { Scenario-DedupeCap }
+  if (Want "image-capture") { Scenario-Image }
+  if (Want "self-paste-guard") { Scenario-SelfPasteGuard }
 
   Write-Manifest
   $failed = @($script:Results | Where-Object { -not $_.pass })

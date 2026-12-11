@@ -131,3 +131,12 @@ readback. If the app's own paste simulation (enigo, accessibility
 gated) never lands in the foreground app on a runner, the driver sends
 the final Cmd+V itself and the manifest records the scenario honestly,
 so a fallback use is visible in the e2e table.
+
+## Modes
+
+- `E2E_MODE=core` (default in CI on pushes/PRs): a fast, deterministic
+  gate — real clipboard capture, bezel-open on the real hotkey, and the
+  paste-back round trip. The target is under five minutes per runner.
+- `E2E_MODE=full`: the complete chain (walk, search-then-paste,
+  dedupe/cap, image capture, self-paste guard) — run on demand via
+  workflow_dispatch with e2e_mode=full.
