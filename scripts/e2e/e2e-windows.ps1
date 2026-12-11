@@ -2,8 +2,8 @@
 #
 # All assertions come from externally observable state: the real system
 # clipboard (Get/Set-Clipboard), the app's own on-disk store
-# (%APPDATA%\app.ripcut.desktop\stores.json), Notepad as the real
-# foreground paste target (select-all + copy through Notepad itself,
+# (%APPDATA%\app.ripcut.desktop\stores.json), the shared Tk mirror window as the real
+# foreground paste target (its buffer mirrors itself to disk on each
 # read back with Get-Clipboard), raw SendInput injections (so modifier
 # holds and taps are exact), and screen captures for the bezel beats.
 #
@@ -14,7 +14,7 @@
 #     selected -- so hold Ctrl+Shift through open + walk, then release.
 #
 # Output: <out>\e2e-result.json + PNGs; nonzero exit on any failure;
-# the app and Notepad are killed in the finally block.
+# the app and the mirror target are killed in the finally block.
 
 $ErrorActionPreference = "Stop"
 $script:RepoRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSCommandPath))
@@ -29,7 +29,7 @@ $settings = Join-Path $appData "settings.json"
 $timeoutSec = if ($env:E2E_TIMEOUT) { [int]$env:E2E_TIMEOUT } else { 60 }
 
 $appProc = $null
-$notepadProc = $null
+$targetProc = $null
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -134,7 +134,7 @@ function Send-Tap([ushort]$vk) {
   Start-Sleep -Milliseconds 150
 }
 
-# hold ctrl+shift, tap V (bezel opens; Notepad's foreground window is
+# hold ctrl+shift, tap V (bezel opens; the mirror target's window is
 # captured by the app for the later paste), optional bezel keys while the
 # modifiers stay held, then release Ctrl -> paste. Release order mirrors a
 # human hand: v taps inside the hold, ctrl up first, shift up after.
@@ -261,29 +261,37 @@ function Write-Settings([int]$limit, [bool]$moveToTop) {
   } | ConvertTo-Json | Set-Content $settings -Encoding UTF8
 }
 
-function Start-Notepad {
-  $script:notepadProc = Start-Process notepad -PassThru
-  Start-Sleep -Seconds 3
-  Focus-Notepad
+function Start-Target {
+  # shared mirror target: a Tk window the app pastes into, whose buffer
+  # mirrors itself to disk on every keystroke (read-back = plain file)
+  $env:E2E_TARGET_OUT = Join-Path $work "tkbuffer.txt"
+  $targetScript = Join-Path $script:RepoRoot "scripts\e2e\mirror-target.py"
+  $py = (Get-Command python -ErrorAction SilentlyContinue).Source
+  if (-not $py) { throw "python not found (tk mirror target)" }
+  $script:targetProc = Start-Process -FilePath $py -ArgumentList @($targetScript) -PassThru -RedirectStandardOutput (Join-Path $work "target-stdout.log") -RedirectStandardError (Join-Path $work "target-stderr.log")
+  $deadline = (Get-Date).AddSeconds(30)
+  while ((Get-Date) -lt $deadline) {
+    if ((Test-Path $env:E2E_TARGET_OUT) -and (Get-Item $env:E2E_TARGET_OUT).Length -gt 0) { break }
+    Start-Sleep -Milliseconds 500
+  }
+  Focus-Target
 }
-function Focus-Notepad {
-  # modern Notepad is the foreground-capture target; focus by process
-  $id = $script:notepadProc.Id
+function Focus-Target {
+  $id = $script:targetProc.Id
   (New-Object -ComObject WScript.Shell).AppActivate($id) | Out-Null
-  Start-Sleep -Milliseconds 600
+  Start-Sleep -Milliseconds 400
 }
-function Reset-Notepad {
-  Focus-Notepad
+function Reset-Target {
+  Focus-Target
   [System.Windows.Forms.SendKeys]::SendWait("^a{DEL}")
   Start-Sleep -Milliseconds 300
 }
 function Invoke-Readback {
-  Focus-Notepad
-  [System.Windows.Forms.SendKeys]::SendWait("^a")   # select all through Notepad
-  Start-Sleep -Milliseconds 250
-  [System.Windows.Forms.SendKeys]::SendWait("^c")
-  Start-Sleep -Milliseconds 400
-  (Get-ClipText).Trim("`r", "`n", " ")
+  Focus-Target
+  if (Test-Path $env:E2E_TARGET_OUT) {
+    return ((Get-Content $env:E2E_TARGET_OUT -Raw) ?? "").Trim("`r", "`n", " ")
+  }
+  return ""
 }
 
 function Bezel-Visible {
@@ -307,12 +315,12 @@ function Scenario-CaptureText {
 }
 
 function Scenario-BezelOpen {
-  Reset-Notepad
+  Reset-Target
   Open-Bezel
   Start-Sleep -Seconds 1
   $visible = Bezel-Visible
   Take-Shot "bezel-open.png"
-  Close-Chord   # releases the selection (item 0) into Notepad; scratch content here
+  Close-Chord   # releases the selection (item 0) into the mirror target; scratch content here
   Start-Sleep -Seconds 2
   if ($visible) {
     Record "bezel-open" $true "a visible RipCut window was enumerated right after the chord (SendInput chord seen by the global-shortcut layer)" "bezel-open.png"
@@ -322,7 +330,7 @@ function Scenario-BezelOpen {
 }
 
 function Scenario-Walk {
-  Reset-Notepad
+  Reset-Target
   $storeState = Read-Store
   $expected = $storeState.history[1]   # one Left step
   if ($expected -isnot [string]) { Record "walk-prev-paste" $false "store lacks a text item at position 2"; return }
@@ -344,7 +352,7 @@ function Scenario-Walk {
 }
 
 function Scenario-SearchPaste {
-  Reset-Notepad
+  Reset-Target
   $query = "alpha"
   $storeState = Read-Store
   $expected = $null
@@ -360,8 +368,8 @@ function Scenario-SearchPaste {
   Close-Chord                          # releasing ctrl+shift is now paste-safe
   Start-Sleep -Milliseconds 200
   Take-Shot "bezel-search.png"
-  # typed chars also land in focused Notepad (scratch pollution) -- the
-  # assertion reads Notepad's end-of-buffer paste, so prefix typing is fine
+  # typed chars also land in the focused mirror (scratch pollution) -- the
+  # assertion reads the mirror buffer, so prefix typing is fine
   [System.Windows.Forms.SendKeys]::SendWait($query)
   Start-Sleep -Milliseconds 500
   [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
@@ -376,7 +384,7 @@ function Scenario-SearchPaste {
 }
 
 function Scenario-RoundTrip {
-  Reset-Notepad
+  Reset-Target
   # unrelated content on the clipboard first: the bridge's clipboard write
   # below must visibly change it
   Set-ClipText "e2e-pre-trip"
@@ -393,9 +401,9 @@ function Scenario-RoundTrip {
   $clip = Get-ClipText
   $got = Invoke-Readback
   if ($clip -eq $expected -and $got -eq $expected) {
-    Record "paste-back-roundtrip" $true "bezel item '$expected' written to the clipboard (buffer held pre-trip text before) and read back out of Notepad"
+    Record "paste-back-roundtrip" $true "bezel item '$expected' written to the clipboard (buffer held pre-trip text before) and read back out of the mirror buffer"
   } else {
-    Record "paste-back-roundtrip" $false "clipboard '$clip' / Notepad '$got', wanted '$expected'"
+    Record "paste-back-roundtrip" $false "clipboard '$clip' / mirror '$got', wanted '$expected'"
   }
   Send-Tap $VK_ESC
 }
@@ -470,7 +478,7 @@ function Scenario-SelfPasteGuard {
   }
   if (-not (Wait-FrontText "e2e-selfp-d" 30)) {
     Record "self-paste-guard" $false "setup: d never captured (front=$(Front-Item))"; return
-  }  Reset-Notepad
+  }  Reset-Target
   Open-Bezel
   Start-Sleep -Milliseconds 400
   Send-Tap $VK_2                       # jump to position 2 -> the third-newest item
@@ -490,9 +498,9 @@ function Scenario-SelfPasteGuard {
   # 2) then the readback proof (this copy may be captured -- the assertion above is decided)
   $got = Invoke-Readback
   if ($clip -eq $expected -and $got -eq $expected -and $front -eq "e2e-selfp-d" -and $count -eq 1 -and $len -eq 5) {
-    Record "self-paste-guard" $true "pasted '$expected' into Notepad; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)"
+    Record "self-paste-guard" $true "pasted '$expected' into the mirror target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)"
   } else {
-    Record "self-paste-guard" $false "clipboard '$clip', Notepad '$got', front=$front, occurrences=$count, len=$len"
+    Record "self-paste-guard" $false "clipboard '$clip', mirror '$got', front=$front, occurrences=$count, len=$len"
   }
 }
 
@@ -501,16 +509,16 @@ if (-not (Test-Path $app)) { throw "app binary missing: $app (build first: npm r
 try { New-Item -ItemType Directory -Force -Path $out, $appData | Out-Null } catch {}
 
 try {
-  Get-Process -Name ripcut, notepad -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Get-Process -Name ripcut, python -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 1
 
   Write-Settings 5 $true
   Write-Host "e2e-windows: seeded $settings ($(Test-Path $settings))"
-  Start-Notepad
-  Reset-Notepad  # content starts empty; scenario readbacks paste at the end
+  Start-Target
+  Reset-Target  # content starts empty; scenario readbacks paste at the end
   Start-App
-  # Notepad is the foreground capture target from before the app started.
-  Focus-Notepad
+  # the mirror target is the foreground capture target from before the app started.
+  Focus-Target
 
   # Scenario gating: core mode (fast PR gate, per the test pyramid) runs
   # capture, bezel-open and the paste-back round trip; full mode is the
@@ -532,8 +540,8 @@ try {
   if ($failed.Count -gt 0) { exit 1 } else { exit 0 }
 } finally {
   Stop-App
-  if ($script:notepadProc) {
-    try { Stop-Process -Id $script:notepadProc.Id -Force -ErrorAction SilentlyContinue } catch {}
+  if ($script:targetProc) {
+    try { Stop-Process -Id $script:targetProc.Id -Force -ErrorAction SilentlyContinue } catch {}
   }
   Get-Process -Name ripcut -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 }

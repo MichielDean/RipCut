@@ -169,49 +169,21 @@ bezel_active_name() { xdotool getactivewindow getwindowname 2>/dev/null; }
 # ── paste target (real foreground app: a Tk text window) ────────────
 TARGET_PY="$WORK/paste-target.py"
 
-write_target_script() {
-  cat > "$TARGET_PY" <<'PY'
-import subprocess
-import tkinter as tk
+write_target_script() { return 0; }
 
-root = tk.Tk()
-root.title("RipCutTarget")
-root.geometry("420x220+100+120")
-text = tk.Text(root, font=("DejaVu Sans", 12))
-text.pack(fill="both", expand=True)
-text.insert("1.0", "start")
-text.mark_set("insert", "end")
-
-def to_end(_event=None):
-    text.mark_set("insert", "end")
-    return None
-
-def select_all(event):
-    text.tag_add("sel", "1.0", "end-1c")
-    return "break"
-
-def copy_sel(event):
-    content = text.get("1.0", "end-1c")
-    subprocess.run(["xclip", "-selection", "clipboard", "-in"], input=content.encode(), check=False)
-    return "break"
-
-def clear_buf(event):
-    text.delete("1.0", "end")
-    text.mark_set("insert", "end")
-    return "break"
-
-root.bind("<FocusIn>", to_end)
-root.bind("<Control-slash>", select_all)
-root.bind("<Control-a>", select_all)
-root.bind("<Control-c>", copy_sel)
-root.bind("<Control-C>", copy_sel)
-root.bind("<F2>", clear_buf)
-root.focus_force()
-text.focus_set()
-root.mainloop()
-PY
+start_target() {
+  E2E_TARGET_OUT="$WORK/tkbuffer.txt" python3 "$REPO_ROOT/scripts/e2e/mirror-target.py" >"$WORK/target-stdout.log" 2>"$WORK/target-stderr.log" &
+  PY_TARGET_PID=$!
+  local id="" i
+  for i in {1..30}; do
+    sleep 0.5
+    id="$(xdotool search --onlyvisible --name '^RipCutTarget$' | head -1)"
+    [[ -n "$id" ]] && break
+  done
+  [[ -n "$id" ]] || { tail -20 "$WORK/target-stderr.log" 2>/dev/null >&2; return 1; }
+  xdotool windowactivate --sync "$id" >/dev/null 2>&1 || xdotool windowfocus --sync "$id"
+  TARGET_WIN="$id"
 }
-
 start_target() {
   write_target_script
   python3 "$TARGET_PY" >"$WORK/target-stdout.log" 2>"$WORK/target-stderr.log" &
@@ -238,16 +210,9 @@ reset_target() {
   sleep 0.3
 }
 
-# read back exactly what arrived in the target: focus it, select all
-# through its own binding, copy through its own binding, read clipboard.
-readback_target() {
-  focus_target
-  xdotool key --clearmodifiers ctrl+slash
-  sleep 0.3
-  xdotool key --clearmodifiers ctrl+c
-  sleep 0.4
-  clip_read_text
-}
+# read back exactly what arrived in the target: the shared mirror window
+# writes its own buffer to disk on every keystroke
+readback_target() { cat "$WORK/tkbuffer.txt" 2>/dev/null || true; }
 
 shot() {
   import -window root "$OUT/$1" >/dev/null 2>&1

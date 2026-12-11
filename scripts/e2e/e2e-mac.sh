@@ -239,43 +239,45 @@ tap_enter() { ae -e 'key code 36' >/dev/null; sleep 0.5; }
 #    buffer to disk — TextEdit ignores AppleEvents on CI runners
 #    (AppleEvent timed out -1712), so the target is observable by design
 #    and paste delivery is a process-targeted real keystroke) ──────────
-write_target_script() {
-  cat > "$TARGET_PY" <<'PY'
-import tkinter as tk
+write_target_script() { return 0; }
 
-OUT = r"__OUT__/tkbuffer.txt"
-root = tk.Tk()
-root.title("RipCutTarget")
-root.geometry("420x220+100+120")
-text = tk.Text(root)
-text.pack(fill="both", expand=True)
-text.insert("1.0", "start")
-
-def mirror(_event=None):
-    with open(OUT, "w") as fh:
-        fh.write(text.get("1.0", "end-1c"))
-    return None
-
-def clear_buf(event):
-    text.delete("1.0", "end")
-    return "break"
-
-root.bind("<KeyRelease>", mirror)
-root.bind("<F2>", clear_buf)
-root.focus_force()
-text.focus_set()
-mirror()
-root.mainloop()
-PY
-  # paths baked per run
-  python3 - "$TARGET_PY" "$OUT" <<'PY'
-import sys, re
-path, out = sys.argv[1], sys.argv[2].replace("\\", "/")
-s = open(path).read().replace("__OUT__", out)
-open(path, "w").write(s)
-PY
+start_target() {
+  # pick an interpreter with tkinter (Apple CLT python strips tkinter;
+  # brew installs need the python-tk keg)
+  local PYX=""
+  local cand
+  for cand in python3 python3.13 python3.12 python3.11 /usr/bin/python3; do
+    command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import tkinter" 2>/dev/null && { PYX="$cand"; break; }
+  done
+  if [[ -z "$PYX" ]]; then
+    command -v brew >/dev/null 2>&1 || { echo "e2e-mac: no tkinter interpreter and no brew"; return 1; }
+    brew install --quiet python-tk >/dev/null 2>&1 || brew install --quiet python@3.13 python-tk@3.13 >/dev/null 2>&1
+    for cand in python3 python3.13; do
+      command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import tkinter" 2>/dev/null && { PYX="$cand"; break; }
+    done
+  fi
+  if [[ -z "$PYX" ]]; then
+    echo "e2e-mac: no interpreter with tkinter found (checked python3/.13/.12/.11/usr and brew)"
+    return 1
+  fi
+  E2E_TARGET_OUT="$WORK/tkbuffer.txt" "$PYX" "$REPO_ROOT/scripts/e2e/mirror-target.py" >>"$WORK/target.log" 2>&1 &
+  PY_TARGET_PID=$!
+  # the window itself is the readiness signal — search it across every
+  # process (the interpreter's process name varies: Python/python3/3.13)
+  local ok="" i
+  for i in {1..30}; do
+    sleep 0.5
+    ok="$(osascript -e 'tell application "System Events" to exists (windows of (every process whose name contains "ython") whose name is "RipCutTarget")' 2>>"$WORK/target.log")" || true
+    [[ "$ok" == "true" ]] && break
+  done
+  if [[ "$ok" != "true" ]]; then
+    echo "e2e-mac: RipCutTarget window never appeared (interpreter: $PYX, pid: $PY_TARGET_PID)"
+    ps aux | grep -iE "ipython3?" | grep -v grep | head -3 >&2
+    tail -20 "$WORK/target.log" >&2
+    return 1
+  fi
+  focus_target
 }
-
 start_target() {
   # pick an interpreter with tkinter (Apple CLT python strips tkinter;
   # brew installs need the python-tk keg)
@@ -322,7 +324,7 @@ reset_target() {
 key code 51' || echo "e2e-mac: warn: target reset keystrokes failed: $?"
   sleep 0.3
 }
-readback_target() { cat "$OUT/tkbuffer.txt" 2>/dev/null || true; }
+readback_target() { cat "$WORK/tkbuffer.txt" 2>/dev/null || true; }
 
 shot() { screencapture -x "$OUT/$1" 2>/dev/null; }
 
