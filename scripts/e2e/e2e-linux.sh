@@ -194,7 +194,14 @@ start_target() {
   done
   if [[ -z "$id" ]]; then
     echo "e2e-linux: RipCutTarget window never appeared (interpreter: $PYX)"
-    tail -20 "$WORK/target-stderr.log" 2>/dev/null >&2 || true
+    echo "e2e-linux: DISPLAY=$DISPLAY python alive: $(ps -p $PY_TARGET_PID >/dev/null 2>&1 && echo yes || echo no)"
+    echo "e2e-linux: mapped windows with a name:" 
+    xdotool search --name "" 2>/dev/null | while read -r wid; do
+      echo "  wid=$wid name=$(xdotool getwindowname "$wid" 2>/dev/null)"
+    done | head -10 >&2
+    echo "e2e-linux: python probe: $("$PYX" -c 'import tkinter; r = None; print("tkinter ok")' 2>&1 | tail -1)"
+    echo "e2e-linux: target-stdout:"; tail -10 "$WORK/target-stdout.log" 2>/dev/null >&2
+    echo "e2e-linux: target-stderr:"; tail -10 "$WORK/target-stderr.log" 2>/dev/null >&2
     return 1
   fi
   xdotool windowactivate --sync "$id" >/dev/null 2>&1 || xdotool windowfocus --sync "$id"
