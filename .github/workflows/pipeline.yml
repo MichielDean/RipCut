@@ -301,14 +301,14 @@ jobs:
           chmod +x bin/ripcut
       - name: capture screenshots (linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./bin/ripcut --shots=shots
+        run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./src-tauri/target/release/ripcut --shots=shots
       - name: capture screenshots (windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: .\bin\ripcut.exe --shots=shots
+        run: .\src-tauri\target\release\ripcut.exe --shots=shots
       - name: capture screenshots (macos)
         if: runner.os == 'macOS'
-        run: chmod +x bin/ripcut && ./bin/ripcut --shots=shots
+        run: chmod +x src-tauri/target/release/ripcut && ./src-tauri/target/release/ripcut --shots=shots
       - uses: actions/upload-artifact@v7
         with:
           name: shots-${{ matrix.name }}
