@@ -1,11 +1,10 @@
 # RipCut pipeline — one run per push:
-#   1) on main merges, release-init bumps versions and tags before anything
-#      compiles (the release is pre-tagged at first build)
+#   1) release-init (main merges only): bumps versions, commits, tags - the
+#      release is pre-tagged before anything compiles, and the lock heals
 #   2) one build+sign per OS: signed, version-stamped installers (built once)
-#   3) test the real tree and the real binaries: rust tests, selftest, e2e
-#      against the built binaries, screenshots
-#   4) on approval, promote: publish the built artifacts. no rebuilds.
-# PRs run everything except release-init and promote (no releases from PRs).
+#   3) test + e2e + shots run on the bumped tree via the release-tag artifact
+#   4) promote (gated): publishes the built artifacts. no rebuilds.
+# PRs: release-init skips, everything else runs on the PR tree normally.
 name: pipeline
 
 on:
@@ -23,6 +22,8 @@ concurrency:
   group: pipeline-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+# shared steps: resolve which tree to check out (the bumped tag on release
+# pushes; the plain tree on PRs and non-release pushes)
 jobs:
   release-init:
     name: release init (bump + tag at first build)
@@ -34,7 +35,7 @@ jobs:
       should_release: ${{ steps.tag.outputs.should_release }}
     steps:
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
+        with: { fetch-depth: 0, fetch-tags: true }
       - id: tag
         run: |
           read -r CURRENT NEW SHOULD < <(scripts/next-version.sh | tr '\t' ' ') \
@@ -85,9 +86,23 @@ jobs:
     name: rust tests + selftest
     timeout-minutes: 15
     runs-on: ubuntu-latest
+    needs: [release-init]
     steps:
+      - uses: actions/download-artifact@v8
+        if: needs.release-init.result == 'success'
+        with:
+          name: release-tag
+          path: release-tag
+      - name: resolve checkout ref
+        id: ref
+        shell: bash
+        run: |
+          [[ -f release-tag/release-tag.txt ]] && echo "ref=$(cat release-tag/release-tag.txt)" >> "$GITHUB_OUTPUT" || echo "ref=" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0, fetch-tags: true }
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          ref: ${{ steps.ref.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: install linux deps
@@ -128,14 +143,11 @@ jobs:
         with:
           name: release-tag
           path: release-tag
-      - name: resolve checkout ref (the tagged tree on main; pr tree on prs)
+      - name: resolve checkout ref
         id: ref
+        shell: bash
         run: |
-          if [[ -f release-tag/release-tag.txt ]]; then
-            echo "ref=$(cat release-tag/release-tag.txt)" >> "$GITHUB_OUTPUT"
-          else
-            echo "ref=${{ github.ref }}" >> "$GITHUB_OUTPUT"
-          fi
+          [[ -f release-tag/release-tag.txt ]] && echo "ref=$(cat release-tag/release-tag.txt)" >> "$GITHUB_OUTPUT" || echo "ref=" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           ref: ${{ steps.ref.outputs.ref }}
@@ -187,7 +199,7 @@ jobs:
 
   e2e:
     name: e2e (${{ matrix.name }})
-    needs: [build]
+    needs: [release-init, build]
     timeout-minutes: 60
     runs-on: ${{ matrix.os }}
     strategy:
@@ -201,7 +213,19 @@ jobs:
           - os: macos-15-intel
             name: macos
     steps:
+      - uses: actions/download-artifact@v8
+        if: needs.release-init.result == 'success'
+        with:
+          name: release-tag
+          path: release-tag
+      - name: resolve checkout ref
+        id: ref
+        shell: bash
+        run: |
+          [[ -f release-tag/release-tag.txt ]] && echo "ref=$(cat release-tag/release-tag.txt)" >> "$GITHUB_OUTPUT" || echo "ref=" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
       - uses: actions/download-artifact@v8
         with:
           name: bin-${{ matrix.name }}
@@ -241,7 +265,7 @@ jobs:
 
   shots:
     name: capture (${{ matrix.name }})
-    needs: [build]
+    needs: [release-init, build]
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     strategy:
@@ -254,7 +278,7 @@ jobs:
             name: macos
           - os: windows-latest
             name: windows
-    steps:
+    steps: *resolve-ref
       - uses: actions/download-artifact@v8
         with:
           name: bin-${{ matrix.name }}
@@ -282,74 +306,68 @@ jobs:
           path: shots/
           if-no-files-found: error
 
-  gallery:
-    name: promote + gallery
-    needs: [e2e, shots]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    outputs:
-      should_promote: ${{ steps.promote.outputs.promoted }}
-      tag: ${{ steps.promote.outputs.tag }}
-    steps:
-      - name: screenshot gallery + run summary (test record)
-        run: |
-          echo "## RipCut run summary" >> "$GITHUB_STEP_SUMMARY"
-          echo "screenshots and e2e records for this run" >> "$GITHUB_STEP_SUMMARY"
-
   promote:
     # gated by the release-approval environment: runs only after approval
-    # and only on main; promotes the built artifacts. no rebuilds.
+    # and only on main; promotes the built artifacts (no rebuilds). runs
+    # and no-ops itself when the push had no release.
     name: promote release (approval gate)
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [release-init, gallery]
-    runs-on: ubuntu-latest
+    needs: [release-init, e2e, shots, build]
     timeout-minutes: 15
+    runs-on: ubuntu-latest
     environment: release-approval
     steps:
       - name: skip when this push had no release
         id: gate
+        env:
+          SHOULD: ${{ needs.release-init.outputs.should_release }}
         run: |
-          if [[ "${{ needs.release-init.outputs.should_release }}" != "true" ]]; then
+          if [[ "$SHOULD" != "true" ]]; then
             echo "promote: no release for this push (should_release != true)" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "promoted=false" >> "$GITHUB_OUTPUT"
           else
             echo "promoted=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: download the built, signed bundles
+      - uses: actions/checkout@v7
+        if: needs.release-init.outputs.should_release == 'true'
+        with: { fetch-depth: 0, fetch-tags: true }
+      - uses: actions/download-artifact@v8
         if: steps.gate.outputs.promoted == 'true'
-        uses: actions/download-artifact@v8
         with:
           pattern: bundles-*
           path: bundles
-      - name: compute and verify the release tag
+      - name: verify the release tag has no existing release and is clean
         if: steps.gate.outputs.promoted == 'true'
         id: rel
-        run: |
-          git fetch origin main -q --tags
-          TAG=$(git tag -l 'v*' | sort -V | tail -1)
-          echo "promote: newest tag $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
-          SHIPPED=$(gh release view "$TAG" --repo "${{ github.repository }}" --json name -q .name 2>/dev/null || true)
-          [[ -z "$SHIPPED" ]] || { echo "promote: $TAG already shipped"; exit 1; }
-          echo "tag=$TAG" >> "$GITHUB_ENV"
-      - name: create the release and promote the built artifacts
-        if: steps.gate.outputs.promoted == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$TAG" --repo "${{ github.repository }}" \
-            --title "RipCut $TAG" \
+          TAG="${{ needs.release-init.outputs.next }}"
+          [[ -n "$TAG" ]] || { echo "promote: no tag computed"; exit 1; }
+          LOCKVER=$(grep -m1 -A1 'name = "ripcut"' src-tauri/Cargo.lock | grep '^version' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+          [[ "$LOCKVER" == "$TAG" ]] || { echo "promote: lock version $LOCKVER != tag $TAG"; exit 1; }
+          SHIPPED=$(gh release view "v$TAG" --repo "${{ github.repository }}" --json name -q .name 2>/dev/null || true)
+          [[ -z "$SHIPPED" ]] || { echo "promote: v$TAG already shipped"; exit 1; }
+          echo "promote tag v$TAG (lock $LOCKVER, tree clean)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: create the release and upload the built artifacts
+        if: steps.rel.outcome == 'success' && steps.gate.outputs.promoted == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-init.outputs.next }}
+        run: |
+          gh release create "v$TAG" --repo "${{ github.repository }}" \
+            --title "RipCut v$TAG" \
             --notes "Installers for Linux, macOS and Windows. Signed for the in-app updater." \
             --latest
           (shopt -s nullglob; for f in bundles/*/*; do
-            gh release upload "$TAG" "$f" --repo "${{ github.repository }}" --clobber
+            gh release upload "v$TAG" "$f" --repo "${{ github.repository }}" --clobber
           done)
-          gh release view "$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
+          gh release view "v$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
       - name: generate and upload latest.json (live update feed)
-        if: steps.gate.outputs.promoted == 'true'
+        if: steps.rel.outcome == 'success' && steps.gate.outputs.promoted == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-init.outputs.next }}
         run: |
-          python3 scripts/make-latest-json.py "$TAG" bundles
-          gh release upload "$TAG" latest.json --repo "${{ github.repository }}" --clobber
-          gh release view "$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 scripts/make-latest-json.py "v$TAG" bundles
+          gh release upload "v$TAG" latest.json --repo "${{ github.repository }}" --clobber
+          gh release view "v$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
