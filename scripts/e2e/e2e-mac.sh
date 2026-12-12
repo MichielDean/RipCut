@@ -665,6 +665,7 @@ if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
 }
 
 # ── main ─────────────────────────────────────────────────────────────
+chmod +x "$APP" 2>/dev/null || true
 [[ -x "$APP" ]] || { echo "e2e-mac: app binary missing: $APP (build first: npm run build; cargo build in src-tauri)"; exit 2; }
 command -v sqlite3 >/dev/null || { echo "e2e-mac: sqlite3 missing"; exit 2; }
 
