@@ -326,7 +326,12 @@ jobs:
           TAG: ${{ needs.release-init.outputs.next }}
         run: |
           ASSETS=()
-          for f in bundles/*/*; do ASSETS+=("$f"); done
+          for f in bundles/*/*; do
+            case "$(basename "$f")" in
+              linuxdeploy*) echo "promote: skipping bundler tool artifact $f"; continue ;;
+            esac
+            ASSETS+=("$f")
+          done
           [[ ${#ASSETS[@]} -gt 0 ]] || { echo "promote: no bundle artifacts"; exit 1; }
           python3 scripts/make-latest-json.py "v$TAG" bundles
           ASSETS+=(latest.json)
