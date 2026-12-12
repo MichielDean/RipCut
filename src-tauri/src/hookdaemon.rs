@@ -136,7 +136,6 @@ fn main() {
     #[cfg(not(target_os = "windows"))]
     {
         eprintln!("hook-daemon: windows only");
-        return;
     }
     #[cfg(target_os = "windows")]
     win_impl::run();

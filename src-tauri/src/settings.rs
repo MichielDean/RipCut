@@ -160,6 +160,8 @@ pub fn get_settings(settings: tauri::State<Settings>) -> Settings {
 
 /// Update settings and persist them. Changed hotkeys take effect immediately
 /// (re-registering the global shortcuts); other fields apply on next use.
+/// Flat optional params are the tauri command contract with the frontend.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub fn update_settings(
     app: tauri::AppHandle,
