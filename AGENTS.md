@@ -22,6 +22,14 @@ plaintext copies; investigate and `shred` any hit it reports.
 
 ## Commits
 
+Enable the hooks once per clone or worktree:
+`git config core.hooksPath .githooks`
+
+`.githooks/pre-commit` keeps the tree warning-free: it fails the commit on
+any Rust clippy warning (`cargo clippy --all-targets -D warnings`) or
+TypeScript error (`tsc --noEmit`) in the staged files. Fix what it flags
+before committing; keep it green.
+
 Every commit subject is a release input: `scripts/next-version.sh` and the
 pipeline's `semver` job parse it for the version bump, so write it in
 conventional commit form. Commit-message authoring, type selection, and the
