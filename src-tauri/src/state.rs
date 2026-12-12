@@ -774,8 +774,8 @@ impl AppState {
         }
     }
 
-    /// Whether a lowercase query passes an item: any text matches when the
-    /// string is empty; non-empty queries never match images.
+    /// Whether a lowercase query matches an item. Non-empty queries match
+    /// text only; an empty query passes every item, images included.
     fn text_matches(item: &HistoryItem, lowercase_query: &str) -> bool {
         item.is_text() && item.content.to_lowercase().contains(lowercase_query)
     }
@@ -792,7 +792,7 @@ impl AppState {
             let items: Vec<HistoryItem> = store
                 .items
                 .iter()
-                .filter(|i| Self::text_matches(i, &q))
+                .filter(|i| q.is_empty() || Self::text_matches(i, &q))
                 .cloned()
                 .collect();
             let selection = search.selection.min(items.len().saturating_sub(1));
@@ -1632,6 +1632,30 @@ mod tests {
             vec!["alphabet"]
         );
         assert_eq!(s.selected_item().unwrap().content, "alphabet");
+    }
+
+    #[test]
+    fn empty_query_search_shows_image_items() {
+        let s = state();
+        s.push_history("alpha".into());
+        s.set_images_dir(std::env::temp_dir().join("nonexistent"));
+        let image_item = HistoryItem {
+            content: "img-hash".into(),
+            kind: ItemKind::Image {
+                file: "img-hash.png".into(),
+                width: 4,
+                height: 4,
+            },
+            path: None,
+        };
+        s.push_item(image_item);
+
+        // opening search with an empty query keeps the full list, images included
+        let _ = s.toggle_search();
+        let view = s.view();
+        assert!(view.searching);
+        assert_eq!(view.items.len(), 2);
+        assert_eq!(s.selected_item().unwrap().content, "img-hash");
     }
 
     #[test]
