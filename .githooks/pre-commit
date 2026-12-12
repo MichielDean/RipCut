@@ -1,0 +1,15 @@
+#!/bin/sh
+# Pre-commit gate: a commit ships clean of warnings.
+set -e
+cd "$(git rev-parse --show-toplevel)"
+export PATH="$HOME/.cargo/bin:$PATH"
+
+changed=$(git diff --cached --name-only)
+
+if echo "$changed" | grep -q '^src-tauri/.*\.rs$'; then
+    (cd src-tauri && cargo clippy --all-targets -- -D warnings)
+fi
+
+if echo "$changed" | grep -qE '^(src|.*\.tsx?|tsconfig\.json)'; then
+    npx tsc --noEmit
+fi
