@@ -3279,7 +3279,7 @@ dependencies = [
 
 [[package]]
 name = "ripcut"
-version = "0.2.0"
+version = "$NEW"
 dependencies = [
  "ashpd",
  "chrono",
