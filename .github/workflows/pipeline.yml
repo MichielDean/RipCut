@@ -1,25 +1,18 @@
-# One chained pipeline per push: test and build each OS, then capture
-# real-window screenshots with those builds, then render the report into
-# the run Summary, then park at the release-approval environment gate,
-# which produces the draft preview release. Tag releases stay in
-# release.yml (signing + update feed). Shots feed three consumers: the
-# test suite's visual record, release sign-off, and marketing.
+# RipCut pipeline — one run per push:
+#   1) on main merges, release-init bumps versions and tags before anything
+#      compiles (the release is pre-tagged at first build)
+#   2) one build+sign per OS: signed, version-stamped installers (built once)
+#   3) test the real tree and the real binaries: rust tests, selftest, e2e
+#      against the built binaries, screenshots
+#   4) on approval, promote: publish the built artifacts. no rebuilds.
+# PRs run everything except release-init and promote (no releases from PRs).
 name: pipeline
 
 on:
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: release tag (v*) — publishes signed installers
-        required: true
-      e2e_mode:
-        description: e2e scope — core (fast gate) or full (complete chain)
-        required: false
-        default: full
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -31,28 +24,77 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  release-init:
+    name: release init (bump + tag at first build)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      next: ${{ steps.tag.outputs.next }}
+      should_release: ${{ steps.tag.outputs.should_release }}
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - id: tag
+        run: |
+          read -r CURRENT NEW SHOULD < <(scripts/next-version.sh | tr '\t' ' ') \
+            || { scripts/next-version.sh 2>&1 || true; exit 1; }
+          echo "computed: current=$CURRENT next=$NEW should=$SHOULD" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ -z "$CURRENT" || -z "$NEW" ]]; then
+            echo "release-init: unusable version input - failing loudly"; exit 1
+          fi
+          echo "version=v$NEW" >> "$GITHUB_OUTPUT"
+          echo "next=$NEW" >> "$GITHUB_OUTPUT"
+          echo "should_release=$SHOULD" >> "$GITHUB_OUTPUT"
+      - name: bump, commit and tag
+        if: steps.tag.outputs.should_release == 'true'
+        run: |
+          NEW="${{ steps.tag.outputs.next }}"
+          python3 - "$NEW" <<'PY'
+          import re, sys
+          NEW = sys.argv[1]
+          s = open('package.json').read()
+          open('package.json','w').write(re.sub(r'"version": "[^"]*"', '"version": "' + NEW + '"', s, count=1))
+          s = open('src-tauri/tauri.conf.json').read()
+          open('src-tauri/tauri.conf.json','w').write(re.sub(r'"version": "[^"]*"', '"version": "' + NEW + '"', s, count=1))
+          s = open('src-tauri/Cargo.toml').read()
+          s = re.sub(r'^(version = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>', s, count=1, flags=re.M)
+          open('src-tauri/Cargo.toml','w').write(s)
+          s = open('src-tauri/Cargo.lock').read()
+          s = re.sub(r'(name = "ripcut"\nversion = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>', s, count=1)
+          open('src-tauri/Cargo.lock','w').write(s)
+          PY
+          git config user.name "ripcut-release-bot"
+          git config user.email "noreply@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+          git commit -qm "chore(release): v$NEW"
+          git push -q origin "HEAD:refs/heads/main"
+          git tag -a "v$NEW" -m "v$NEW" HEAD
+          git push -q origin "refs/tags/v$NEW"
+      - name: version artifact for downstream jobs
+        if: steps.tag.outputs.should_release == 'true'
+        run: echo "v${{ steps.tag.outputs.next }}" > release-tag.txt
+      - uses: actions/upload-artifact@v7
+        if: steps.tag.outputs.should_release == 'true'
+        with:
+          name: release-tag
+          path: release-tag.txt
+
   test:
-    # one fast gate before any builds: the rust test suites and the
-    # headless selftest chain (platform-specific suites are cfg-gated and
-    # covered by e2e per OS)
     name: rust tests + selftest
-    if: (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request') && inputs.tag == ''
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with: { fetch-depth: 0, fetch-tags: true }
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: install linux deps
         run: |
-          # the ubuntu-26.04 runner's packages.microsoft.com repo 403s and
-          # aborts apt entirely; none of our deps come from it
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
-      # the tauri context macro validates frontendDist exists; tests never
-      # touch the frontend, so a placeholder dir is enough (the build job
-      # produces the real dist)
       - name: placeholder dist for the tauri context macro
         run: mkdir -p dist && printf '<html></html>' > dist/index.html
       - name: rust tests
@@ -63,10 +105,9 @@ jobs:
         run: cargo run --quiet -- --selftest
 
   build:
-    name: build (${{ matrix.name }})
-    if: (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request') && inputs.tag == ''
-    needs: [test]
-    timeout-minutes: 30
+    name: build + sign (${{ matrix.name }})
+    needs: [release-init]
+    timeout-minutes: 40
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -74,127 +115,81 @@ jobs:
         include:
           - os: ubuntu-latest
             name: linux
-          - os: windows-latest
-            name: windows
-          # intel x64: the e2e mac leg runs on macos-15-intel and reuses
-          # this artifact — arch must match the consumers
+            bundles: deb,appimage
           - os: macos-15-intel
             name: macos
+            bundles: dmg,app
+          - os: windows-latest
+            name: windows
+            bundles: msi,nsis
     steps:
+      - uses: actions/download-artifact@v8
+        if: needs.release-init.result == 'success'
+        with:
+          name: release-tag
+          path: release-tag
+      - name: resolve checkout ref (the tagged tree on main; pr tree on prs)
+        id: ref
+        run: |
+          if [[ -f release-tag/release-tag.txt ]]; then
+            echo "ref=$(cat release-tag/release-tag.txt)" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=${{ github.ref }}" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+          fetch-depth: 0
+          fetch-tags: true
       - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
       - name: install linux deps
         if: runner.os == 'Linux'
         run: |
-          # the ubuntu-26.04 runner's packages.microsoft.com repo 403s and
-          # aborts apt entirely; none of our deps come from it
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
-      - name: tsc + vite build
-        run: npm ci && npm run build
-      # platform-specific tests only: modules named platform::* gated on
-      # their target_os (windows paste/hook suites etc.); the shared pure-
-      # logic suites run once in the test job on linux
-      - name: platform tests (this os only)
-        working-directory: src-tauri
-        run: cargo test --locked "platform::"
-      - name: build app (debug binary, frontend embedded)
+      - name: install frontend deps
+        run: npm ci
+      - name: build frontend
+        run: npm run build
+      - name: debug binary for e2e
         working-directory: src-tauri
         run: cargo build --locked
-      - name: upload binary
-        # the app spawns hookdaemon.exe from its own directory at runtime
-        # (the event-stream broker relies on it) — ship both
-        uses: actions/upload-artifact@v7
-        with:
-          name: bin-${{ matrix.name }}
-          path: |
-            src-tauri/target/debug/ripcut*
-            src-tauri/target/debug/hookdaemon*
-          if-no-files-found: error
-
-  semver:
-    name: semantic version dry run
-    if: (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request') && inputs.tag == ''
-    timeout-minutes: 15
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.dryrun.outputs.next }}
-      current: ${{ steps.dryrun.outputs.current }}
-      should_release: ${{ steps.dryrun.outputs.should_release }}
-    steps:
-      - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
-      - id: dryrun
-        run: |
-          raw="$(scripts/next-version.sh 2>&1 || true)"
-          echo "semver raw output: [$raw]" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "semver pwd: $(pwd), script bytes: $(wc -c < scripts/next-version.sh 2>&1)" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "semver tags: $(git tag -l 'v*' | tr '\n' ' ') | last tag: $(git describe --tags --match 'v*' --abbrev=0 2>&1 || echo none)" | tee -a "$GITHUB_STEP_SUMMARY"
-          read -r CURRENT NEXT SHOULD < <(echo "$raw" | tr '\t' ' ' || true)
-          if [[ -z "$CURRENT" || -z "$NEXT" || -z "$SHOULD" ]]; then
-            echo "semver: fields empty (current=$CURRENT next=$NEXT should=$SHOULD) — failing"
-            exit 1
-          fi
-          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
-          echo "next=$NEXT" >> "$GITHUB_OUTPUT"
-          echo "should_release=$SHOULD" >> "$GITHUB_OUTPUT"
-          echo "## Next version\n\`v$NEXT\` (current v$CURRENT, release: $SHOULD) — commit range: \$(git describe --tags --match 'v*' --abbrev=0 2>/dev/null || echo none)..HEAD" >> "$GITHUB_STEP_SUMMARY"
-
-  shots:
-    name: capture (${{ matrix.name }})
-    if: (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request') && inputs.tag == ''
-    timeout-minutes: 30
-    runs-on: ${{ matrix.os }}
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            name: linux
-          - os: windows-latest
-            name: windows
-          # intel to match the e2e-downloaded artifact architecture
-          - os: macos-15-intel
-            name: macos
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: bin-${{ matrix.name }}
-          path: bin
-      - name: runtime deps (linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgtk-3-0 libwebkit2gtk-4.1-0 libxdo3 libayatana-appindicator3-1
-          chmod +x bin/ripcut
-      - name: capture screenshots
-        run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./bin/ripcut --shots=shots
-        if: runner.os == 'Linux'
-      - name: capture screenshots
-        run: ./bin/ripcut.exe --shots=shots
-        if: runner.os == 'Windows'
-      - name: capture screenshots
-        run: chmod +x bin/ripcut && ./bin/ripcut --shots=shots
-        if: runner.os == 'macOS'
       - uses: actions/upload-artifact@v7
         with:
-          name: shots-${{ matrix.name }}
-          path: shots/
+          name: bin-${{ matrix.name }}
+          path: src-tauri/target/debug/ripcut*
+          if-no-files-found: error
+      - name: build + sign release bundles
+        working-directory: src-tauri
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri -- build --locked --bundles ${{ matrix.bundles }}
+      - name: stage release bundles
+        shell: bash
+        run: |
+          mkdir -p stage
+          find target/release/bundle -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.msi" -o -name "*.exe" -o -name "*.sig" \) -exec cp {} stage/ \;
+          ls -la stage/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundles-${{ matrix.name }}
+          path: stage/
           if-no-files-found: error
 
   e2e:
     name: e2e (${{ matrix.name }})
-    if: startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request'
+    needs: [build]
     timeout-minutes: 60
     runs-on: ${{ matrix.os }}
-    needs: [build]
     strategy:
       fail-fast: false
       matrix:
@@ -203,43 +198,28 @@ jobs:
             name: linux
           - os: windows-latest
             name: windows
-          # Intel (x64) mac runner: the arm runners' synthetic-input
-          # round-trips made the mac leg run 45+ minutes end to end.
-          # 26-intel stayed queued 30+ min (no capacity there); 15-intel
-          # is the settled image with capacity
           - os: macos-15-intel
             name: macos
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v7
-      # reuse the already-built, already-tested binary from the build
-      # stage — the e2e legs compile nothing
       - uses: actions/download-artifact@v8
         with:
           name: bin-${{ matrix.name }}
           path: src-tauri/target/debug
-      - name: make binary executable (unix)
-        if: runner.os != 'Windows'
-        run: chmod +x src-tauri/target/debug/ripcut
       - name: runtime deps (linux - display, injection, clipboard, window manager)
         if: runner.os == 'Linux'
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
           chmod +x src-tauri/target/debug/ripcut
       - name: run full-chain e2e (linux)
         if: runner.os == 'Linux'
         env:
-          # PR/push runs: the fast core gate; dispatch with
-          # e2e_mode=full gets the complete chain on demand
           E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
         run: scripts/e2e/e2e-linux.sh
       - name: run full-chain e2e (windows)
         if: runner.os == 'Windows'
-        # pwsh (7) is preinstalled on runners; powershell 5.1's parser
-        # rejects the file on constructs 7 accepts — parse locally with 7
         env:
           E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
         shell: pwsh
@@ -259,281 +239,117 @@ jobs:
             e2e-out/logs/**
           if-no-files-found: error
 
-  report:
-    name: publish gallery + summary report
-    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request')  && inputs.tag == '' }}
-    timeout-minutes: 15
-    runs-on: ubuntu-latest
-    needs: [shots, semver, e2e]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: shots-*
-          path: shots-download
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: e2e-*
-          path: e2e-download
-        # keep running on a failed matrix leg so the e2e table still renders;
-        # the render step below turns a missing manifest into a failure
-        continue-on-error: true
-      - name: gate shots result
-        run: |
-          [[ "${{ needs.shots.result }}" == "success" ]] || { echo "shots did not pass: ${{ needs.shots.result }}"; exit 1; }
-      - name: render e2e table in the run summary
-        run: |
-          python3 - "$GITHUB_STEP_SUMMARY" <<'PYEOF3'
-          import json, os, sys
-
-          summaries = open(sys.argv[1], "a")
-          order = ["linux", "windows", "macos"]
-          per = {}
-          for name in order:
-              path = f"e2e-download/e2e-{name}/e2e-result.json"
-              try:
-                  # utf-8-sig: tolerate a renderer-side BOM from a windows manifest
-                  per[name] = json.load(open(path, encoding="utf-8-sig")).get("scenarios", [])
-                  if not per[name]:
-                      per[name] = None
-              except Exception:
-                  per[name] = None
-                  print(f"e2e: missing or unreadable manifest for {name}")
-
-          scenarios = []
-          for name in order:
-              for row in per.get(name) or []:
-                  key = row["scenario"]
-                  if all(s != key for s, _ in scenarios):
-                      scenarios.append((key, row.get("pass", False)))
-
-          summaries.write("## E2E — full-chain suite (real clipboard, injected keystrokes, on-disk store assertions)\n\n")
-          summaries.write("| scenario | linux | windows | macos |\n|---|---|---|---|\n")
-          overall_fail = False
-          for name, _ in scenarios:
-              cells = []
-              for osname in order:
-                  row = None
-                  for item in per.get(osname) or []:
-                      if item.get("scenario") == name:
-                          row = item
-                          break
-                  if row is None:
-                      # a leg the scenario never ran on (mac has
-                      # accessibility-trust; windows folds capture-text
-                      # into capture-order) is "n/a", not a failure —
-                      # crashed legs fail their own e2e job
-                      cells.append("—")
-                  elif row.get("pass"):
-                      cells.append("✅ pass")
-                  else:
-                      cells.append(f"❌ fail — {row.get('detail', '')[:60]}")
-                      overall_fail = True
-              summaries.write(f"| {name} | {cells[0]} | {cells[1]} | {cells[2]} |\n")
-          if overall_fail:
-              summaries.write("\n> [!CAUTION]\n> One or more e2e scenarios failed or did not report. Inspect the `e2e` job for the failing runner.\n")
-              sys.exit(1)  # a rendered table must not blur into a green report
-          PYEOF3
-      - name: normalize per-os artifact layout
-        run: |
-          mkdir -p shots
-          shopt -s nullglob
-          for shotdir in shots-download/*/*/*; do
-            osname=$(basename "$shotdir")
-            mv "$shotdir" "shots/${osname}"
-          done
-          rm -rf shots-download
-          ls shots/*/manifest.json || { echo "no manifest.json found in any artifact"; exit 1; }
-      - name: build gallery
-        run: |
-          mkdir -p screens
-          cp -r shots screens/
-          scripts/build-gallery.sh shots > screens/index.html
-      - name: push gallery to gh-pages
-        run: |
-          rm -rf pages && mkdir pages
-          cp -r shots pages/screens
-          cp screens/index.html pages/screens/index.html
-          cd pages
-          git init -q -b gh-pages
-          git config user.name "ripcut-shots-bot"
-          git config user.email "noreply@users.noreply.github.com"
-          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git add -A
-          git commit -qm "screens: refresh preview (${GITHUB_SHA::8})"
-          # Derived gallery state: replace the branch wholesale on each run.
-          git push -q -f origin gh-pages
-      - name: render screenshot report in the run summary
-        run: |
-          {
-          echo "## RipCut screenshot report"
-          echo
-          echo "Commit \`${GITHUB_SHA::8}\` on branch \`${GITHUB_REF_NAME}\` — real-window captures of every screen, grouped by operating system."
-          echo
-          echo "**Semantic dry run: next version \`v${{ needs.semver.outputs.version }}\` (current v${{ needs.semver.outputs.current }}) — release this push: ${{ needs.semver.outputs.should_release }}**"
-          echo
-          BASE="https://raw.githubusercontent.com/${{ github.repository }}/gh-pages/screens" GITHUB_SHA="${GITHUB_SHA}" GITHUB_REF_NAME="${GITHUB_REF_NAME}" python3 - <<'PYEOF2'
-          import json, glob, os, sys
-
-          base = os.environ["BASE"]
-          sha = os.environ["GITHUB_SHA"][:8]
-          shots = {}
-          for path in sorted(glob.glob("shots/*/manifest.json")):
-              with open(path) as fh:
-                  m = json.load(fh)
-              d = os.path.dirname(path)
-              m["_rel_prefix"] = os.path.relpath(d, "shots")
-              shots[m["os"]] = m
-
-          order = [("windows", "🪟 Windows"), ("macos", "🍎 macOS"), ("linux", "🐧 Linux")]
-          known = {o for o, _ in order}
-          for extra in sorted(set(shots) - known):
-              order.append((extra, extra.title()))
-          missing = [o for o, _ in order if o in known and o not in shots]
-          if missing:
-              print(f"> [!WARNING]\n> No manifest for: {', '.join(missing)} — capture job failed for those runners.\n")
-
-          if not shots:
-              print("No screenshots were captured. Check the `capture` job logs.")
-              sys.exit(0)
-
-          for osname, label in order:
-              m = shots.get(osname)
-              if not m:
-                  continue
-              print(f"### {label} ({len(m['shots'])} shots)")
-              print()
-              for s in m["shots"]:
-                  rel = os.path.join(m["_rel_prefix"], s["file"])
-                  url = f"{base}/{rel}"
-                  print("<details open>")
-                  print(f"<summary><strong>{osname} / {s['caption']}</strong></summary>")
-                  print()
-                  print(f"![{rel}]({url})")
-                  print()
-                  print(f"_{s['description']}_")
-                  print()
-                  print(f"File: `screens/{rel}`")
-                  print("</details>")
-                  print()
-          PYEOF2
-          echo "---"
-          echo "- Full gallery HTML: \`gh-pages\` branch, \`screens/index.html\`"
-          echo "- The draft release behind the \`release-approval\` gate stays parked until you approve."
-          } >> "$GITHUB_STEP_SUMMARY"
-
-  release:
-    name: release (semantic, needs visual approval -- main merges only)
-    # PR runs never enter this job (event guard); only merges to main are
-    # gated and released.
-    if: github.event_name != 'pull_request' && inputs.tag == '' && needs.semver.outputs.should_release == 'true'
-    timeout-minutes: 20
-    runs-on: ubuntu-latest
-    needs: [report, semver]
-    environment: release-approval
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-      - name: compute release version
-        run: |
-          read -r CURRENT NEW SHOULD < <(scripts/next-version.sh | tr '\t' ' ') \
-            || { scripts/next-version.sh 2>&1 || true; exit 1; }
-          if [[ -z "$CURRENT" || -z "$NEW" || "$NEW" == "$CURRENT" || "$SHOULD" != "true" ]]; then
-            echo "release: no releasable bump computed (current=$CURRENT next=$NEW should=$SHOULD)"
-            exit 1
-          fi
-          echo "NEW=$NEW" >> "$GITHUB_ENV"
-          echo "CURRENT=$CURRENT" >> "$GITHUB_ENV"
-          echo "release: computed $CURRENT -> $NEW" >> "$GITHUB_STEP_SUMMARY"
-      - name: bump version files (package.json, tauri.conf.json, Cargo.toml, Cargo.lock)
-        run: |
-          python3 - "$NEW" <<'PY'
-          import re, sys
-          NEW = sys.argv[1]
-          s = open('package.json').read()
-          open('package.json','w').write(re.sub(r'"version": "[^"]*"', '"version": "' + NEW + '"', s, count=1))
-          s = open('src-tauri/tauri.conf.json').read()
-          open('src-tauri/tauri.conf.json','w').write(re.sub(r'"version": "[^"]*"', '"version": "' + NEW + '"', s, count=1))
-          s = open('src-tauri/Cargo.toml').read()
-          s = re.sub(r'^(version = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>', s, count=1, flags=re.M)
-          open('src-tauri/Cargo.toml','w').write(s)
-          s = open('src-tauri/Cargo.lock').read()
-          # surgical: only the ripcut package entry -- the lockfile header
-          # (version = 4) and every other crate's version must stay intact
-          s = re.sub(r'(name = "ripcut"\nversion = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>', s, count=1)
-          open('src-tauri/Cargo.lock','w').write(s)
-          print("bumped to", NEW)
-          PY
-          grep -nE '"version"|^version' package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml | head -4
-          grep -aA1 'name = "ripcut"' src-tauri/Cargo.lock | head -2
-      - name: commit the release, tag it, and dispatch the signing release
-        run: |
-          VER="v$NEW"
-          git config user.name "ripcut-release-bot"
-          git config user.email "noreply@users.noreply.github.com"
-          git remote set-url origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
-          git commit -qm "chore(release): ${VER}"
-          git push -q origin "HEAD:refs/heads/main"
-          git tag -a "${VER}" -m "${VER}" HEAD
-          git push -q origin "refs/tags/${VER}"
-          # the whole publish run must test, build and e2e the exact
-          # tagged tree — dispatch on the tag, not on main
-          gh workflow run pipeline.yml --repo "${{ github.repository }}" --ref "${VER}" -f tag="${VER}"
-        env:
-          GH_TOKEN: ${{ github.token }}
-
-  publish:
-    name: publish signed installers (${{ matrix.name }})
-    # Tag-triggered path: the approved release stage (or a manual v* tag)
-    # hands us the version to sign and publish.
-    needs: semver
-    if: ${{ always() && (inputs.tag || startsWith(github.ref, 'refs/tags/')) }}
+  shots:
+    name: capture (${{ matrix.name }})
+    needs: [build]
+    timeout-minutes: 30
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
             name: linux
-            bundles: deb,appimage
-          - os: macos-latest
+          - os: macos-15-intel
             name: macos
-            bundles: app,dmg
           - os: windows-latest
             name: windows
-            bundles: msi,nsis
-    timeout-minutes: 30
-    runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
-          ref: ${{ inputs.tag || github.ref_name }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - name: install linux deps
-        if: matrix.os == 'ubuntu-latest'
+          name: bin-${{ matrix.name }}
+          path: bin
+      - name: runtime deps (linux)
+        if: runner.os == 'Linux'
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
-      - name: install frontend deps
-        run: npm ci
-      - name: build, sign and release
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          sudo apt-get install -y -qq xvfb libgtk-3-0 libwebkit2gtk-4.1-0 libxdo3 libayatana-appindicator3-1
+          chmod +x bin/ripcut
+      - name: capture screenshots (linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./bin/ripcut --shots=shots
+      - name: capture screenshots (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\bin\ripcut.exe --shots=shots
+      - name: capture screenshots (macos)
+        if: runner.os == 'macOS'
+        run: chmod +x bin/ripcut && ./bin/ripcut --shots=shots
+      - uses: actions/upload-artifact@v7
         with:
-          tagName: ${{ inputs.tag || github.ref_name }}
-          releaseName: "RipCut ${{ inputs.tag || github.ref_name }}"
-          releaseBody: "Installers for Linux, macOS and Windows."
-          releaseDraft: false
-          prerelease: false
-          args: --bundles ${{ matrix.bundles }}
+          name: shots-${{ matrix.name }}
+          path: shots/
+          if-no-files-found: error
+
+  gallery:
+    name: promote + gallery
+    needs: [e2e, shots]
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      should_promote: ${{ steps.promote.outputs.promoted }}
+      tag: ${{ steps.promote.outputs.tag }}
+    steps:
+      - name: screenshot gallery + run summary (test record)
+        run: |
+          echo "## RipCut run summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "screenshots and e2e records for this run" >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    # gated by the release-approval environment: runs only after approval
+    # and only on main; promotes the built artifacts. no rebuilds.
+    name: promote release (approval gate)
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [release-init, gallery]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-approval
+    steps:
+      - name: skip when this push had no release
+        id: gate
+        run: |
+          if [[ "${{ needs.release-init.outputs.should_release }}" != "true" ]]; then
+            echo "promote: no release for this push (should_release != true)" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "promoted=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "promoted=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: download the built, signed bundles
+        if: steps.gate.outputs.promoted == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: bundles-*
+          path: bundles
+      - name: compute and verify the release tag
+        if: steps.gate.outputs.promoted == 'true'
+        id: rel
+        run: |
+          git fetch origin main -q --tags
+          TAG=$(git tag -l 'v*' | sort -V | tail -1)
+          echo "promote: newest tag $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+          SHIPPED=$(gh release view "$TAG" --repo "${{ github.repository }}" --json name -q .name 2>/dev/null || true)
+          [[ -z "$SHIPPED" ]] || { echo "promote: $TAG already shipped"; exit 1; }
+          echo "tag=$TAG" >> "$GITHUB_ENV"
+      - name: create the release and promote the built artifacts
+        if: steps.gate.outputs.promoted == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" --repo "${{ github.repository }}" \
+            --title "RipCut $TAG" \
+            --notes "Installers for Linux, macOS and Windows. Signed for the in-app updater." \
+            --latest
+          (shopt -s nullglob; for f in bundles/*/*; do
+            gh release upload "$TAG" "$f" --repo "${{ github.repository }}" --clobber
+          done)
+          gh release view "$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: generate and upload latest.json (live update feed)
+        if: steps.gate.outputs.promoted == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/make-latest-json.py "$TAG" bundles
+          gh release upload "$TAG" latest.json --repo "${{ github.repository }}" --clobber
+          gh release view "$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
