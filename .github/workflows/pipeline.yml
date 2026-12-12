@@ -313,7 +313,7 @@ jobs:
           # the lock version lives in the TAGED tree (release-init's bump
           # commit), not in this job's checkout of the pre-bump run head
           LOCKVER=$(git show "$TAG:src-tauri/Cargo.lock" | grep -m1 -A1 'name = "ripcut"' | grep '^version' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          [[ "$LOCKVER" == "$TAG" ]] || { echo "promote: lock version $LOCKVER != tag $TAG"; exit 1; }
+          [[ "$LOCKVER" == "${TAG#v}" ]] || { echo "promote: lock version $LOCKVER != tag $TAG"; exit 1; }
           SHIPPED=$(gh release view "v$TAG" --repo "${{ github.repository }}" --json name -q .name 2>/dev/null || true)
           [[ -z "$SHIPPED" ]] || { echo "promote: v$TAG already shipped"; exit 1; }
           echo "promote tag v$TAG (lock $LOCKVER, tree clean)" | tee -a "$GITHUB_STEP_SUMMARY"
