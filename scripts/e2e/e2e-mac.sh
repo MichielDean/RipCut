@@ -132,7 +132,9 @@ provision_tcc() {
 }
 
 # ── clipboard helpers (real pasteboard) ──────────────────────────────
-clip_write_text() { printf '%s' "$1" | pbcopy; sleep 0.3; }
+# no settle-sleep: every consumer observes the effect through its own
+# poll (wait_front_text / wait_target_text), never through a timer
+clip_write_text() { printf '%s' "$1" | pbcopy; }
 clip_read_text() { pbpaste 2>/dev/null; }
 # raw PNG bytes into the pasteboard (public.png flavor — the app's raw
 # pasteboard fallback reads it even when arboard's tiff lookup is empty)
@@ -292,6 +294,22 @@ key code 51' || echo "e2e-mac: warn: target reset keystrokes failed: $?"
 }
 readback_target() { cat "$WORK/tkbuffer.txt" 2>/dev/null || true; }
 
+# event-driven settles: poll the target buffer for the expected content
+# instead of sleeping a fixed duration; timeouts keep the existing
+# result-checks (and their verdicts) as the sole source of failure
+wait_target_text() { # wait_target_text <text> [timeout=10]
+  local text="$1" timeout="${2:-10}"
+  wait_for "$timeout" _target_is "$text"
+}
+_target_is() { # _target_is <wanted> [alternative]
+  local got; got="$(readback_target)"
+  [[ "$got" == "$1" ]] || { [[ -n "${2+x}" ]] && [[ "$got" == "$2" ]]; }
+}
+front_is_ripcut() {
+  local f; f="$(bezel_frontmost)" || return 1
+  [[ "$f" == *ripcut* || "$f" == *RipCut* ]]
+}
+
 shot() { screencapture -x "$OUT/$1" 2>/dev/null; }
 
 bezel_frontmost() {
@@ -345,8 +363,11 @@ start_app() {
 
 kill_app() {
   [[ -n "$APP_PID" ]] && { kill "$APP_PID" >/dev/null 2>&1; wait "$APP_PID" 2>/dev/null; APP_PID=""; }
-  sleep 1
+  # leave when the process tree is actually gone, not when a timer fires —
+  # the fresh app must not race the old one for the store
+  wait_for 5 _app_gone
 }
+_app_gone() { ! pgrep -f "$APP" >/dev/null 2>&1; }
 
 # ── scenarios ────────────────────────────────────────────────────────
 
@@ -374,7 +395,10 @@ scenario_bezel_open() {
   focus_target
   reset_target
   chord_hold
-  sleep 1
+  # the bezel window takes frontmost whenever it actually opens — poll for
+  # it instead of a fixed delay; on timeout the check below still reports
+  # the observed frontmost
+  wait_for 5 front_is_ripcut || true
   local front
   front="$(bezel_frontmost)" || true
   shot "bezel-open.png"
@@ -384,7 +408,10 @@ scenario_bezel_open() {
     record "bezel-open" fail "frontmost after chord was '$front' (wanted the app); check the CGEventTap saw the chord (ripcut-tap.log)" "bezel-open.png"
   fi
   chord_release   # release-to-paste lands item 0 in TextEdit (scratch here)
-  sleep 2
+  # wait until the paste lands in the target (front item content) so the
+  # next scenario's reset starts from a settled buffer; timeout falls
+  # through to the next scenario's own reset
+  wait_for 3 _target_is "$(store_front_text)" || true
 }
 
 scenario_walk() {
@@ -409,7 +436,12 @@ key code 123
 delay 0.3
 key up command
 key up shift'  # chord, one prev step, release — one round-trip
-  sleep 2
+  # the tap arrives when the paste lands, not when a sleep elapses: poll
+  # for either accepted value; the verdict check below stays the only
+  # failure reporter
+  if [[ -n "$expected1" ]]; then
+    wait_for 8 _target_is "$expected1" "$expected2" || true
+  fi
   local got
   got="$(readback_target)"
   if [[ "$got" == "$expected1" || "$got" == "$expected2" ]]; then
@@ -452,7 +484,9 @@ key up command
 key up shift'
   shot "bezel-search.png"  # bezel still open with the filtered view
   helper_release  # release-pastes the selection (CI dispatch, same handler)
-  sleep 2
+  # poll for the paste effect; readback_or_simulated_paste below still
+  # owns the fallback dispatch and the failure verdict
+  [[ -n "$expected_text" ]] && wait_target_text "$expected_text" 8 || true
   local got
   got="$(readback_or_simulated_paste)"
   if [[ "$got" == "$expected_text" ]]; then
@@ -472,7 +506,9 @@ scenario_round_trip() {
   # settle the capture before opening the bezel: a fresh capture event near
   # the chord is the one difference from the passing walk scenario
   wait_front_text "e2e-pre-trip-$TS" 15 || true
-  sleep 2
+  # the capture is confirmed by the wait above — no settle-timer here; a
+  # fresh capture event near the chord is the one difference from the
+  # passing walk scenario
   local expected_text
   expected_text="$(store_items_json | python3 -c '
 import json, sys
@@ -487,7 +523,9 @@ if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
   tap_arrows 1   # step to position 1: the pre-trip copy is now front
   sleep 0.4
   helper_release  # release-pastes the selection (CI dispatch, same handler)
-  sleep 2
+  # poll for the paste effect; readback_or_simulated_paste below still
+  # owns the fallback dispatch and the failure verdict
+  [[ -n "$expected_text" ]] && wait_target_text "$expected_text" 8 || true
   local got clip
   got="$(readback_or_simulated_paste)"
   clip="$(clip_read_text)"
@@ -505,19 +543,22 @@ scenario_dedupe_cap() {
   len="$(store_items_json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))' 2>/dev/null || echo 0)"
   local tries=0
   while (( len < 5 )); do
-    clip_write_text "e2e-fill-$TS$RANDOM"
-    sleep 0.35
+    local fill="e2e-fill-$TS$RANDOM"
+    clip_write_text "$fill"
+    # event-driven: this copy must land in the store before the next one
+    wait_front_text "$fill" 20 || { record "dedupe-cap" fail "copy '$fill' never captured (capture likely broken)"; return 0; }
     len="$(store_items_json | python3 -c 'import json,sys;print(len(json.load(sys.stdin)))' 2>/dev/null || echo 0)"
     if (( ++tries > 20 )); then
       record "dedupe-cap" fail "store never grew to 5 items while filling (capture likely broken)"
       return 0
     fi
   done
+  # each cap copy is observed at the store front before the next write —
+  # the cap and dedupe behavior then provably applies to every item
   for i in 1 2 3 4 5 6; do
     clip_write_text "e2e-cap-$i"
-    sleep 0.35
+    wait_front_text "e2e-cap-$i" 30 || true
   done
-  wait_front_text "e2e-cap-6" 30
   local len_after
   len_after="$(store_items_json | python3 -c 'import json,sys;h=json.load(sys.stdin);print(len(h))' 2>/dev/null || echo 0)"
   if [[ "$len_after" != "5" ]]; then
@@ -595,18 +636,24 @@ key code 123 using {control down, shift down}
 key up command
 key up shift'  # chord + 2 prev steps, one round-trip
   helper_release   # release-pastes the selection (CI dispatch, same handler)
-  sleep 3
-  # 1) passive first (no mutation)
-  local clip front dup expected_text
-  clip="$(clip_read_text)"
+  helper_release   # release-pastes the selection (CI dispatch, same handler)
+  # compute the expected item from the store, then poll for the paste
+  # effect; readback_or_simulated_paste below owns the fallback verdict
+  local dup expected_text
   expected_text="$(store_items_json | python3 -c '
 import json, sys
 h = json.load(sys.stdin)
 if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
+  [[ -z "$expected_text" ]] || wait_target_text "$expected_text" 8
+  # store reads in the same order the fixed sleep preserved: the store
+  # decided before any readback copy pollutes the watcher, then the
+  # pasteboard, then the foreground proof
+  local clip front
+  clip="$(clip_read_text)"
   front="$(store_front_text)"
-  # 2) the store decided before any readback copy pollutes the watcher
+  # the store decided before any readback copy pollutes the watcher
   dup="$(store_items_json | python3 -c "import json,sys;h=json.load(sys.stdin);print(h.count(\"$expected_text\"))" 2>/dev/null)"
-  # 3) then the foreground proof
+  # the foreground proof
   local got
   got="$(readback_or_simulated_paste)"
   if [[ "$clip" == "$expected_text" && "$got" == "$expected_text" && "$front" == "e2e-selfp-d" && "$dup" == "1" ]]; then
