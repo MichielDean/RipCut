@@ -252,6 +252,16 @@ jobs:
         env:
           E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
         run: scripts/e2e/e2e-mac.sh
+      - name: capture screenshot gallery (linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./src-tauri/target/release/ripcut --shots=shots
+      - name: capture screenshot gallery (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\src-tauri\target\release\ripcut.exe --shots=shots
+      - name: capture screenshot gallery (macos)
+        if: runner.os == 'macOS'
+        run: chmod +x src-tauri/target/release/ripcut && ./src-tauri/target/release/ripcut --shots=shots
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -260,59 +270,7 @@ jobs:
             e2e-out/e2e-result.json
             e2e-out/*.png
             e2e-out/logs/**
-          if-no-files-found: error
-
-  shots:
-    name: capture (${{ matrix.name }})
-    needs: [release-init, build]
-    timeout-minutes: 30
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            name: linux
-          - os: macos-15-intel
-            name: macos
-          - os: windows-latest
-            name: windows
-    steps:
-      - uses: actions/download-artifact@v8
-        if: needs.release-init.result == 'success'
-        with:
-          name: release-tag
-          path: release-tag
-      - name: resolve checkout ref
-        id: ref
-        shell: bash
-        run: |
-          [[ -f release-tag/release-tag.txt ]] && echo "ref=$(cat release-tag/release-tag.txt)" >> "$GITHUB_OUTPUT" || echo "ref=" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v8
-        with:
-          name: bin-${{ matrix.name }}
-          path: src-tauri/target/release
-      - name: runtime deps (linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgtk-3-0 libwebkit2gtk-4.1-0 libxdo3 libayatana-appindicator3-1
-          chmod +x bin/ripcut
-      - name: capture screenshots (linux)
-        if: runner.os == 'Linux'
-        run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./src-tauri/target/release/ripcut --shots=shots
-      - name: capture screenshots (windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: .\src-tauri\target\release\ripcut.exe --shots=shots
-      - name: capture screenshots (macos)
-        if: runner.os == 'macOS'
-        run: chmod +x src-tauri/target/release/ripcut && ./src-tauri/target/release/ripcut --shots=shots
-      - uses: actions/upload-artifact@v7
-        with:
-          name: shots-${{ matrix.name }}
-          path: shots/
+            shots/**
           if-no-files-found: error
 
   promote:
@@ -320,7 +278,7 @@ jobs:
     # and only on main; promotes the built artifacts (no rebuilds). runs
     # and no-ops itself when the push had no release.
     name: promote release (approval gate)
-    needs: [release-init, e2e, shots, build]
+    needs: [release-init, e2e, build]
     timeout-minutes: 15
     runs-on: ubuntu-latest
     environment: release-approval
