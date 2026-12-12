@@ -278,7 +278,17 @@ jobs:
             name: macos
           - os: windows-latest
             name: windows
-    steps: *resolve-ref
+    steps:
+      - uses: actions/download-artifact@v8
+        if: needs.release-init.result == 'success'
+        with:
+          name: release-tag
+          path: release-tag
+      - name: resolve checkout ref
+        id: ref
+        shell: bash
+        run: |
+          [[ -f release-tag/release-tag.txt ]] && echo "ref=$(cat release-tag/release-tag.txt)" >> "$GITHUB_OUTPUT" || echo "ref=" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
         with:
           name: bin-${{ matrix.name }}
