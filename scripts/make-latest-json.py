@@ -8,9 +8,10 @@ BUNDLES = sys.argv[2]
 BASE = f"https://github.com/MichielDean/RipCut/releases/download/{TAG}"
 
 # platform key -> (artifact fragment, sig suffix)
+# the dmg is a manual download, not an updater target (it carries no
+# signature) - the macOS updater downloads the app.tar.gz
 MAP = {
     "darwin-aarch64": "app.tar.gz",
-    "darwin-aarch64-app": "dmg",
     "linux-x86_64": "AppImage",
     "linux-x86_64-appimage": "AppImage",
     "linux-x86_64-deb": "deb",
