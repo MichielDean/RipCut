@@ -550,6 +550,7 @@ print(item if isinstance(item, str) else "")' "$(store_items | sed -n '3p')" 2>/
 }
 
 # ── main ─────────────────────────────────────────────────────────────
+chmod +x "$APP" 2>/dev/null || true
 [[ -x "$APP" ]] || die "app binary missing: $APP (build with: npm ci && npm run build && cargo build, in src-tauri)"
 for need in Xvfb xdotool xclip openbox import convert python3 dbus-run-session; do
   command -v "$need" >/dev/null || die "missing dependency: $need"
