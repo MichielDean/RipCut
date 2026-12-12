@@ -28,6 +28,7 @@ pub mod keyhook_placeholder;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use keyhook_placeholder as keyhook;
 mod keyrouter;
+mod executor;
 mod platform;
 mod selftest;
 mod settings;
@@ -59,18 +60,11 @@ use state::AppState;
 #[cfg(target_os = "macos")]
 use serde_json::json;
 
-const VIEW_EVENT: &str = "view-updated";
-const SHOW_EVENT: &str = "bezel-show";
-const STEP_EVENT: &str = "bezel-step";
-const PASTE_EVENT: &str = "paste-selected";
+use executor::emit_view;
+use executor::execute_actions;
 
-pub(crate) fn emit_view(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
-    if let Some(window) = app.get_webview_window("main") {
-        // The bezel is a fixed overlay: always centered before becoming visible
-        let _ = window.center();
-        let _ = window.emit(VIEW_EVENT, state.view());
-    }
-}
+const VIEW_EVENT: &str = "view-updated";
+const PASTE_EVENT: &str = "paste-selected";
 
 /// Managed handle to the paste-bridge trigger channel; the focused bezel's
 /// Enter (mac) sends through it.
@@ -79,96 +73,6 @@ pub struct PasteTx(pub Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>);
 /// The managed key router: one core shared by every dispatch owner
 /// (plugin shortcuts, wayland portal, daemon key stream). See keyrouter.rs.
 pub struct RouterCell(pub Mutex<keyrouter::Core>);
-
-/// What the executor does with router-emitted actions. Deliberately thin:
-/// all state decisions live in the router core.
-pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[keyrouter::Action]) {
-    use tauri::Manager;
-
-    if actions.is_empty() {
-        return;
-    }
-    let state = app.state::<AppState>();
-    for action in actions {
-        match action {
-            keyrouter::Action::OpenBezel => {
-                if let Some(window) = app.get_webview_window("main") {
-                    #[cfg(target_os = "windows")]
-                    crate::capture_foreground();
-                    let _ = window.emit(SHOW_EVENT, ());
-                    emit_view(app, &state);
-                    window.show().ok();
-                    #[cfg(target_os = "macos")]
-                    window.set_focus().ok();
-                    // Linux bezel keys live in the webview (Flycut model):
-                    // the bezel must take focus so the webview's key
-                    // handlers drive digits/arrows/Enter — there is no
-                    // global hook on Linux.
-                    #[cfg(target_os = "linux")]
-                    window.set_focus().ok();
-                }
-            }
-            keyrouter::Action::Cycle => {
-                if let Some(window) = app.get_webview_window("main") {
-                    state.step_back();
-                    let _ = window.emit(STEP_EVENT, ());
-                    emit_view(app, &state);
-                }
-            }
-            keyrouter::Action::HideBezel => {
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.hide();
-                }
-            }
-            keyrouter::Action::EmitView => emit_view(app, &state),
-            keyrouter::Action::RequestPaste => {
-                // The paste-arm invariant lives at the paste seam: every
-                // paste trigger disarms the router core, so a new paste
-                // entry point cannot resurrect double-paste (ADR 0001).
-                app.state::<RouterCell>()
-                    .0
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .disarm();
-                let paste_tx = app.state::<PasteTx>().0.clone();
-                let tx = paste_tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                match tx {
-                    Some(tx) => {
-                        let _ = tx.send(());
-                    }
-                    None => log::warn!("paste bridge trigger unavailable; paste dropped"),
-                }
-            }
-            keyrouter::Action::ToggleSearch => {
-                let _ = state.toggle_search();
-            }
-            keyrouter::Action::ClearSearch => {
-                state.clear_search();
-            }
-            keyrouter::Action::PushSearch(c) => {
-                let _ = state.push_search_char(*c);
-            }
-            keyrouter::Action::PopSearch => {
-                let _ = state.pop_search_char();
-            }
-            keyrouter::Action::StepBack => state.step_back(),
-            keyrouter::Action::StepForward => state.step_forward(),
-            keyrouter::Action::Jump(n) => state.jump(*n),
-            keyrouter::Action::Favorite => {
-                let _ = state.favorite_selected();
-            }
-            keyrouter::Action::Save { with_shift } => {
-                match state.save_selected_to_file(*with_shift) {
-                    Some(path) => log::info!("clipping saved: {}", path.display()),
-                    None => log::error!("clipping save failed"),
-                }
-            }
-            keyrouter::Action::ToggleStore => {
-                let _ = state.toggle_store();
-            }
-        }
-    }
-}
 
 /// Whether the configured chord is a ctrl-flavoured chord: the ctrl keyup
 /// falls through as the chord release only then.
@@ -446,8 +350,6 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if std::env::args().any(|a| a == "--e2e-watch-release") {
                 use std::time::Duration;
-                use tauri::Manager;
-                let app_handle = app_handle.clone();
                 let trigger = app
                     .path()
                     .app_config_dir()
@@ -459,23 +361,7 @@ pub fn run() {
                         if trigger.exists() {
                             let _ = std::fs::remove_file(&trigger);
                             state::debug_file_log(&app_handle, "e2e release dispatch");
-                            app_handle
-                                .state::<RouterCell>()
-                                .0
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .disarm();
-                            let paste_tx = app_handle.state::<PasteTx>().0.clone();
-                            let tx = paste_tx
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .clone();
-                            match tx {
-                                Some(tx) => {
-                                    let _ = tx.send(());
-                                }
-                                None => log::warn!("paste bridge trigger unavailable; paste dropped"),
-                            }
+                            crate::executor::request_paste(&app_handle);
                         } else {
                             std::thread::sleep(Duration::from_millis(100));
                         }

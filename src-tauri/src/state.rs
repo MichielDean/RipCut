@@ -837,74 +837,59 @@ pub fn get_view(state: tauri::State<AppState>) -> StoreView {
     state.view()
 }
 
-/// Cancel the bezel (Esc).
+// ── Flycut-style focused bezel: the WEBVIEW owns bezel keys while focused ──
+// The frontend dispatches these on keydown; each translates the webview key
+// into a router action and hands it to the executor — the one place each
+// action gets meaning — so the webview path and the key-stream path stay
+// identical by construction.
+
+use crate::Action;
+
 #[tauri::command]
 pub fn cancel_bezel(app: AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
-    }
+    crate::executor::execute_actions(&app, &[Action::HideBezel]);
 }
-
-// ── Flycut-style focused bezel: the WEBVIEW owns bezel keys while focused ──
-// The frontend dispatches these on keydown; each mirrors the worker-tap
-// behavior so mac and windows keep one shared store implementation.
 
 #[tauri::command]
 pub fn bezel_step(app: AppHandle, direction: String) {
-    let state: tauri::State<AppState> = app.state();
-    if direction == "forward" {
-        state.step_forward();
+    let step = if direction == "forward" {
+        Action::StepForward
     } else {
-        state.step_back();
-    }
-    crate::emit_view(&app, &state);
+        Action::StepBack
+    };
+    crate::executor::execute_actions(&app, &[step, Action::EmitView]);
 }
 
 #[tauri::command]
 pub fn bezel_jump(app: AppHandle, digit: usize) {
-    let state: tauri::State<AppState> = app.state();
-    state.jump(digit);
-    crate::emit_view(&app, &state);
+    crate::executor::execute_actions(&app, &[Action::Jump(digit), Action::EmitView]);
 }
 
 #[tauri::command]
 pub fn bezel_search_toggle(app: AppHandle) {
-    let state: tauri::State<AppState> = app.state();
-    let _ = state.toggle_search();
-    crate::emit_view(&app, &state);
+    crate::executor::execute_actions(&app, &[Action::ToggleSearch, Action::EmitView]);
 }
 
 #[tauri::command]
 pub fn bezel_search_char(app: AppHandle, ch: String) {
-    let state: tauri::State<AppState> = app.state();
-    if let Some(c) = ch.chars().next() {
-        let _ = state.push_search_char(c);
-    }
-    crate::emit_view(&app, &state);
+    let push = ch
+        .chars()
+        .next()
+        .map(Action::PushSearch)
+        .unwrap_or(Action::EmitView);
+    crate::executor::execute_actions(&app, &[push, Action::EmitView]);
 }
 
 #[tauri::command]
 pub fn bezel_search_back(app: AppHandle) {
-    let state: tauri::State<AppState> = app.state();
-    let _ = state.pop_search_char();
-    crate::emit_view(&app, &state);
+    crate::executor::execute_actions(&app, &[Action::PopSearch, Action::EmitView]);
 }
 
 /// Enter in the focused bezel: paste through the shared bridge (clipboard
 /// write + paste simulation + hide). Identical to the chord-release path.
 #[tauri::command]
-pub fn paste_selected(
-    _app: AppHandle,
-    paste: tauri::State<crate::PasteTx>,
-    router: tauri::State<crate::RouterCell>,
-) {
-    // Paste seam: disarm the router core so this entry point inherits the
-    // exactly-one-paste rule (ADR 0001) — required if a key stream ever
-    // lands on mac/linux, where a stale arm would otherwise paste again.
-    router.0.lock().unwrap_or_else(|e| e.into_inner()).disarm();
-    if let Some(tx) = paste.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let _ = tx.send(());
-    }
+pub fn paste_selected(app: AppHandle) {
+    crate::executor::request_paste(&app);
 }
 
 /// macOS pasteboard privacy gate (macOS 15.4+): the system gates
