@@ -308,7 +308,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="${{ needs.release-init.outputs.next }}"
+          TAG="v${{ needs.release-init.outputs.next }}"
           [[ -n "$TAG" ]] || { echo "promote: no tag computed"; exit 1; }
           # the lock version lives in the TAGED tree (release-init's bump
           # commit), not in this job's checkout of the pre-bump run head
