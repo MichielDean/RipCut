@@ -89,7 +89,7 @@ jobs:
     needs: [release-init]
     steps:
       - uses: actions/download-artifact@v8
-        if: needs.release-init.result == 'success'
+        if: needs.release-init.outputs.should_release == 'true'
         with:
           name: release-tag
           path: release-tag
@@ -139,7 +139,7 @@ jobs:
             bundles: msi,nsis
     steps:
       - uses: actions/download-artifact@v8
-        if: needs.release-init.result == 'success'
+        if: needs.release-init.outputs.should_release == 'true'
         with:
           name: release-tag
           path: release-tag
@@ -213,7 +213,7 @@ jobs:
             name: macos
     steps:
       - uses: actions/download-artifact@v8
-        if: needs.release-init.result == 'success'
+        if: needs.release-init.outputs.should_release == 'true'
         with:
           name: release-tag
           path: release-tag
