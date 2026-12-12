@@ -872,12 +872,12 @@ pub fn bezel_search_toggle(app: AppHandle) {
 
 #[tauri::command]
 pub fn bezel_search_char(app: AppHandle, ch: String) {
-    let push = ch
-        .chars()
-        .next()
-        .map(Action::PushSearch)
-        .unwrap_or(Action::EmitView);
-    crate::executor::execute_actions(&app, &[push, Action::EmitView]);
+    match ch.chars().next() {
+        Some(c) => {
+            crate::executor::execute_actions(&app, &[Action::PushSearch(c), Action::EmitView])
+        }
+        None => crate::executor::execute_actions(&app, &[Action::EmitView]),
+    }
 }
 
 #[tauri::command]

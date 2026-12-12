@@ -70,8 +70,6 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
 /// What happens for each action. Deliberately thin: all state
 /// decisions live in the router core.
 pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[keyrouter::Action]) {
-    use tauri::Manager;
-
     if actions.is_empty() {
         return;
     }

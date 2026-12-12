@@ -350,6 +350,7 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if std::env::args().any(|a| a == "--e2e-watch-release") {
                 use std::time::Duration;
+                let app_handle = app_handle.clone();
                 let trigger = app
                     .path()
                     .app_config_dir()
