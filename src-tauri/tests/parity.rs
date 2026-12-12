@@ -6,11 +6,10 @@
 
 #[cfg(test)]
 mod parity {
-    #[test]
-    fn debug_build_matches_release_mode() {
-        assert!(
-            !cfg!(dev),
-            "dev cfg is on for a non-tauri-CLI build: debug builds would point at localhost:1420"
-        );
-    }
+    // Compile-time guard: a non-tauri-CLI build must not carry dev cfg,
+    // which would point webviews at localhost:1420.
+    const _: () = assert!(
+        !cfg!(dev),
+        "dev cfg is on for a non-tauri-CLI build: debug builds would point at localhost:1420"
+    );
 }

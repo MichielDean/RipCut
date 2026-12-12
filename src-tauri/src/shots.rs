@@ -1,10 +1,11 @@
 //! `ripcut --shots [outdir]`: launches the real app UI, walks every screen,
 //! and captures each window as PNG. Serves three consumers:
-//!   1. test suites — refreshed on every full run, so shots double as a
-//!      visual record of what the UI actually looked like at that commit
-//!   2. release sign-off reports — attach the run's shots so a human sees
-//!      the real rendering before approving
-//!   3. marketing — shots live committed in the repo under screenshots/
+//! 1. test suites — refreshed on every full run, so shots double as a
+//!    visual record of what the UI actually looked like at that commit
+//! 2. release sign-off reports — attach the run's shots so a human sees
+//!    the real rendering before approving
+//! 3. marketing — shots live committed in the repo under screenshots/
+//!
 //! Output layout: <outdir>/<os>-<state>.png. A `manifest.json` next to the
 //! PNGs records the os and one human description per shot, so report
 //! generators downstream (CI summary, gallery) label every image without
@@ -154,7 +155,7 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
         &mut failures,
         &mut manifest_shots,
     );
-    let _ = state.clear_search();
+    state.clear_search();
 
     // 3. Bezel — favorites
     let _ = state.toggle_store();
@@ -250,6 +251,9 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
 /// monitor-capture cropped to the window's own bounds is the fallback.
 /// On success the shot's caption and description are appended to `shots` so
 /// the manifest written by capture_all stays in sync with what is on disk.
+/// Tauri command shape and the capture contract keep these as flat params;
+/// a shot-spec struct is the cleaner long-term shape if this list grows.
+#[allow(clippy::too_many_arguments)]
 fn capture_shot(
     app: &tauri::AppHandle<tauri::Wry>,
     window_label: &str,
@@ -323,7 +327,7 @@ fn capture_shot(
 }
 
 fn monitor_crop(x: i32, y: i32, w: u32, h: u32) -> Option<image::RgbaImage> {
-    for monitor in xcap::Monitor::all().unwrap_or_default() {
+    if let Some(monitor) = xcap::Monitor::all().unwrap_or_default().into_iter().next() {
         let full = monitor.capture_image().ok()?;
         let ix = x.max(0) as u32;
         let iy = y.max(0) as u32;

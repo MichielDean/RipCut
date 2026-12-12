@@ -15,10 +15,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(400);
 
 pub const DEBUG_LOG_FILE: &str = "ripcut-debug.log";
 
-/// Debug-file no-op guard: kept for readability in callers.
-pub fn debug_file_log_enabled() -> bool {
-    true
-}
 pub fn debug_file_log(app: &AppHandle, message: &str) {
     use std::io::Write;
 
@@ -177,14 +173,6 @@ impl StoreState {
         }
     }
 
-    fn selected(&self) -> Option<HistoryItem> {
-        self.items.get(self.selection).cloned()
-    }
-
-    fn view(&self) -> (Vec<HistoryItem>, usize) {
-        (self.items.iter().cloned().collect(), self.selection)
-    }
-
     fn push(&mut self, item: HistoryItem) -> (bool, Vec<String>) {
         if self
             .items
@@ -265,13 +253,6 @@ impl StoreState {
         }
     }
 
-    /// Remove the selected item; returns it so callers can relocate it.
-    fn take_selected(&mut self) -> Option<HistoryItem> {
-        let item = self.items.remove(self.selection)?;
-        self.selection = self.selection.min(self.items.len().saturating_sub(1));
-        Some(item)
-    }
-
     fn prepend_favorite(&mut self, item: HistoryItem) -> Vec<String> {
         let mut evicted = Vec::new();
         if let Some(existing) = self.items.iter().position(|i| i.content == item.content) {
@@ -295,6 +276,7 @@ pub struct AppState {
     images_dir: Mutex<Option<PathBuf>>,
 }
 
+#[derive(Default)]
 struct Search {
     active: bool,
     query: String,
@@ -306,15 +288,6 @@ struct SelfPaste {
     at: Option<std::time::Instant>,
 }
 
-impl Default for Search {
-    fn default() -> Self {
-        Self {
-            active: false,
-            query: String::new(),
-            selection: 0,
-        }
-    }
-}
 
 impl Default for AppState {
     fn default() -> Self {
@@ -443,7 +416,7 @@ impl AppState {
                 .unwrap()
                 .items
                 .iter()
-                .map(|i| PersistedItem::from(i))
+                .map(PersistedItem::from)
                 .collect(),
             favorites: self
                 .favorites
@@ -451,7 +424,7 @@ impl AppState {
                 .unwrap()
                 .items
                 .iter()
-                .map(|i| PersistedItem::from(i))
+                .map(PersistedItem::from)
                 .collect(),
         };
         if let Some(parent) = path.parent() {
@@ -586,7 +559,6 @@ impl AppState {
 
     /// Items of the active store that survive the active query. Selection
     /// indexes into this filtered list while searching.
-
     /// Flycut-style option: after a paste, move the used clip to the top.
     pub fn promote_pasted(&self) {
         let active = self.active();
@@ -619,7 +591,7 @@ impl AppState {
     /// matches only.
     pub fn step_back(&self) {
         let active = self.active();
-        let mut search = self.search.lock().unwrap();
+        let search = self.search.lock().unwrap();
         if search.active {
             let query = search.query.clone();
             drop(search);
@@ -778,7 +750,7 @@ impl AppState {
     /// The currently selected item, honoring the search query.
     pub(crate) fn search_selected_item(&self) -> Option<HistoryItem> {
         let active = self.active();
-        let mut search = self.search.lock().unwrap();
+        let search = self.search.lock().unwrap();
         let store = self.store_of(active);
         let all: Vec<HistoryItem> = store.items.iter().cloned().collect();
         let q = if search.active {
@@ -801,7 +773,7 @@ impl AppState {
 
     fn reclamp_selection(&self) {
         let active = self.active();
-        let mut search = self.search.lock().unwrap();
+        let search = self.search.lock().unwrap();
         if search.active {
             let query = search.query.clone();
             drop(search);
@@ -813,7 +785,7 @@ impl AppState {
 
     pub fn view(&self) -> StoreView {
         let active = self.active();
-        let mut search = self.search.lock().unwrap();
+        let search = self.search.lock().unwrap();
         let store = self.store_of(active);
         let all: Vec<HistoryItem> = store.items.iter().cloned().collect();
         let q = if search.active {
@@ -919,7 +891,7 @@ pub fn bezel_search_back(app: AppHandle) {
 /// write + paste simulation + hide). Identical to the chord-release path.
 #[tauri::command]
 pub fn paste_selected(
-    app: AppHandle,
+    _app: AppHandle,
     paste: tauri::State<crate::PasteTx>,
     router: tauri::State<crate::RouterCell>,
 ) {
@@ -1063,12 +1035,11 @@ pub fn watch_clipboard(app: AppHandle, event_name: &str) {    use tauri_plugin_c
                 if changed {
                     log::debug!("watcher read: {} bytes", text.len());
                     let state: tauri::State<AppState> = app.state();
-                    if !state.is_recent_self_paste(&text) && !text.trim().is_empty() {
-                        if state.push_history(text.clone()) {
+                    if !state.is_recent_self_paste(&text) && !text.trim().is_empty()
+                        && state.push_history(text.clone()) {
                             log::info!("captured clip ({} bytes)", text.len());
                             let _ = app.emit(event_name, state.view());
                         }
-                    }
                 }
                 last = Some(text);
             }
@@ -1302,7 +1273,7 @@ mod tests {
 
         // Tab enters search mode
         let _ = s.toggle_search();
-        assert_eq!(s.view().searching, true);
+        assert!(s.view().searching);
 
         // typing "alp" narrows to alpha + alphabet
         s.push_search_char('a');
@@ -1323,7 +1294,7 @@ mod tests {
 
         // exit search: full list again
         let _ = s.toggle_search();
-        assert_eq!(s.view().searching, false);
+        assert!(!s.view().searching);
         assert_eq!(s.view().items.len(), 3);
     }
 
@@ -1336,7 +1307,7 @@ mod tests {
         s.push_search_char('b');
         assert_eq!(s.search_selected_item().unwrap().content, "banana");
         s.clear_search();
-        assert_eq!(s.view().searching, false);
+        assert!(!s.view().searching);
         assert_eq!(s.view().items.len(), 2);
     }
 
@@ -1556,9 +1527,8 @@ mod tests {
         s.push_item(item);
         let saved = s.save_selected_to_file(false).unwrap();
         assert!(saved.to_string_lossy().ends_with(".png"));
-        assert_eq!(
-            saved.file_name().unwrap().to_string_lossy().starts_with("Clipping "),
-            true
+        assert!(
+            saved.file_name().unwrap().to_string_lossy().starts_with("Clipping ")
         );
         assert_eq!(image::open(&saved).unwrap().width(), 2);
 
