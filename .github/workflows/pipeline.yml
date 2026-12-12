@@ -449,15 +449,25 @@ jobs:
           echo "release: computed $CURRENT -> $NEW" >> "$GITHUB_STEP_SUMMARY"
       - name: bump version files (package.json, tauri.conf.json, Cargo.toml, Cargo.lock)
         run: |
-          sed -i 's/"version": "[^"]*"/"version": "'"$NEW"'"/' package.json
-          sed -i 's/"version": "[^"]*"/"version": "'"$NEW"'"/' src-tauri/tauri.conf.json
-          sed -i 's/^version = "[^"]*"/version = "'"$NEW"'"/' src-tauri/Cargo.toml
-          python3 - <<'PY'
-          import re
-          lock = open('src-tauri/Cargo.lock').read()
-          lock = re.sub(r'(name = "ripcut"\nversion = ")[^"]*', r'\g<1>' + "$NEW", lock, count=1)
-          open('src-tauri/Cargo.lock','w').write(lock)
+          python3 - "$NEW" <<'PY'
+          import re, sys
+          NEW = sys.argv[1]
+          s = open('package.json').read()
+          open('package.json','w').write(re.sub(r'"version": "[^"]*"', '"version": "' + NEW + '"', s, count=1))
+          s = open('src-tauri/tauri.conf.json').read()
+          open('src-tauri/tauri.conf.json','w').write(re.sub(r'"version": "[^"]*"', '"version": "' + NEW + '"', s, count=1))
+          s = open('src-tauri/Cargo.toml').read()
+          s = re.sub(r'^(version = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>', s, count=1, flags=re.M)
+          open('src-tauri/Cargo.toml','w').write(s)
+          s = open('src-tauri/Cargo.lock').read()
+          # surgical: only the ripcut package entry -- the lockfile header
+          # (version = 4) and every other crate's version must stay intact
+          s = re.sub(r'(name = "ripcut"\nversion = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>', s, count=1)
+          open('src-tauri/Cargo.lock','w').write(s)
+          print("bumped to", NEW)
           PY
+          grep -nE '"version"|^version' package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml | head -4
+          grep -aA1 'name = "ripcut"' src-tauri/Cargo.lock | head -2
       - name: commit the release, tag it, and dispatch the signing release
         run: |
           VER="v$NEW"
@@ -469,7 +479,9 @@ jobs:
           git push -q origin "HEAD:refs/heads/main"
           git tag -a "${VER}" -m "${VER}" HEAD
           git push -q origin "refs/tags/${VER}"
-          gh workflow run pipeline.yml --repo "${{ github.repository }}" --ref main -f tag="${VER}"
+          # the whole publish run must test, build and e2e the exact
+          # tagged tree — dispatch on the tag, not on main
+          gh workflow run pipeline.yml --repo "${{ github.repository }}" --ref "${VER}" -f tag="${VER}"
         env:
           GH_TOKEN: ${{ github.token }}
 
