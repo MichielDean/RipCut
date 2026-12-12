@@ -1516,6 +1516,74 @@ mod tests {
     }
 
     #[test]
+    fn search_step_forward_walks_matches_in_reverse_then_wraps() {
+        let s = state();
+        s.push_history("alpha".into());
+        s.push_history("beta".into());
+        s.push_history("alphabet".into());
+        let _ = s.toggle_search();
+        s.push_search_char('a');
+        s.push_search_char('l');
+        s.push_search_char('p');
+        assert_eq!(s.selected_item().unwrap().content, "alphabet");
+        s.step_forward();
+        assert_eq!(s.selected_item().unwrap().content, "alpha");
+        s.step_forward();
+        // wraps back to the first match
+        assert_eq!(s.selected_item().unwrap().content, "alphabet");
+    }
+
+    #[test]
+    fn search_jump_clamps_to_the_last_match() {
+        let s = state();
+        s.push_history("alpha".into());
+        s.push_history("beta".into());
+        s.push_history("alphabet".into());
+        let _ = s.toggle_search();
+        s.push_search_char('a');
+        s.push_search_char('l');
+        s.push_search_char('p');
+        s.jump(9); // only 2 matches exist
+        assert_eq!(s.selected_item().unwrap().content, "alpha");
+    }
+
+    #[test]
+    fn editing_the_query_resets_search_selection() {
+        let s = state();
+        s.push_history("alpha".into());
+        s.push_history("beta".into());
+        s.push_history("alphabet".into());
+        let _ = s.toggle_search();
+        s.push_search_char('a');
+        s.push_search_char('l');
+        s.push_search_char('p');
+        s.step_back();
+        assert_eq!(s.selected_item().unwrap().content, "alpha"); // selection 1
+        s.push_search_char('h'); // query becomes "alph", same matches
+        assert_eq!(s.view().selection, 0);
+        s.pop_search_char();
+        assert_eq!(s.view().selection, 0);
+        assert_eq!(s.view().query, "alp");
+    }
+
+    #[test]
+    fn favoriting_while_searching_keeps_selection_in_range() {
+        let s = state();
+        s.push_history("alpha".into());
+        s.push_history("beta".into());
+        s.push_history("alphabet".into());
+        let _ = s.toggle_search();
+        s.push_search_char('a');
+        s.push_search_char('l');
+        s.push_search_char('p');
+        s.step_back(); // selection 1 ("alpha")
+        let after = s.favorite_selected(); // removes "alpha" from history
+        // one match remains; selection clamps back into range
+        assert_eq!(after.items.iter().map(|i| i.content.as_str()).collect::<Vec<_>>(), vec!["alphabet"]);
+        assert_eq!(s.selected_item().unwrap().content, "alphabet");
+    }
+
+    #[test]
     fn save_to_file_copies_image_clips_as_png() {
         let dir = std::env::temp_dir().join(format!("ripcut-imgsave-{}", std::process::id()));
         let images = dir.join("images");
