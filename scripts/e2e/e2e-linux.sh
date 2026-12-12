@@ -22,7 +22,7 @@ os_name="linux"
 
 mkdir -p "$WORK"
 
-APP="${E2E_APP:-$REPO_ROOT/src-tauri/target/debug/ripcut}"
+APP="${E2E_APP:-$REPO_ROOT/src-tauri/target/release/ripcut}"
 DISPLAY_N="${E2E_DISPLAY:-:99}"
 export DISPLAY="$DISPLAY_N"
 XDG_DATA_HOME="$WORK/xdg/data"

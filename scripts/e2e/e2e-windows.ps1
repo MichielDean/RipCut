@@ -22,7 +22,7 @@ $out = if ($env:E2E_OUT) { $env:E2E_OUT } else { Join-Path $script:RepoRoot "e2e
 $work = Join-Path $out "work"
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 
-$app = Join-Path $script:RepoRoot "src-tauri\target\debug\ripcut.exe"
+$app = Join-Path $script:RepoRoot "src-tauri\target\release\ripcut.exe"
 $appData = Join-Path $env:APPDATA "app.ripcut.desktop"
 $store = Join-Path $appData "stores.json"
 $settings = Join-Path $appData "settings.json"
