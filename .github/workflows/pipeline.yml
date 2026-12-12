@@ -317,14 +317,19 @@ jobs:
           SHIPPED=$(gh release view "$TAG" --repo "${{ github.repository }}" --json name -q .name 2>/dev/null || true)
           [[ -z "$SHIPPED" ]] || { echo "promote: $TAG already shipped"; exit 1; }
           echo "promote tag $TAG (lock $LOCKVER, tree clean)" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: create the release with every asset in one call
-        # immutable releases reject separate asset uploads; everything
-        # (installers, sigs and the update feed) must ship with the create
+      - name: create the draft, attach every asset, publish
+        # immutable releases seal a release at publish time and reject
+        # later asset uploads; the documented flow is draft, attach all
+        # assets, then publish
         if: steps.rel.outcome == 'success' && steps.gate.outputs.promoted == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-init.outputs.next }}
         run: |
+          gh release create "v$TAG" --repo "${{ github.repository }}" \
+            --draft --verify-tag \
+            --title "RipCut v$TAG" \
+            --notes "Installers for Linux, macOS and Windows. Signed for the in-app updater."
           ASSETS=()
           for f in bundles/*/*; do
             case "$(basename "$f")" in
@@ -334,9 +339,6 @@ jobs:
           done
           [[ ${#ASSETS[@]} -gt 0 ]] || { echo "promote: no bundle artifacts"; exit 1; }
           python3 scripts/make-latest-json.py "v$TAG" bundles
-          ASSETS+=(latest.json)
-          gh release create "v$TAG" "${ASSETS[@]}" --repo "${{ github.repository }}" \
-            --title "RipCut v$TAG" \
-            --notes "Installers for Linux, macOS and Windows. Signed for the in-app updater." \
-            --latest
+          gh release upload "v$TAG" "${ASSETS[@]}" latest.json --repo "${{ github.repository }}" --clobber
+          gh release edit "v$TAG" --repo "${{ github.repository }}" --draft=false --latest
           gh release view "v$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
