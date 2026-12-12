@@ -235,7 +235,7 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
-          chmod +x src-tauri/target/debug/ripcut
+          chmod +x src-tauri/target/release/ripcut
       - name: run full-chain e2e (linux)
         if: runner.os == 'Linux'
         env:
@@ -251,7 +251,7 @@ jobs:
         if: runner.os == 'macOS'
         env:
           E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
-        run: scripts/e2e/e2e-mac.sh
+        run: chmod +x src-tauri/target/release/ripcut src-tauri/target/release/hookdaemon && scripts/e2e/e2e-mac.sh
       - name: capture screenshot gallery (linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./src-tauri/target/release/ripcut --shots=shots
