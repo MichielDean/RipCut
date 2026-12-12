@@ -95,7 +95,7 @@ pub fn run_selftest() -> i32 {
     );
     check!(
         "unknown key resolves to none",
-        resolve_role(&fired(Modifiers::CONTROL, Code::KeyY), &settings) == None,
+        resolve_role(&fired(Modifiers::CONTROL, Code::KeyY), &settings).is_none(),
         "Ctrl+Y fired"
     );
 
@@ -135,7 +135,7 @@ pub fn run_selftest() -> i32 {
     state.push_history("three".into());
     check!(
         "dedupe removes re-copied item",
-        state.push_history("two".into()) == true && state.view_items_of(Store::History).len() == 3,
+        state.push_history("two".into()) && state.view_items_of(Store::History).len() == 3,
         "re-copy keeps single entry"
     );
     check!(
@@ -157,7 +157,7 @@ pub fn run_selftest() -> i32 {
             let _ = state.push_search_char('n');
             state.step_back(); // select "one" among matches
             state.promote_pasted();
-            let _ = state.clear_search();
+            state.clear_search();
             state.search_selected_item().map(|i| i.content) == Some("one".to_string())
                 && state.view_items_of(Store::History)[0].content == "one"
         },
@@ -167,7 +167,7 @@ pub fn run_selftest() -> i32 {
         "self-paste guard skips fresh own paste",
         {
             state.mark_self_paste("just-pasted");
-            !state.is_recent_self_paste("just-pasted") == false
+            state.is_recent_self_paste("just-pasted")
         },
         "is_recent_self_paste true within window"
     );

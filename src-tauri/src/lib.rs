@@ -143,7 +143,7 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
                 let _ = state.toggle_search();
             }
             keyrouter::Action::ClearSearch => {
-                let _ = state.clear_search();
+                state.clear_search();
             }
             keyrouter::Action::PushSearch(c) => {
                 let _ = state.push_search_char(*c);
@@ -188,7 +188,6 @@ fn shortcut_to_router(app: &tauri::AppHandle<tauri::Wry>, fired: &PluginShortcut
     let Some(role) = resolve_role(fired, &current) else {
         return;
     };
-    drop(current);
     let bezel_visible = app
         .get_webview_window("main")
         .map(|w| w.is_visible().unwrap_or(false))
@@ -225,10 +224,9 @@ fn key_from_vk(vk: u32) -> Option<keyrouter::Key> {
             use keyrouter::Key;
             if let Some(letter) = vk::letter(vk) {
                 Key::Letter(letter)
-            } else if let Some(digit) = vk::digit(vk) {
-                Key::Digit(digit)
             } else {
-                return None;
+                let digit = vk::digit(vk)?;
+                Key::Digit(digit)
             }
         }
     })
@@ -249,6 +247,7 @@ where
     }
 }
 
+#[cfg(target_os = "macos")]
 fn simulate_paste() -> Result<(), String> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
@@ -393,7 +392,7 @@ pub fn run() {
     // notifications in this app (measured against the in-process path);
     // RIPCT_INAPP_HOOK=1 selects the in-process A/B path instead.
     let (event_tx, event_rx) = std::sync::mpsc::channel::<keyhook::KeyEvent>();
-    if let Some(hook_rx) = keyhook::install().ok() {
+    if let Ok(hook_rx) = keyhook::install() {
         std::thread::spawn(move || {
             for event in hook_rx {
                 let _ = event_tx.send(event);
@@ -720,13 +719,13 @@ pub fn run() {
                                     {
                                         return;
                                     }
-                                    shortcut_to_router(app, &fired);
+                                    shortcut_to_router(app, fired);
                                 })
                                 .build(),
                         )?;
                         let mut errors = Vec::new();
                         for (shortcut, _) in &shortcuts {
-                            if let Err(e) = app.global_shortcut().register(shortcut.clone()) {
+                            if let Err(e) = app.global_shortcut().register(*shortcut) {
                                 errors.push(format!("{:?}: {e}", shortcut));
                             }
                         }

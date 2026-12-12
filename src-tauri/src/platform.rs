@@ -45,8 +45,7 @@ pub fn current_platform() -> &'static str {
 
 #[cfg(target_os = "linux")]
 pub mod linux {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::Arc;
+
 
     use super::PlatformStatus;
 
@@ -60,8 +59,8 @@ pub mod linux {
                 || std::env::var_os("WAYLAND_SOCKET").is_some(),
             std::env::var_os("DISPLAY").is_some(),
         ) {
-            (Some(s), _, _) if s == "wayland" => "wayland",
-            (Some(s), _, _) if s == "x11" => "x11",
+            (Some("wayland"), _, _) => "wayland",
+            (Some("x11"), _, _) => "x11",
             (_, true, _) => "wayland",
             (_, false, true) => "x11",
             _ => "unknown",

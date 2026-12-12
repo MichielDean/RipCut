@@ -22,7 +22,7 @@ pub async fn check_update(app: AppHandle<tauri::Wry>) -> Result<String, String> 
 /// relaunches. Relaunching terminates the process.
 #[tauri::command]
 pub async fn install_update(app: AppHandle<tauri::Wry>) -> Result<(), String> {
-    let mut update = app
+    let update = app
         .updater()
         .map_err(|e| e.to_string())?
         .check()
