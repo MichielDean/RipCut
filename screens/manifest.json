@@ -1,0 +1,25 @@
+{
+  "os": "windows",
+  "shots": [
+    {
+      "file": "bezel-history.png",
+      "caption": "Bezel — clipboard history",
+      "description": "The bezel over the desktop, showing the newest clipboard items with the first position selected. This is the view you see right after opening the chord: history items 1-10, keyboard hints in the footer, favorites tinted yellow where the store carries them."
+    },
+    {
+      "file": "bezel-search.png",
+      "caption": "Bezel — search filter",
+      "description": "The bezel with the search field active and the query \"depl\" typed. The list is reduced to entries matching the query, so this shot demonstrates live filtering while the chord is still held."
+    },
+    {
+      "file": "bezel-favorites.png",
+      "caption": "Bezel — favorites store",
+      "description": "The bezel switched to the favorites store (toggled with F): only starred items are listed and the panel carries the yellow-tinted favorites styling. Reached with Shift+F from any item."
+    },
+    {
+      "file": "settings.png",
+      "caption": "Settings window",
+      "description": "The preferences window: press-to-record inputs for the main, prev and next chords, the move-pasted-to-top toggle, and the update check. Config changes apply live."
+    }
+  ]
+}
