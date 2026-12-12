@@ -171,13 +171,12 @@ jobs:
         run: npm ci
       - name: build frontend
         run: npm run build
-      - name: debug binary for e2e
-        working-directory: src-tauri
-        run: cargo build --locked
       - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.name }}
-          path: src-tauri/target/debug/ripcut*
+          path: |
+            src-tauri/target/release/ripcut*
+            src-tauri/target/release/hookdaemon*
           if-no-files-found: error
       - name: build + sign release bundles
         working-directory: src-tauri
@@ -229,7 +228,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: bin-${{ matrix.name }}
-          path: src-tauri/target/debug
+          path: src-tauri/target/release
       - name: runtime deps (linux - display, injection, clipboard, window manager)
         if: runner.os == 'Linux'
         run: |
@@ -292,7 +291,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: bin-${{ matrix.name }}
-          path: bin
+          path: src-tauri/target/release
       - name: runtime deps (linux)
         if: runner.os == 'Linux'
         run: |

@@ -27,7 +27,7 @@ TARGET_PY="$WORK/target.py"
 os_name="macos"
 mkdir -p "$WORK"
 
-APP="$(cd "$REPO_ROOT/src-tauri/target/debug" && pwd)/ripcut"
+APP="$(cd "$REPO_ROOT/src-tauri/target/release" && pwd)/ripcut"
 APP_DATA="$HOME/Library/Application Support/app.ripcut.desktop"
 STORE="$APP_DATA/stores.json"
 SETTINGS="$APP_DATA/settings.json"
