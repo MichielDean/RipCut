@@ -36,7 +36,7 @@ jobs:
     # headless selftest chain (platform-specific suites are cfg-gated and
     # covered by e2e per OS)
     name: rust tests + selftest
-    if: startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request'
+    if: (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request') && inputs.tag == ''
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
@@ -64,7 +64,7 @@ jobs:
 
   build:
     name: build (${{ matrix.name }})
-    if: startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request'
+    if: (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request') && inputs.tag == ''
     needs: [test]
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}
@@ -120,7 +120,7 @@ jobs:
 
   semver:
     name: semantic version dry run
-    if: startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request'
+    if: (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request') && inputs.tag == ''
     timeout-minutes: 15
     runs-on: ubuntu-latest
     outputs:
@@ -148,7 +148,7 @@ jobs:
 
   shots:
     name: capture (${{ matrix.name }})
-    if: startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request'
+    if: (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request') && inputs.tag == ''
     timeout-minutes: 30
     runs-on: ${{ matrix.os }}
     needs: build
@@ -261,7 +261,7 @@ jobs:
 
   report:
     name: publish gallery + summary report
-    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request') }}
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/heads/') || github.event_name == 'pull_request')  && inputs.tag == '' }}
     timeout-minutes: 15
     runs-on: ubuntu-latest
     needs: [shots, semver, e2e]
@@ -426,7 +426,7 @@ jobs:
     name: release (semantic, needs visual approval -- main merges only)
     # PR runs never enter this job (event guard); only merges to main are
     # gated and released.
-    if: github.event_name != 'pull_request' && needs.semver.outputs.should_release == 'true'
+    if: github.event_name != 'pull_request' && inputs.tag == '' && needs.semver.outputs.should_release == 'true'
     timeout-minutes: 20
     runs-on: ubuntu-latest
     needs: [report, semver]
