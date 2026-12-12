@@ -314,29 +314,24 @@ jobs:
           # commit), not in this job's checkout of the pre-bump run head
           LOCKVER=$(git show "$TAG:src-tauri/Cargo.lock" | grep -m1 -A1 'name = "ripcut"' | grep '^version' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
           [[ "$LOCKVER" == "${TAG#v}" ]] || { echo "promote: lock version $LOCKVER != tag $TAG"; exit 1; }
-          SHIPPED=$(gh release view "v$TAG" --repo "${{ github.repository }}" --json name -q .name 2>/dev/null || true)
-          [[ -z "$SHIPPED" ]] || { echo "promote: v$TAG already shipped"; exit 1; }
-          echo "promote tag v$TAG (lock $LOCKVER, tree clean)" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: create the release and upload the built artifacts
+          SHIPPED=$(gh release view "$TAG" --repo "${{ github.repository }}" --json name -q .name 2>/dev/null || true)
+          [[ -z "$SHIPPED" ]] || { echo "promote: $TAG already shipped"; exit 1; }
+          echo "promote tag $TAG (lock $LOCKVER, tree clean)" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: create the release with every asset in one call
+        # immutable releases reject separate asset uploads; everything
+        # (installers, sigs and the update feed) must ship with the create
         if: steps.rel.outcome == 'success' && steps.gate.outputs.promoted == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release-init.outputs.next }}
         run: |
-          gh release create "v$TAG" --repo "${{ github.repository }}" \
+          ASSETS=()
+          for f in bundles/*/*; do ASSETS+=("$f"); done
+          [[ ${#ASSETS[@]} -gt 0 ]] || { echo "promote: no bundle artifacts"; exit 1; }
+          python3 scripts/make-latest-json.py "v$TAG" bundles
+          ASSETS+=(latest.json)
+          gh release create "v$TAG" "${ASSETS[@]}" --repo "${{ github.repository }}" \
             --title "RipCut v$TAG" \
             --notes "Installers for Linux, macOS and Windows. Signed for the in-app updater." \
             --latest
-          (shopt -s nullglob; for f in bundles/*/*; do
-            gh release upload "v$TAG" "$f" --repo "${{ github.repository }}" --clobber
-          done)
-          gh release view "v$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: generate and upload latest.json (live update feed)
-        if: steps.rel.outcome == 'success' && steps.gate.outputs.promoted == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release-init.outputs.next }}
-        run: |
-          python3 scripts/make-latest-json.py "v$TAG" bundles
-          gh release upload "v$TAG" latest.json --repo "${{ github.repository }}" --clobber
           gh release view "v$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
