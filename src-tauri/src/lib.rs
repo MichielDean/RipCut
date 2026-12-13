@@ -56,7 +56,6 @@ extern "C" {
     fn AXIsProcessTrusted() -> bool;
 }
 
-use settings::Settings;
 use state::AppState;
 
 #[cfg(target_os = "macos")]
@@ -118,17 +117,13 @@ pub fn resolve_role(
     ]
     .iter()
     .find_map(|(desc, r)| {
-        Settings {
-            hotkey: desc.to_string(),
-            ..Settings::default()
-        }
-        .shortcut()
-        .map(|candidate| {
-            // HotKey equality includes its registration id; compare mods+key
-            candidate.mods == fired.mods && candidate.key == fired.key
-        })
-        .unwrap_or(false)
-        .then_some(*r)
+        settings::parse_hotkey(desc)
+            .map(|candidate| {
+                // HotKey equality includes its registration id; compare mods+key
+                candidate.mods == fired.mods && candidate.key == fired.key
+            })
+            .unwrap_or(false)
+            .then_some(*r)
     })
 }
 
@@ -276,7 +271,7 @@ pub fn run() {
             }
             let hotkey_desc = settings.hotkey.clone();
 
-            let _shortcut = settings.shortcut();
+            let _shortcut = settings::parse_hotkey(&settings.hotkey);
 
             // Accessibility: report trust; the grant is raised via System
             // Settings (+ > /Applications/RipCut.app). The in-process
@@ -373,11 +368,7 @@ pub fn run() {
                 ]
                 .iter()
                 .filter_map(|(desc, role)| {
-                    let parsed = Settings {
-                        hotkey: (*desc).clone(),
-                        ..Settings::default()
-                    }
-                    .shortcut()?;
+                    let parsed = settings::parse_hotkey(desc)?;
                     Some((parsed, *role))
                 })
                 .collect();

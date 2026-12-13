@@ -52,15 +52,8 @@ pub fn run_selftest() -> i32 {
     }
 
     // 1. every letter parses
-    let all_letters_parse = ('a'..='z').all(|letter| {
-        settings_with(
-            &format!("Ctrl+Shift+{letter}"),
-            "Ctrl+Shift+Left",
-            "Ctrl+Shift+Right",
-        )
-        .shortcut()
-        .is_some()
-    });
+    let all_letters_parse = ('a'..='z')
+        .all(|letter| crate::settings::parse_hotkey(&format!("Ctrl+Shift+{letter}")).is_some());
     check!(
         "all letter hotkeys parse",
         all_letters_parse,
@@ -114,17 +107,12 @@ pub fn run_selftest() -> i32 {
     //    the rdev-based chord_release_key helper is obsolete)
     check!(
         "ctrl-based hotkey parses",
-        settings_with("Ctrl+Alt+V", "", "").shortcut().is_some(),
+        crate::settings::parse_hotkey("Ctrl+Alt+V").is_some(),
         "parse Ctrl+Alt+V"
     );
     check!(
         "cmd-based hotkey parses",
-        crate::settings::Settings {
-            hotkey: "Cmd+Shift+V".to_string(),
-            ..crate::settings::Settings::default()
-        }
-        .shortcut()
-        .is_some(),
+        crate::settings::parse_hotkey("Cmd+Shift+V").is_some(),
         "parse Cmd+Shift+V"
     );
 
