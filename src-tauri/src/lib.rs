@@ -27,8 +27,8 @@ use keyhook_placeholder as keyhook;
 pub mod keyhook_placeholder;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use keyhook_placeholder as keyhook;
-mod keyrouter;
 mod executor;
+mod keyrouter;
 mod platform;
 mod selftest;
 mod settings;
@@ -61,7 +61,6 @@ use state::AppState;
 use serde_json::json;
 
 use executor::emit_view;
-use executor::execute_actions;
 
 const VIEW_EVENT: &str = "view-updated";
 const PASTE_EVENT: &str = "paste-selected";
@@ -74,66 +73,13 @@ pub struct PasteTx(pub Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>);
 /// (plugin shortcuts, wayland portal, daemon key stream). See keyrouter.rs.
 pub struct RouterCell(pub Mutex<keyrouter::Core>);
 
-/// Whether the configured chord is a ctrl-flavoured chord: the ctrl keyup
-/// falls through as the chord release only then.
-fn chord_uses_ctrl(settings: &settings::Settings) -> bool {
-    settings
-        .hotkey
-        .to_lowercase()
-        .split('+')
-        .any(|t| matches!(t.trim(), "ctrl" | "control" | "cmd" | "command"))
-}
-
-/// Bridge between a fired global shortcut and the router. The Windows
-/// skip-while-visible rule for shortcut-sourced roles lives in the router
-/// core (ShortcutPolicy), not here.
+/// Bridge between a fired global shortcut and the router.
 fn shortcut_to_router(app: &tauri::AppHandle<tauri::Wry>, fired: &PluginShortcut) {
     let current = app.state::<settings::Settings>();
     let Some(role) = resolve_role(fired, &current) else {
         return;
     };
-    let bezel_visible = app
-        .get_webview_window("main")
-        .map(|w| w.is_visible().unwrap_or(false))
-        .unwrap_or(false);
-    let actions = {
-        let router = app.state::<RouterCell>();
-        let mut core = router.0.lock().unwrap_or_else(|e| e.into_inner());
-        core.role(role, bezel_visible)
-    };
-    // Execute with the core lock released: the executor touches the window
-    // event loop and must not serialize behind (or under) the router lock.
-    execute_actions(app, &actions);
-}
-
-/// Adapter: daemon/hook stream event → router input. The vk modules are
-/// identical across platforms, so one mapping serves all.
-fn key_from_vk(vk: u32) -> Option<keyrouter::Key> {
-    use keyhook::vk;
-    Some(match vk {
-        vk::ESC => keyrouter::Key::Esc,
-        vk::TAB => keyrouter::Key::Tab,
-        vk::RETURN => keyrouter::Key::Return,
-        vk::BACKSPACE => keyrouter::Key::Backspace,
-        vk::SPACE => keyrouter::Key::Space,
-        vk::LEFT => keyrouter::Key::Left,
-        vk::UP => keyrouter::Key::Up,
-        vk::RIGHT => keyrouter::Key::Right,
-        vk::DOWN => keyrouter::Key::Down,
-        vk::SHIFT_L | vk::SHIFT_R => keyrouter::Key::Modifier(keyrouter::Modifier::Shift),
-        vk::CTRL_L | vk::CTRL_R => keyrouter::Key::Modifier(keyrouter::Modifier::Ctrl),
-        // Windows virtual-key codes; stable across every vk module.
-        0xA4 | 0xA5 | vk::LWIN => keyrouter::Key::Modifier(keyrouter::Modifier::Other),
-        _ => {
-            use keyrouter::Key;
-            if let Some(letter) = vk::letter(vk) {
-                Key::Letter(letter)
-            } else {
-                let digit = vk::digit(vk)?;
-                Key::Digit(digit)
-            }
-        }
-    })
+    executor::dispatch_role(app, role);
 }
 
 /// Runs a window operation on the main thread. macOS HIToolbox (TSM input
@@ -172,42 +118,9 @@ fn simulate_paste() -> Result<(), String> {
     Ok(())
 }
 
-/// Bridge between the daemon key stream and the router: translate the raw
-/// event, snapshot the real window/search state, run the core, execute.
+/// Bridge between the daemon key stream and the executor's key dispatch.
 fn handle_key_event(app: &tauri::AppHandle<tauri::Wry>, event: keyhook::KeyEvent) {
-    let keyhook::KeyEvent { is_press, vk } = event;
-    #[cfg(debug_assertions)]
-    state::debug_file_log(
-        app,
-        &format!("keypress event: press={} vk={vk:#06x}", is_press),
-    );
-
-    let Some(code) = key_from_vk(vk) else {
-        return;
-    };
-    let bezel_visible = app
-        .get_webview_window("main")
-        .map(|w| w.is_visible().unwrap_or(false))
-        .unwrap_or(false);
-    let searching = bezel_visible && app.state::<AppState>().view().searching;
-    let actions = {
-        let router = app.state::<RouterCell>();
-        let mut core = router.0.lock().unwrap_or_else(|e| e.into_inner());
-        // The chord uses-ctrl fact is a run-time settings value; refresh it
-        // before the ctrl-up event that would consult it.
-        if matches!(code, keyrouter::Key::Modifier(keyrouter::Modifier::Ctrl)) && !is_press {
-            core.set_chord_uses_ctrl(chord_uses_ctrl(&app.state::<settings::Settings>()));
-        }
-        core.key(keyrouter::KeyInput {
-            code,
-            is_press,
-            bezel_visible,
-            searching,
-        })
-    };
-    // Execute with the core lock released: the executor touches the window
-    // event loop and must not serialize behind (or under) the router lock.
-    execute_actions(app, &actions);
+    executor::dispatch_key(app, event);
 }
 
 use tauri_plugin_global_shortcut::Shortcut as PluginShortcut;
@@ -840,13 +753,13 @@ pub fn run() {
             state::get_view,
             settings::suspend_global_hotkeys,
             settings::resume_global_hotkeys,
-            state::cancel_bezel,
-            state::bezel_step,
-            state::bezel_jump,
-            state::bezel_search_toggle,
-            state::bezel_search_char,
-            state::bezel_search_back,
-            state::paste_selected,
+            executor::cancel_bezel,
+            executor::bezel_step,
+            executor::bezel_jump,
+            executor::bezel_search_toggle,
+            executor::bezel_search_char,
+            executor::bezel_search_back,
+            executor::paste_selected,
             platform::platform_status,
             settings::get_settings,
             settings::update_settings,

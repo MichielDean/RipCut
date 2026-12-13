@@ -838,59 +838,9 @@ pub fn get_view(state: tauri::State<AppState>) -> StoreView {
 }
 
 // ── Flycut-style focused bezel: the WEBVIEW owns bezel keys while focused ──
-// The frontend dispatches these on keydown; each translates the webview key
-// into a router action and hands it to the executor — the one place each
-// action gets meaning — so the webview path and the key-stream path stay
+// The webview dispatches these by command-name string; the command wrappers
+// live in the executor so the webview path and the key-stream path stay
 // identical by construction.
-
-use crate::Action;
-
-#[tauri::command]
-pub fn cancel_bezel(app: AppHandle) {
-    crate::executor::execute_actions(&app, &[Action::HideBezel]);
-}
-
-#[tauri::command]
-pub fn bezel_step(app: AppHandle, direction: String) {
-    let step = if direction == "forward" {
-        Action::StepForward
-    } else {
-        Action::StepBack
-    };
-    crate::executor::execute_actions(&app, &[step, Action::EmitView]);
-}
-
-#[tauri::command]
-pub fn bezel_jump(app: AppHandle, digit: usize) {
-    crate::executor::execute_actions(&app, &[Action::Jump(digit), Action::EmitView]);
-}
-
-#[tauri::command]
-pub fn bezel_search_toggle(app: AppHandle) {
-    crate::executor::execute_actions(&app, &[Action::ToggleSearch, Action::EmitView]);
-}
-
-#[tauri::command]
-pub fn bezel_search_char(app: AppHandle, ch: String) {
-    match ch.chars().next() {
-        Some(c) => {
-            crate::executor::execute_actions(&app, &[Action::PushSearch(c), Action::EmitView])
-        }
-        None => crate::executor::execute_actions(&app, &[Action::EmitView]),
-    }
-}
-
-#[tauri::command]
-pub fn bezel_search_back(app: AppHandle) {
-    crate::executor::execute_actions(&app, &[Action::PopSearch, Action::EmitView]);
-}
-
-/// Enter in the focused bezel: paste through the shared bridge (clipboard
-/// write + paste simulation + hide). Identical to the chord-release path.
-#[tauri::command]
-pub fn paste_selected(app: AppHandle) {
-    crate::executor::request_paste(&app);
-}
 
 /// macOS pasteboard privacy gate (macOS 15.4+): the system gates
 /// programmatic general-pasteboard reads behind a per-app access behavior
