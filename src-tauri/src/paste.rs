@@ -9,10 +9,9 @@
 //! the paste-bridge thread in lib.rs); per-platform injection details for
 //! Windows and Linux live in paste_win.rs and platform.rs respectively.
 
+use crate::events::PASTE_EVENT;
 use crate::state::HistoryItem;
 use tauri::{Emitter, Manager};
-
-pub(crate) const PASTE_EVENT: &str = "paste-selected";
 
 /// Runs the whole paste for the given selection (or the no-selection branch
 /// when `None`): hide, clipboard write, platform injection, frontend emit,

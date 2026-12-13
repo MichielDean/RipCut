@@ -30,6 +30,7 @@ use keyhook_placeholder as keyhook;
 pub mod keyhook_placeholder;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use keyhook_placeholder as keyhook;
+mod events;
 mod executor;
 mod keyrouter;
 mod paste;
@@ -67,7 +68,6 @@ use serde_json::json;
 
 use executor::emit_view;
 
-const VIEW_EVENT: &str = "view-updated";
 
 /// Managed handle to the paste-bridge trigger channel; the focused bezel's
 /// Enter (mac) sends through it.
@@ -242,7 +242,7 @@ fn setup_app(
 
     // Start the clipboard watcher once the window exists
     std::thread::spawn(move || {
-        capture::run(app_handle, VIEW_EVENT);
+        capture::run(app_handle, events::VIEW_EVENT);
     });
 
     // Marketing/release-report screenshots: real windows, committed
@@ -595,7 +595,7 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
         let state: tauri::State<AppState> = app.state();
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.center();
-            let _ = window.emit(VIEW_EVENT, state.view());
+            let _ = window.emit(events::VIEW_EVENT, state.view());
             window.show().ok();
         }
     }

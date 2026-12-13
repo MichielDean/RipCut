@@ -15,9 +15,7 @@ use crate::keyhook_placeholder::{self as keyhook, KeyEvent};
 use crate::keyrouter;
 use crate::state::AppState;
 
-const VIEW_EVENT: &str = "view-updated";
-const SHOW_EVENT: &str = "bezel-show";
-const STEP_EVENT: &str = "bezel-step";
+use crate::events;
 
 /// The real bezel visibility at dispatch time: the frontend is the only
 /// source of truth for whether the bezel overlay is on screen.
@@ -125,7 +123,7 @@ pub(crate) fn emit_view(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     if let Some(window) = app.get_webview_window("main") {
         // The bezel is a fixed overlay: always centered before becoming visible
         let _ = window.center();
-        let _ = window.emit(VIEW_EVENT, state.view());
+        let _ = window.emit(events::VIEW_EVENT, state.view());
     }
 }
 
@@ -156,7 +154,7 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(target_os = "windows")]
         crate::capture_foreground();
-        let _ = window.emit(SHOW_EVENT, ());
+        let _ = window.emit(events::SHOW_EVENT, ());
         emit_view(app, state);
         window.show().ok();
         #[cfg(target_os = "macos")]
@@ -183,7 +181,7 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
             keyrouter::Action::Cycle => {
                 if let Some(window) = app.get_webview_window("main") {
                     state.step_back();
-                    let _ = window.emit(STEP_EVENT, ());
+                    let _ = window.emit(events::STEP_EVENT, ());
                     emit_view(app, &state);
                 }
             }
