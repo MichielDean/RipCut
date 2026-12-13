@@ -4,7 +4,9 @@
 #   2) one build+sign per OS: signed, version-stamped installers (built once)
 #   3) test + e2e + shots run on the bumped tree via the release-tag artifact
 #   4) promote (gated): publishes the built artifacts. no rebuilds.
-# PRs: release-init skips, everything else runs on the PR tree normally.
+# PRs: release-init and promote skip; test, build + e2e run on the PR tree
+# across all three OSes, so the branch-protection required checks report
+# real results on every PR.
 name: pipeline
 
 on:
@@ -86,7 +88,6 @@ jobs:
     name: rust tests + selftest
     timeout-minutes: 15
     runs-on: ubuntu-latest
-    needs: [release-init]
     steps:
       - uses: actions/download-artifact@v8
         if: needs.release-init.outputs.should_release == 'true'
@@ -121,7 +122,6 @@ jobs:
 
   build:
     name: build + sign (${{ matrix.name }})
-    needs: [release-init]
     timeout-minutes: 40
     runs-on: ${{ matrix.os }}
     strategy:
@@ -198,7 +198,7 @@ jobs:
 
   e2e:
     name: e2e (${{ matrix.name }})
-    needs: [release-init, build]
+    needs: [build]
     timeout-minutes: 60
     runs-on: ${{ matrix.os }}
     strategy:
@@ -281,6 +281,7 @@ jobs:
     needs: [release-init, e2e, build]
     timeout-minutes: 15
     runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     environment: release-approval
     steps:
       - name: skip when this push had no release
