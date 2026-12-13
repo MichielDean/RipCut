@@ -51,7 +51,9 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     // app channel. It never returns: accept-loop for the app's lifetime.
     // Kill ALL stale daemons BEFORE binding, so a dead app's daemon cannot
     // linger with its hook and confuse a new app instance.
-    let _ = std::process::Command::new("taskkill").args(["/F", "/IM", DAEMON_PROC]).output();
+    let _ = std::process::Command::new("taskkill")
+        .args(["/F", "/IM", DAEMON_PROC])
+        .output();
     std::thread::spawn(move || {
         // Accepted connections survive their app via TIME_WAIT; retry the
         // bind for up to 10s.
@@ -84,10 +86,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                     std::thread::spawn(move || {
                         use std::io::{BufRead, BufReader};
                         let _ = stream.set_nonblocking(false);
-                        for line in BufReader::new(stream)
-                            .lines()
-                            .map_while(Result::ok)
-                        {
+                        for line in BufReader::new(stream).lines().map_while(Result::ok) {
                             let mut parts = line.split_whitespace();
                             let is_press = parts.next() == Some("1");
                             if let Some(vk) = parts.next().and_then(|v| v.parse::<u32>().ok()) {
@@ -144,9 +143,10 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
 
 #[cfg(target_os = "windows")]
 fn exe_path() -> Option<String> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(DAEMON_PROC).to_string_lossy().into_owned()))
+    std::env::current_exe().ok().and_then(|p| {
+        p.parent()
+            .map(|d| d.join(DAEMON_PROC).to_string_lossy().into_owned())
+    })
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -183,7 +183,10 @@ pub mod vk {
     pub const N9: u32 = 0x39;
 
     pub fn is_modifier(vk: u32) -> bool {
-        matches!(vk, SHIFT_L | SHIFT_R | CTRL_L | CTRL_R | ALT_L | ALT_R | LWIN)
+        matches!(
+            vk,
+            SHIFT_L | SHIFT_R | CTRL_L | CTRL_R | ALT_L | ALT_R | LWIN
+        )
     }
 
     /// A-Z virtual key to its letter, or None.
@@ -212,8 +215,8 @@ pub mod inapp {
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, HC_ACTION, SetWindowsHookExW, HHOOK,
-        KBDLLHOOKSTRUCT, KBDLLHOOKSTRUCT_FLAGS, MSG, WH_KEYBOARD_LL,
+        CallNextHookEx, GetMessageW, SetWindowsHookExW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
+        KBDLLHOOKSTRUCT_FLAGS, MSG, WH_KEYBOARD_LL,
     };
 
     pub struct Sender {
@@ -226,7 +229,8 @@ pub mod inapp {
         if code as u32 == HC_ACTION {
             let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
             if let Some(sender) = CB.get() {
-                let is_press = (kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080)) == KBDLLHOOKSTRUCT_FLAGS(0);
+                let is_press =
+                    (kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080)) == KBDLLHOOKSTRUCT_FLAGS(0);
                 if let Some(cb) = sender.callback.lock().unwrap().as_ref() {
                     cb(is_press, kb.vkCode);
                 }
@@ -244,8 +248,13 @@ pub mod inapp {
             });
             CB.set(sender).ok();
             let instance = GetModuleHandleW(None).unwrap_or_default();
-            let hook: HHOOK = SetWindowsHookExW(WH_KEYBOARD_LL, Some(callback), windows::Win32::Foundation::HINSTANCE(instance.0), 0)
-                .expect("SetWindowsHookExW failed");
+            let hook: HHOOK = SetWindowsHookExW(
+                WH_KEYBOARD_LL,
+                Some(callback),
+                windows::Win32::Foundation::HINSTANCE(instance.0),
+                0,
+            )
+            .expect("SetWindowsHookExW failed");
             let _ = hook;
             let mut message = MSG::default();
             while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}

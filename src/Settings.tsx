@@ -7,7 +7,6 @@ interface Settings {
   hotkey_prev: string;
   hotkey_next: string;
   history_limit: number;
-  skip_empty: boolean;
   start_minimized: boolean;
   move_pasted_to_top: boolean;
 }
@@ -60,12 +59,14 @@ export default function SettingsPage() {
   const save = async () => {
     try {
       const updated = await invoke<Settings>("update_settings", {
-        newHotkey: hotkey,
-        newHotkeyPrev: hotkeyPrev,
-        newHotkeyNext: hotkeyNext,
-        newHistoryLimit: historyLimit,
-        newStartMinimized: startMinimized,
-        newMovePastedToTop: movePastedToTop,
+        patch: {
+          hotkey,
+          hotkey_prev: hotkeyPrev,
+          hotkey_next: hotkeyNext,
+          history_limit: historyLimit,
+          start_minimized: startMinimized,
+          move_pasted_to_top: movePastedToTop,
+        },
       });
       setHotkey(updated.hotkey);
       setHistoryLimit(updated.history_limit);

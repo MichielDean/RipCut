@@ -337,7 +337,6 @@ json.dump({
     "hotkey_prev": "Ctrl+Shift+Left",
     "hotkey_next": "Ctrl+Shift+Right",
     "history_limit": limit,
-    "skip_empty": True,
     "start_minimized": True,
     "move_pasted_to_top": move,
 }, open(path, "w"), indent=1)
