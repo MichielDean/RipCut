@@ -157,9 +157,433 @@ fn install_panic_logging() {
     }));
 }
 
+/// Extracts setup work out of `run()`: each application startup concern gets
+/// one focused function, called by `setup_app` in the original order.
+fn setup_app(
+    app: &mut tauri::App,
+    paste_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>,
+    event_rx: std::sync::mpsc::Receiver<keyhook::KeyEvent>,
+) -> tauri::Result<()> {
+    let app_handle = app.handle().clone();
+    app.manage(PasteTx(paste_tx.clone()));
+
+    e2e_watch_release(app);
+
+    // Settings: loaded before anything they configure
+    let settings = load_settings(app);
+
+    ensure_accessibility(&app_handle);
+    app.manage(settings.clone());
+
+    // Platform status: how shortcuts and paste currently work on
+    // this session (Linux Wayland fallback surfaces it in the bezel).
+    let status_cell = platform::status_cell();
+    app.manage(status_cell.clone());
+
+    // Deterministic mode check: what URL is the webview actually wired to?
+    let config = app.config();
+    log::info!(
+        "frontend: dev_url={:?} frontend_dist={:?}",
+        config.build.dev_url,
+        config.build.frontend_dist
+    );
+
+    log::info!("settings loaded: hotkey={:?} history-limit={}", settings.hotkey, settings.history_limit);
+
+    configure_state(app, &settings);
+
+    // Daemon/hook key stream -> the key router.
+    spawn_key_router(app_handle.clone(), event_rx);
+
+    // Paste bridge: on chord release, write the selected item and paste it.
+    spawn_paste_bridge(app, &paste_tx);
+
+    // Global shortcuts: main chord (show/cycle), walk-back, walk-forward
+    let register_errors = register_global_shortcuts(app, &settings, status_cell)?;
+    if register_errors.is_empty() {
+        #[cfg(target_os = "linux")]
+        if platform::linux::session_is_wayland() {
+            log::info!("wayland: shortcuts delegated to the portal (main={:?} prev={:?} next={:?})", settings.hotkey, settings.hotkey_prev, settings.hotkey_next);
+        } else {
+        log::info!(
+            "global shortcuts registered (X11): main={:?} prev={:?} next={:?}",
+            settings.hotkey,
+            settings.hotkey_prev,
+            settings.hotkey_next
+        );
+        }
+        #[cfg(not(target_os = "linux"))]
+        log::info!(
+            "global shortcuts registered: main={:?} prev={:?} next={:?}",
+            settings.hotkey,
+            settings.hotkey_prev,
+            settings.hotkey_next
+        );
+    } else {
+        log::error!("some global shortcuts failed to register: {register_errors:?}");
+    }
+
+    // Tray: show / clear / quit
+    build_tray(app)?;
+
+    configure_windows(app, &settings);
+
+    // Start the clipboard watcher once the window exists
+    std::thread::spawn(move || {
+        capture::run(app_handle, VIEW_EVENT);
+    });
+
+    // Marketing/release-report screenshots: real windows, committed
+    // to the repo, refreshed by every full test run.
+    if shots_mode_requested() {
+        shots::run_shots(app.handle().clone());
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn e2e_watch_release(app: &tauri::App) {
+    if !std::env::args().any(|a| a == "--e2e-watch-release") {
+        return;
+    }
+    // macOS CI-only e2e release dispatch: the chord-release stream
+    // (keyhook tap) never hears synthetic keyboard events, so the
+    // e2e driver fires the release by touching
+    // <config_dir>/e2e-release. This mirrors the RequestPaste action
+    // handler exactly (disarm router core, trigger the paste bridge)
+    // — the same dispatch a physical chord release produces — gated
+    // behind the explicit flag; never active without it.
+    let app_handle = app.handle().clone();
+    let trigger = app
+        .path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("e2e-release"));
+    if let Some(trigger) = trigger {
+        let _ = std::fs::remove_file(&trigger);
+        std::thread::spawn(move || loop {
+            if trigger.exists() {
+                let _ = std::fs::remove_file(&trigger);
+                state::debug_file_log(&app_handle, "e2e release dispatch");
+                crate::executor::request_paste(&app_handle);
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn e2e_watch_release(_app: &tauri::App) {}
+
+/// Loads settings from disk, rewriting the file with any defaults the load
+/// filled in, and validates the hotkey description parses.
+fn load_settings(app: &tauri::App) -> settings::Settings {
+    let app_handle = app.handle().clone();
+    let settings_path = settings::settings_path(&app_handle);
+    let settings = settings_path
+        .as_ref()
+        .map(settings::Settings::load)
+        .unwrap_or_default();
+    if let Some(path) = settings_path.clone() {
+        settings.save(&path);
+    }
+
+    let _shortcut = settings::parse_hotkey(&settings.hotkey);
+    settings
+}
+
+/// Logs the macOS Accessibility trust state. The grant is raised via System
+/// Settings (+ > /Applications/RipCut.app). The in-process
+/// AXIsProcessTrustedWithOptions prompt crashes inside
+/// HIServices/objc in this Tauri context — don't call it.
+#[cfg(target_os = "macos")]
+fn ensure_accessibility(app_handle: &tauri::AppHandle<tauri::Wry>) {
+    let trusted = unsafe { AXIsProcessTrusted() };
+    state::debug_file_log(app_handle, &format!("setup: trusted={trusted}"));
+    if !trusted {
+        log::warn!("not Accessibility-trusted; keyboard events will be dropped until granted");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn ensure_accessibility(_app_handle: &tauri::AppHandle<tauri::Wry>) {}
+
+/// True when the process was started in shots mode.
+fn shots_mode_requested() -> bool {
+    std::env::args().any(|arg| arg == "--shots" || arg.starts_with("--shots="))
+}
+
+/// State wiring: history limit, paths, persistence.
+fn configure_state(app: &tauri::App, settings: &settings::Settings) {
+    let app_handle = app.handle().clone();
+    let state: tauri::State<AppState> = app.state();
+    state.set_limits(settings.history_limit);
+    let shots_mode = shots_mode_requested();
+    // Shots mode runs on deterministic sample content only: real
+    // stores stay untouched (nothing is loaded or persisted).
+    let persist_path = if shots_mode { None } else { settings::stores_path(&app_handle) };
+    state.configure(state::AppStatePaths {
+        persist_path: persist_path.clone(),
+        save_dir: Some(settings::clipping_dir()),
+        images_dir: settings::images_path(&app_handle),
+    });
+    if !shots_mode && persist_path.is_some() {
+        state.load_persisted();
+    }
+}
+
+/// Moves hook/daemon key events into the router in a worker thread; a panic
+/// in one dispatch never kills the stream.
+fn spawn_key_router(
+    app_handle: tauri::AppHandle<tauri::Wry>,
+    event_rx: std::sync::mpsc::Receiver<keyhook::KeyEvent>,
+) {
+    // Every dispatch decision lives in keyrouter::Core; this adapter
+    // translates the raw virtual key and snapshots the real window/search
+    // state per event (the router gates on real window state, not a flag).
+    std::thread::spawn(move || {
+        while let Ok(event) = event_rx.recv() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                handle_key_event(&app_handle, event);
+            }));
+        }
+    });
+}
+
+/// Arms the paste bridge: stores the trigger sender for `PasteTx` and pastes
+/// the selected item on every trigger.
+fn spawn_paste_bridge(
+    app: &tauri::App,
+    paste_tx: &Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>,
+) {
+    let app_handle = app.handle().clone();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    *paste_tx
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(tx);
+
+    std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            log::debug!("paste bridge triggered");
+            // The exactly-one-paste invariant lives in the router
+            // core: it consumes the paste-arm before emitting
+            // RequestPaste, so a chord release right after an
+            // Enter paste sends nothing.
+            let state: tauri::State<AppState> = app_handle.state();
+            crate::paste::run_paste(&app_handle, state.selected_item());
+        }
+    });
+}
+
+/// Installs the global-shortcut plugin and registers the given shortcuts,
+/// returning one error entry per registration failure.
+fn register_shortcut_plugin(
+    app: &tauri::App,
+    shortcuts: &[(PluginShortcut, u8)],
+) -> tauri::Result<Vec<String>> {
+    app.handle().plugin(
+        tauri_plugin_global_shortcut::Builder::new()
+            .with_handler(move |app, fired, event| {
+                log::debug!("shortcut handler fired: {fired:?} {event:?}");
+                if event.state()
+                    != tauri_plugin_global_shortcut::ShortcutState::Pressed
+                {
+                    return;
+                }
+                shortcut_to_router(app, fired);
+            })
+            .build(),
+    )?;
+    let mut errors = Vec::new();
+    for (shortcut, _) in shortcuts {
+        if let Err(e) = app.global_shortcut().register(*shortcut) {
+            errors.push(format!("{shortcut:?}: {e}"));
+        }
+    }
+    Ok(errors)
+}
+
+fn parse_role_shortcuts(settings: &settings::Settings) -> Vec<(PluginShortcut, u8)> {
+    [(&settings.hotkey, 0u8), (&settings.hotkey_prev, 1u8), (&settings.hotkey_next, 2u8)]
+        .iter()
+        .filter_map(|(desc, role)| {
+            Some((settings::parse_hotkey(desc)?, *role))
+        })
+        .collect()
+}
+
+fn register_global_shortcuts(
+    app: &tauri::App,
+    settings: &settings::Settings,
+    status_cell: platform::StatusCell,
+) -> tauri::Result<Vec<String>> {
+    let _ = &status_cell;
+    let shortcuts: Vec<(PluginShortcut, u8)> = parse_role_shortcuts(settings);
+
+    // Wayland session: the X11 hotkey path cannot be trusted
+    // (grabs land on the XWayland server and fight the
+    // compositor) — the portal owns the hotkeys instead.
+    // Written as two sibling cfg blocks (not if/else on a
+    // cfg'd condition): stripping the linux branch under
+    // cfg must leave the non-linux branch as the sole value
+    // of this block.
+    #[cfg(target_os = "linux")]
+    if platform::linux::session_is_wayland() {
+        log::info!(
+            "wayland session: skipping X11 hotkey registration, using the portal GlobalShortcuts fallback"
+        );
+        platform::spawn_portal_fallback(
+            app.handle().clone(),
+            (
+                settings.hotkey.clone(),
+                settings.hotkey_prev.clone(),
+                settings.hotkey_next.clone(),
+            ),
+            status_cell.clone(),
+        );
+        return Ok(Vec::new());
+    }
+
+    // Windows: the daemon LL-hook stream sees every key, but
+    // it only acts while the bezel is open. Reintroducing the
+    // global-shortcut plugin gives the bezel its opener; the
+    // handler skips while the bezel is visible so each key is
+    // dispatched exactly once (daemon owns the visible state;
+    // shortcuts own the closed state).
+    register_shortcut_plugin(app, &shortcuts)
+}
+
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show_item = MenuItemBuilder::with_id("show", "Show RipCut").build(app)?;
+    let settings_item =
+        MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
+    let clear_item = MenuItemBuilder::with_id("clear", "Clear history").build(app)?;
+    let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
+    let menu = MenuBuilder::new(app)
+        .item(&show_item)
+        .separator()
+        .item(&settings_item)
+        .separator()
+        .item(&clear_item)
+        .separator()
+        .item(&quit_item)
+        .build()?;
+
+    let default_icon =
+        app.default_window_icon().expect("window icon missing from bundle");
+    let _tray = TrayIconBuilder::new()
+        .icon(default_icon.clone())
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .tooltip("RipCut")
+        .on_menu_event(|app, event| {
+            let state: tauri::State<AppState> = app.state();
+            match event.id().as_ref() {
+                "show" => {
+                    emit_view(app, &state);
+                    if let Some(window) = app.get_webview_window("main") {
+                        window.show().ok();
+                        window.set_focus().ok();
+                        let _ = window.center();
+                    }
+                }
+                "clear" => {
+                    state.clear_history();
+                    emit_view(app, &state);
+                }
+                "settings" => {
+                    if let Some(window) = app.get_webview_window("settings") {
+                        window.show().ok();
+                        window.set_focus().ok();
+                        let _ = window.center();
+                    }
+                }
+                "quit" => {
+                    app.exit(0);
+                }
+                _ => {}
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            // Left click shows the bezel; double click does the same
+            // for users who expect app-launch behavior.
+            let show = matches!(
+                event,
+                tauri::tray::TrayIconEvent::Click {
+                    button: tauri::tray::MouseButton::Left,
+                    button_state: tauri::tray::MouseButtonState::Up,
+                    ..
+                }
+            ) || matches!(event, tauri::tray::TrayIconEvent::DoubleClick { .. });
+            if !show {
+                return;
+            }
+            let app = tray.app_handle();
+            let state: tauri::State<AppState> = app.state();
+            emit_view(app, &state);
+            if let Some(window) = app.get_webview_window("main") {
+                window.show().ok();
+                window.set_focus().ok();
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// Window behavior: the bezel is always re-centered (fixed overlay like
+/// Flycut's, not a movable window), close means hide (the app lives in the
+/// tray), and the user's start-minimized preference decides initial
+/// visibility.
+fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.center();
+    }
+
+    // Settings window: hide on close, the app lives in the tray
+    if let Some(window) = app.get_webview_window("settings") {
+        let window_clone = window.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window_clone.hide();
+            }
+        });
+    }
+
+    // Closing the window hides it instead of quitting
+    if let Some(window) = app.get_webview_window("main") {
+        // Windows-only quirk: WebView2 fails with "Invalid window
+        // handle" when a window is created with visible:false, so the
+        // window is always created visible, then hidden when the user
+        // asked for a minimized start.
+        if settings.start_minimized {
+            let _ = window.hide();
+        }
+        let window_clone = window.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window_clone.hide();
+            }
+        });
+    }
+
+    // If the user opted to NOT start minimized, show the bezel — but
+    // still without stealing focus from the current window.
+    if !settings.start_minimized {
+        let state: tauri::State<AppState> = app.state();
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.center();
+            let _ = window.emit(VIEW_EVENT, state.view());
+            window.show().ok();
+        }
+    }
+}
+
 pub fn run() {
-    install_panic_logging();
-    // Accessibility helper: report trust for THIS binary and exit.
+    install_panic_logging();    // Accessibility helper: report trust for THIS binary and exit.
     #[cfg(target_os = "macos")]
     if std::env::args().any(|arg| arg == "--trusted") {
         let trusted = unsafe { AXIsProcessTrusted() };
@@ -224,420 +648,7 @@ pub fn run() {
                 ])
                 .build(),
         )
-        .setup(move |app| {
-            let app_handle = app.handle().clone();
-            app.manage(PasteTx(paste_tx.clone()));
-
-            // macOS CI-only e2e release dispatch: the chord-release stream
-            // (keyhook tap) never hears synthetic keyboard events, so the
-            // e2e driver fires the release by touching
-            // <config_dir>/e2e-release. This mirrors the RequestPaste action
-            // handler exactly (disarm router core, trigger the paste bridge)
-            // — the same dispatch a physical chord release produces — gated
-            // behind the explicit flag; never active without it.
-            #[cfg(target_os = "macos")]
-            if std::env::args().any(|a| a == "--e2e-watch-release") {
-                use std::time::Duration;
-                let app_handle = app_handle.clone();
-                let trigger = app
-                    .path()
-                    .app_config_dir()
-                    .ok()
-                    .map(|d| d.join("e2e-release"));
-                if let Some(trigger) = trigger {
-                    let _ = std::fs::remove_file(&trigger);
-                    std::thread::spawn(move || loop {
-                        if trigger.exists() {
-                            let _ = std::fs::remove_file(&trigger);
-                            state::debug_file_log(&app_handle, "e2e release dispatch");
-                            crate::executor::request_paste(&app_handle);
-                        } else {
-                            std::thread::sleep(Duration::from_millis(100));
-                        }
-                    });
-                }
-            }
-
-            // Settings: loaded before anything they configure
-
-            // Settings: loaded before anything they configure
-            let settings_path = settings::settings_path(&app_handle);
-            let settings = settings_path
-                .as_ref()
-                .map(settings::Settings::load)
-                .unwrap_or_default();
-            if let Some(path) = settings_path.clone() {
-                settings.save(&path);
-            }
-            let hotkey_desc = settings.hotkey.clone();
-
-            let _shortcut = settings::parse_hotkey(&settings.hotkey);
-
-            // Accessibility: report trust; the grant is raised via System
-            // Settings (+ > /Applications/RipCut.app). The in-process
-            // AXIsProcessTrustedWithOptions prompt crashes inside
-            // HIServices/objc in this Tauri context — don't call it.
-            #[cfg(target_os = "macos")]
-            {
-                let trusted = unsafe { AXIsProcessTrusted() };
-                state::debug_file_log(&app_handle, &format!("setup: trusted={trusted}"));
-                if !trusted {
-                    log::warn!("not Accessibility-trusted; keyboard events will be dropped until granted");
-                }
-            }
-            app.manage(settings.clone());
-
-            // Platform status: how shortcuts and paste currently work on
-            // this session (Linux Wayland fallback surfaces it in the bezel).
-            let status_cell = platform::status_cell();
-            app.manage(status_cell.clone());
-
-            // Deterministic mode check: what URL is the webview actually wired to?
-            let config = app.config();
-            log::info!(
-                "frontend: dev_url={:?} frontend_dist={:?}",
-                config.build.dev_url,
-                config.build.frontend_dist
-            );
-
-            log::info!("settings loaded: hotkey={:?} history-limit={}", hotkey_desc, settings.history_limit);
-
-            // State wiring: history limit, paths, persistence
-            {
-                let state: tauri::State<AppState> = app.state();
-                state.set_limits(settings.history_limit);
-                let shots_mode =
-                    std::env::args().any(|arg| arg == "--shots" || arg.starts_with("--shots="));
-                // Shots mode runs on deterministic sample content only: real
-                // stores stay untouched (nothing is loaded or persisted).
-                let persist_path =
-                    if shots_mode { None } else { settings::stores_path(&app_handle) };
-                state.configure(state::AppStatePaths {
-                    persist_path: persist_path.clone(),
-                    save_dir: Some(settings::clipping_dir()),
-                    images_dir: settings::images_path(&app_handle),
-                });
-                if !shots_mode && persist_path.is_some() {
-                    state.load_persisted();
-                }
-            }
-
-            // Daemon/hook key stream -> the key router. Every dispatch
-            // decision lives in keyrouter::Core; this adapter translates the
-            // raw virtual key and snapshots the real window/search state per
-            // event (the router gates on real window state, not a flag).
-            std::thread::spawn({
-                let app_handle = app_handle.clone();
-                move || {
-                    while let Ok(event) = event_rx.recv() {
-                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            handle_key_event(&app_handle, event);
-                        }));
-                    }
-                }
-            });
-            // Paste bridge: on chord release, write the selected item and paste it.
-            {
-                let app_handle = app_handle.clone();
-                let (tx, rx) = std::sync::mpsc::channel::<()>();
-                *paste_tx
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = Some(tx);
-
-                std::thread::spawn({
-                    move || {
-                    while rx.recv().is_ok() {
-                        log::debug!("paste bridge triggered");
-                        // The exactly-one-paste invariant lives in the router
-                        // core: it consumes the paste-arm before emitting
-                        // RequestPaste, so a chord release right after an
-                        // Enter paste sends nothing.
-                        let state: tauri::State<AppState> = app_handle.state();
-                        crate::paste::run_paste(&app_handle, state.selected_item());
-                    }
-                    }
-                });
-            }
-
-            // Global shortcuts: main chord (show/cycle), walk-back, walk-forward
-            {
-                let shortcuts: Vec<(tauri_plugin_global_shortcut::Shortcut, u8)> = [
-                    (&settings.hotkey, 0u8),
-                    (&settings.hotkey_prev, 1u8),
-                    (&settings.hotkey_next, 2u8),
-                ]
-                .iter()
-                .filter_map(|(desc, role)| {
-                    let parsed = settings::parse_hotkey(desc)?;
-                    Some((parsed, *role))
-                })
-                .collect();
-
-                let register_errors: Vec<String> = {
-                    let _shortcuts_for_handler = shortcuts.clone();
-
-                    // Wayland session: the X11 hotkey path cannot be trusted
-                    // (grabs land on the XWayland server and fight the
-                    // compositor) — the portal owns the hotkeys instead.
-                    // Written as two sibling cfg blocks (not if/else on a
-                    // cfg'd condition): stripping the linux branch under
-                    // cfg must leave the non-linux branch as the sole value
-                    // of this block.
-                    #[cfg(target_os = "linux")]
-                    if platform::linux::session_is_wayland() {
-                        log::info!(
-                            "wayland session: skipping X11 hotkey registration, using the portal GlobalShortcuts fallback"
-                        );
-                        platform::spawn_portal_fallback(
-                            app_handle.clone(),
-                            (
-                                settings.hotkey.clone(),
-                                settings.hotkey_prev.clone(),
-                                settings.hotkey_next.clone(),
-                            ),
-                            status_cell.clone(),
-                        );
-                        Vec::new()
-                    } else {
-                        app.handle().plugin(
-                            tauri_plugin_global_shortcut::Builder::new()
-                                .with_handler(move |app, fired, event| {
-                                    log::debug!("shortcut handler fired: {fired:?} {event:?}");
-                                    if event.state()
-                                        != tauri_plugin_global_shortcut::ShortcutState::Pressed
-                                    {
-                                        return;
-                                    }
-                                    shortcut_to_router(app, fired);
-                                })
-                                .build(),
-                        )?;
-                        let mut errors = Vec::new();
-                        for (shortcut, _) in &shortcuts {
-                            if let Err(e) = app.global_shortcut().register(*shortcut) {
-                                errors.push(format!("{:?}: {e}", shortcut));
-                            }
-                        }
-                        errors
-                    }
-
-                    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-                    {
-                        app.handle().plugin(
-                            tauri_plugin_global_shortcut::Builder::new()
-                                .with_handler(move |app, fired, event| {
-                                    log::debug!("shortcut handler fired: {fired:?} {event:?}");
-                                    if event.state()
-                                        != tauri_plugin_global_shortcut::ShortcutState::Pressed
-                                    {
-                                        return;
-                                    }
-                                    shortcut_to_router(app, &fired);
-                                })
-                                .build(),
-                        )?;
-                        let mut errors = Vec::new();
-                        for (shortcut, _) in &shortcuts {
-                            if let Err(e) = app.global_shortcut().register(shortcut.clone()) {
-                                errors.push(format!("{:?}: {e}", shortcut));
-                            }
-                        }
-                        errors
-                    }
-
-                    // Windows: the daemon LL-hook stream sees every key, but
-                    // it only acts while the bezel is open. Reintroducing the
-                    // global-shortcut plugin gives the bezel its opener; the
-                    // handler skips while the bezel is visible so each key is
-                    // dispatched exactly once (daemon owns the visible state;
-                    // shortcuts own the closed state).
-                    #[cfg(target_os = "windows")]
-                    {
-                        app.handle().plugin(
-                            tauri_plugin_global_shortcut::Builder::new()
-                                .with_handler(move |app, fired, event| {
-                                    log::debug!("shortcut handler fired: {fired:?} {event:?}");
-                                    if event.state()
-                                        != tauri_plugin_global_shortcut::ShortcutState::Pressed
-                                    {
-                                        return;
-                                    }
-                                    shortcut_to_router(app, &fired);
-                                })
-                                .build(),
-                        )?;
-                        let mut errors = Vec::new();
-                        for (shortcut, _) in &shortcuts {
-                            if let Err(e) = app.global_shortcut().register(shortcut.clone()) {
-                                errors.push(format!("{:?}: {e}", shortcut));
-                            }
-                        }
-                        errors
-                    }
-                };
-                if register_errors.is_empty() {
-                    #[cfg(target_os = "linux")]
-                    if platform::linux::session_is_wayland() {
-                        log::info!("wayland: shortcuts delegated to the portal (main={:?} prev={:?} next={:?})", settings.hotkey, settings.hotkey_prev, settings.hotkey_next);
-                    } else {
-                    log::info!(
-                        "global shortcuts registered (X11): main={:?} prev={:?} next={:?}",
-                        settings.hotkey,
-                        settings.hotkey_prev,
-                        settings.hotkey_next
-                    );
-                    }
-                    #[cfg(not(target_os = "linux"))]
-                    log::info!(
-                        "global shortcuts registered: main={:?} prev={:?} next={:?}",
-                        settings.hotkey,
-                        settings.hotkey_prev,
-                        settings.hotkey_next
-                    );
-                } else {
-                    log::error!("some global shortcuts failed to register: {register_errors:?}");
-                }
-            }
-
-            // Tray: show / clear / quit
-            {
-                let show_item = MenuItemBuilder::with_id("show", "Show RipCut").build(app)?;
-                let settings_item =
-                    MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
-                let clear_item = MenuItemBuilder::with_id("clear", "Clear history").build(app)?;
-                let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
-                let menu = MenuBuilder::new(app)
-                    .item(&show_item)
-                    .separator()
-                    .item(&settings_item)
-                    .separator()
-                    .item(&clear_item)
-                    .separator()
-                    .item(&quit_item)
-                    .build()?;
-
-                let default_icon =
-                    app.default_window_icon().expect("window icon missing from bundle");
-                let _tray = TrayIconBuilder::new()
-                    .icon(default_icon.clone())
-                    .menu(&menu)
-                    .show_menu_on_left_click(false)
-                    .tooltip("RipCut")
-                    .on_menu_event(move |app, event| {
-                        let state: tauri::State<AppState> = app.state();
-                        match event.id().as_ref() {
-                            "show" => {
-                                emit_view(app, &state);
-                                if let Some(window) = app.get_webview_window("main") {
-                                    window.show().ok();
-                                    window.set_focus().ok();
-                                    let _ = window.center();
-                                }
-                            }
-                            "clear" => {
-                                state.clear_history();
-                                emit_view(app, &state);
-                            }
-                            "settings" => {
-                                if let Some(window) = app.get_webview_window("settings") {
-                                    window.show().ok();
-                                    window.set_focus().ok();
-                                    let _ = window.center();
-                                }
-                            }
-                            "quit" => {
-                                app.exit(0);
-                            }
-                            _ => {}
-                        }
-                    })
-                    .on_tray_icon_event(|tray, event| {
-                        // Left click shows the bezel; double click does the same
-                        // for users who expect app-launch behavior.
-                        let show = matches!(
-                            event,
-                            tauri::tray::TrayIconEvent::Click {
-                                button: tauri::tray::MouseButton::Left,
-                                button_state: tauri::tray::MouseButtonState::Up,
-                                ..
-                            }
-                        ) || matches!(event, tauri::tray::TrayIconEvent::DoubleClick { .. });
-                        if !show {
-                            return;
-                        }
-                        let app = tray.app_handle();
-                        let state: tauri::State<AppState> = app.state();
-                        emit_view(app, &state);
-                        if let Some(window) = app.get_webview_window("main") {
-                            window.show().ok();
-                            window.set_focus().ok();
-                        }
-                    })
-                    .build(app)?;
-            }
-
-            // The bezel is always re-centered: it's a fixed overlay like
-            // Flycut's, not a movable window.
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.center();
-            }
-
-            // Settings window: hide on close, the app lives in the tray
-            if let Some(window) = app.get_webview_window("settings") {
-                let window_clone = window.clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        let _ = window_clone.hide();
-                    }
-                });
-            }
-
-            // Closing the window hides it instead of quitting
-            if let Some(window) = app.get_webview_window("main") {
-                // Windows-only quirk: WebView2 fails with "Invalid window
-                // handle" when a window is created with visible:false, so the
-                // window is always created visible, then hidden when the user
-                // asked for a minimized start.
-                if settings.start_minimized {
-                    let _ = window.hide();
-                }
-                let window_clone = window.clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        let _ = window_clone.hide();
-                    }
-                });
-            }
-
-            // If the user opted to NOT start minimized, show the bezel — but
-            // still without stealing focus from the current window.
-            if !settings.start_minimized {
-                let state: tauri::State<AppState> = app.state();
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.center();
-                    let _ = window.emit(VIEW_EVENT, state.view());
-                    window.show().ok();
-                }
-            }
-
-            // Start the clipboard watcher once the window exists
-            {
-                let app_handle = app_handle.clone();
-                std::thread::spawn(move || {
-                    capture::run(app_handle, VIEW_EVENT);
-                });
-            }
-
-            // Marketing/release-report screenshots: real windows, committed
-            // to the repo, refreshed by every full test run.
-            if std::env::args().any(|a| a == "--shots" || a.starts_with("--shots=")) {
-                shots::run_shots(app_handle.clone());
-            }
-
-            Ok(())
-        })
+        .setup(move |app| Ok(setup_app(app, paste_tx, event_rx)?))
         .invoke_handler(tauri::generate_handler![
             state::get_view,
             settings::suspend_global_hotkeys,
@@ -657,4 +668,51 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running ripcut application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tauri_plugin_global_shortcut::{Code, Modifiers};
+
+    fn settings_with(hotkey: &str, prev: &str, next: &str) -> settings::Settings {
+        settings::Settings {
+            hotkey: hotkey.to_string(),
+            hotkey_prev: prev.to_string(),
+            hotkey_next: next.to_string(),
+            ..settings::Settings::default()
+        }
+    }
+
+    fn role_keys(parsed: &[(PluginShortcut, u8)]) -> Vec<(Code, Modifiers, u8)> {
+        parsed.iter().map(|(s, r)| (s.key, s.mods, *r)).collect()
+    }
+
+    // 0=main, 1=prev, 2=next. Every parseable description keeps its role;
+    // unparseable descriptions drop out of the list instead of failing
+    // registration for the others.
+    #[test]
+    fn role_shortcuts_parse_in_declared_order() {
+        let s = settings_with("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
+        let parsed = parse_role_shortcuts(&s);
+        assert_eq!(parsed.len(), 3);
+        let mods_v = Modifiers::CONTROL | Modifiers::ALT;
+        let mods_lr = Modifiers::CONTROL | Modifiers::SHIFT;
+        assert_eq!(
+            role_keys(&parsed),
+            vec![
+                (Code::KeyV, mods_v, 0),
+                (Code::ArrowLeft, mods_lr, 1),
+                (Code::ArrowRight, mods_lr, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn unparseable_hotkey_drops_its_role_and_keeps_the_rest() {
+        let s = settings_with("Ctrl+Alt+V", "not-a-hotkey", "Ctrl+Shift+Right");
+        let parsed = parse_role_shortcuts(&s);
+        let roles: Vec<u8> = parsed.iter().map(|(_, r)| *r).collect();
+        assert_eq!(roles, vec![0, 2]);
+    }
 }
