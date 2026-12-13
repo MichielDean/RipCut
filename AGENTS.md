@@ -32,7 +32,9 @@ before committing; keep it green.
 
 Every commit subject is a release input: `scripts/next-version.sh` and the
 pipeline's `semver` job parse it for the version bump, so write it in
-conventional commit form. Commit-message authoring, type selection, and the
+conventional commit form. Squash merges take the PR title as the subject and
+the PR body as the message, so title the PR in conventional commit form and
+put the change summary in the PR body. Commit-message authoring, type selection, and the
 pre-push dry run live in `.opencode/skills/conventional-commits/SKILL.md`.
 Load that skill whenever writing or reviewing a commit message in this repo.
 
