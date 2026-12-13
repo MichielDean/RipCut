@@ -9,10 +9,9 @@
 //! the paste-bridge thread in lib.rs); per-platform injection details for
 //! Windows and Linux live in paste_win.rs and platform.rs respectively.
 
+use crate::events::PASTE_EVENT;
 use crate::state::HistoryItem;
 use tauri::{Emitter, Manager};
-
-pub(crate) const PASTE_EVENT: &str = "paste-selected";
 
 /// Runs the whole paste for the given selection (or the no-selection branch
 /// when `None`): hide, clipboard write, platform injection, frontend emit,
@@ -152,21 +151,5 @@ fn write_selected_item(app: &tauri::AppHandle<tauri::Wry>, item: &HistoryItem) {
 
 #[cfg(target_os = "macos")]
 fn simulate_paste() -> Result<(), String> {
-    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-    #[cfg(target_os = "macos")]
-    let modifier = Key::Meta;
-    #[cfg(not(target_os = "macos"))]
-    let modifier = Key::Control;
-
-    // The user may still hold Shift; release it so the paste isn't
-    // interpreted as a selection.
-    let _ = enigo.key(Key::Shift, Direction::Release);
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let _ = enigo.key(modifier, Direction::Press);
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let _ = enigo.key(Key::Unicode('v'), Direction::Click);
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let _ = enigo.key(modifier, Direction::Release);
-    Ok(())
+    crate::platform::enigo_paste(enigo::Key::Meta, "")
 }

@@ -322,15 +322,9 @@ pub fn run(app: AppHandle, event_name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{AppState, AppStatePaths, Store};
+    use crate::state::testutil;
+    use crate::state::{AppState, Store};
     use std::collections::VecDeque;
-
-    fn fake_rgba() -> Vec<u8> {
-        // A simple 2x2 RGBA pattern (four distinct colors).
-        vec![
-            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
-        ]
-    }
 
     /// Configurable mock clipboard recording which reads ran.
     struct MockClip {
@@ -472,16 +466,13 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ripcut-capture-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let state = state();
-        state.configure(AppStatePaths {
-            images_dir: Some(dir.clone()),
-            ..Default::default()
-        });
+        state.configure(crate::state::testutil::images(&dir));
         let mut watcher =
             Watcher::new(MockClip::text(vec![Err("image only".into())]).with_raw(None));
         watcher
             .clip
             .images
-            .push_back(Ok(MockClip::ok_image(fake_rgba())));
+            .push_back(Ok(MockClip::ok_image(testutil::fake_rgba())));
 
         let captured = std::cell::Cell::new(0);
         let tick = {

@@ -30,6 +30,24 @@ pub struct PlatformStatus {
 
 pub type StatusCell = Arc<Mutex<PlatformStatus>>;
 
+/// Shared enigo paste simulation: release Shift (the user just released the
+/// chord), press the chord modifier, click v, release. Linux pastes with
+/// Ctrl, macOS pastes with Cmd. `init_error_prefix` keeps each caller's
+/// existing diagnostics text ("enigo init: " on Linux).
+pub fn enigo_paste(modifier: enigo::Key, init_error_prefix: &str) -> Result<(), String> {
+    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+    let mut enigo =
+        Enigo::new(&Settings::default()).map_err(|e| format!("{init_error_prefix}{e}"))?;
+    let _ = enigo.key(Key::Shift, Direction::Release);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let _ = enigo.key(modifier, Direction::Press);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let _ = enigo.key(Key::Unicode('v'), Direction::Click);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let _ = enigo.key(modifier, Direction::Release);
+    Ok(())
+}
+
 // On Linux the fallbacks below cover every backend, so this only has a
 // caller on macOS/Windows status paths.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
@@ -120,16 +138,7 @@ pub mod linux {
     }
 
     fn simulate_via_enigo() -> Result<(), String> {
-        use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-        let mut enigo = Enigo::new(&Settings::default()).map_err(|e| format!("enigo init: {e}"))?;
-        let _ = enigo.key(Key::Shift, Direction::Release);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let _ = enigo.key(Key::Control, Direction::Press);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let _ = enigo.key(Key::Unicode('v'), Direction::Click);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let _ = enigo.key(Key::Control, Direction::Release);
-        Ok(())
+        super::enigo_paste(enigo::Key::Control, "enigo init: ")
     }
 
     /// ydotool presses keys through uinput: it reaches every app, native or
@@ -239,7 +248,7 @@ pub mod linux {
             std::thread::spawn(move || {
                 let mut listener_rx = listener_rx;
                 while let Some(role) = listener_rx.blocking_recv() {
-                    crate::platform::run_role(&app, role);
+                    crate::executor::dispatch_role(&app, role);
                 }
             });
 
@@ -318,24 +327,23 @@ pub mod linux {
     }
 }
 
-/// One role dispatcher shared by shortcut and portal callers.
-pub fn run_role(app: &tauri::AppHandle<tauri::Wry>, role: crate::keyrouter::Role) {
-    crate::executor::dispatch_role(app, role);
-}
-
 /// Starts the portal fallback on the async runtime and records the outcome
 /// in the status cell. Only meaningful on a Wayland session.
 #[cfg(target_os = "linux")]
 pub fn spawn_portal_fallback(
     app: tauri::AppHandle<tauri::Wry>,
-    hotkeys: (String, String, String),
+    settings: &crate::settings::Settings,
     status_cell: StatusCell,
 ) {
-    let triggers = vec![
-        ("main".to_string(), linux::xdg_trigger(&hotkeys.0)),
-        ("prev".to_string(), linux::xdg_trigger(&hotkeys.1)),
-        ("next".to_string(), linux::xdg_trigger(&hotkeys.2)),
-    ];
+    let triggers = crate::keyrouter::Role::ALL
+        .iter()
+        .map(|role| {
+            (
+                role.portal_name().to_string(),
+                linux::xdg_trigger(settings.hotkey_desc(*role)),
+            )
+        })
+        .collect::<Vec<_>>();
     tauri::async_runtime::spawn(async move {
         let outcome = linux::portal_run(app, triggers, status_cell.clone()).await;
         if outcome == linux::PortalOutcome::Failed {
