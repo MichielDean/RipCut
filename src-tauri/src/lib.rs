@@ -30,6 +30,7 @@ use keyhook_placeholder as keyhook;
 pub mod keyhook_placeholder;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 use keyhook_placeholder as keyhook;
+mod events;
 mod executor;
 mod keyrouter;
 mod paste;
@@ -40,6 +41,7 @@ mod settings;
 mod shots;
 mod state;
 mod updates;
+mod vk;
 
 pub use keyrouter::{Action, Role};
 
@@ -65,8 +67,6 @@ use state::AppState;
 use serde_json::json;
 
 use executor::emit_view;
-
-const VIEW_EVENT: &str = "view-updated";
 
 /// Managed handle to the paste-bridge trigger channel; the focused bezel's
 /// Enter (mac) sends through it.
@@ -100,10 +100,9 @@ where
     }
 }
 
-/// Bridge between the daemon key stream and the executor's key dispatch.
-fn handle_key_event(app: &tauri::AppHandle<tauri::Wry>, event: keyhook::KeyEvent) {
-    executor::dispatch_key(app, event);
-}
+/// Bridge between the daemon key stream and the executor's key dispatch:
+/// forwarder to executor::dispatch_key.
+use executor::dispatch_key as handle_key_event;
 
 use tauri_plugin_global_shortcut::Shortcut as PluginShortcut;
 
@@ -113,14 +112,8 @@ pub fn resolve_role(
     fired: &PluginShortcut,
     settings: &settings::Settings,
 ) -> Option<keyrouter::Role> {
-    [
-        (settings.hotkey.as_str(), keyrouter::Role::Main),
-        (settings.hotkey_prev.as_str(), keyrouter::Role::Prev),
-        (settings.hotkey_next.as_str(), keyrouter::Role::Next),
-    ]
-    .iter()
-    .find_map(|(desc, r)| {
-        settings::parse_hotkey(desc)
+    keyrouter::Role::ALL.iter().find_map(|r| {
+        settings::parse_hotkey(settings.hotkey_desc(*r))
             .map(|candidate| {
                 // HotKey equality includes its registration id; compare mods+key
                 candidate.mods == fired.mods && candidate.key == fired.key
@@ -242,7 +235,7 @@ fn setup_app(
 
     // Start the clipboard watcher once the window exists
     std::thread::spawn(move || {
-        capture::run(app_handle, VIEW_EVENT);
+        capture::run(app_handle, events::VIEW_EVENT);
     });
 
     // Marketing/release-report screenshots: real windows, committed
@@ -376,7 +369,7 @@ fn spawn_paste_bridge(
 ) {
     let app_handle = app.handle().clone();
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    *paste_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    *crate::state::lock(paste_tx) = Some(tx);
 
     std::thread::spawn(move || {
         while rx.recv().is_ok() {
@@ -395,7 +388,7 @@ fn spawn_paste_bridge(
 /// returning one error entry per registration failure.
 fn register_shortcut_plugin(
     app: &tauri::App,
-    shortcuts: &[(PluginShortcut, u8)],
+    shortcuts: &[PluginShortcut],
 ) -> tauri::Result<Vec<String>> {
     app.handle().plugin(
         tauri_plugin_global_shortcut::Builder::new()
@@ -409,7 +402,7 @@ fn register_shortcut_plugin(
             .build(),
     )?;
     let mut errors = Vec::new();
-    for (shortcut, _) in shortcuts {
+    for shortcut in shortcuts {
         if let Err(e) = app.global_shortcut().register(*shortcut) {
             errors.push(format!("{shortcut:?}: {e}"));
         }
@@ -417,15 +410,11 @@ fn register_shortcut_plugin(
     Ok(errors)
 }
 
-fn parse_role_shortcuts(settings: &settings::Settings) -> Vec<(PluginShortcut, u8)> {
-    [
-        (&settings.hotkey, 0u8),
-        (&settings.hotkey_prev, 1u8),
-        (&settings.hotkey_next, 2u8),
-    ]
-    .iter()
-    .filter_map(|(desc, role)| Some((settings::parse_hotkey(desc)?, *role)))
-    .collect()
+fn parse_role_shortcuts(settings: &settings::Settings) -> Vec<PluginShortcut> {
+    keyrouter::Role::ALL
+        .iter()
+        .filter_map(|role| settings::parse_hotkey(settings.hotkey_desc(*role)))
+        .collect()
 }
 
 fn register_global_shortcuts(
@@ -434,7 +423,7 @@ fn register_global_shortcuts(
     status_cell: platform::StatusCell,
 ) -> tauri::Result<Vec<String>> {
     let _ = &status_cell;
-    let shortcuts: Vec<(PluginShortcut, u8)> = parse_role_shortcuts(settings);
+    let shortcuts: Vec<PluginShortcut> = parse_role_shortcuts(settings);
 
     // Wayland session: the X11 hotkey path cannot be trusted
     // (grabs land on the XWayland server and fight the
@@ -448,15 +437,7 @@ fn register_global_shortcuts(
         log::info!(
             "wayland session: skipping X11 hotkey registration, using the portal GlobalShortcuts fallback"
         );
-        platform::spawn_portal_fallback(
-            app.handle().clone(),
-            (
-                settings.hotkey.clone(),
-                settings.hotkey_prev.clone(),
-                settings.hotkey_next.clone(),
-            ),
-            status_cell.clone(),
-        );
+        platform::spawn_portal_fallback(app.handle().clone(), settings, status_cell.clone());
         return Ok(Vec::new());
     }
 
@@ -497,22 +478,14 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             match event.id().as_ref() {
                 "show" => {
                     emit_view(app, &state);
-                    if let Some(window) = app.get_webview_window("main") {
-                        window.show().ok();
-                        window.set_focus().ok();
-                        let _ = window.center();
-                    }
+                    show_window_focused(app, "main", true);
                 }
                 "clear" => {
                     state.clear_history();
                     emit_view(app, &state);
                 }
                 "settings" => {
-                    if let Some(window) = app.get_webview_window("settings") {
-                        window.show().ok();
-                        window.set_focus().ok();
-                        let _ = window.center();
-                    }
+                    show_window_focused(app, "settings", true);
                 }
                 "quit" => {
                     app.exit(0);
@@ -537,13 +510,34 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             let app = tray.app_handle();
             let state: tauri::State<AppState> = app.state();
             emit_view(app, &state);
-            if let Some(window) = app.get_webview_window("main") {
-                window.show().ok();
-                window.set_focus().ok();
-            }
+            show_window_focused(app, "main", false);
         })
         .build(app)?;
     Ok(())
+}
+
+/// Shows a window with focus, centering it first when `center` is set
+/// (fixed-overlay windows are re-centered, the settings window centers as
+/// an app-launch style reveal). Used by the tray menu and tray click.
+fn show_window_focused(app: &tauri::AppHandle<tauri::Wry>, label: &str, center: bool) {
+    if let Some(window) = app.get_webview_window(label) {
+        window.show().ok();
+        window.set_focus().ok();
+        if center {
+            let _ = window.center();
+        }
+    }
+}
+
+/// Close means hide (the app lives in the tray).
+fn hide_on_close(window: &tauri::WebviewWindow<tauri::Wry>) {
+    let window_clone = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = window_clone.hide();
+        }
+    });
 }
 
 /// Window behavior: the bezel is always re-centered (fixed overlay like
@@ -557,13 +551,7 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
 
     // Settings window: hide on close, the app lives in the tray
     if let Some(window) = app.get_webview_window("settings") {
-        let window_clone = window.clone();
-        window.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window_clone.hide();
-            }
-        });
+        hide_on_close(&window);
     }
 
     // Closing the window hides it instead of quitting
@@ -575,13 +563,7 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
         if settings.start_minimized {
             let _ = window.hide();
         }
-        let window_clone = window.clone();
-        window.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window_clone.hide();
-            }
-        });
+        hide_on_close(&window);
     }
 
     // If the user opted to NOT start minimized, show the bezel — but
@@ -590,7 +572,7 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
         let state: tauri::State<AppState> = app.state();
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.center();
-            let _ = window.emit(VIEW_EVENT, state.view());
+            let _ = window.emit(events::VIEW_EVENT, state.view());
             window.show().ok();
         }
     }
@@ -687,24 +669,16 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::settings_with;
     use tauri_plugin_global_shortcut::{Code, Modifiers};
 
-    fn settings_with(hotkey: &str, prev: &str, next: &str) -> settings::Settings {
-        settings::Settings {
-            hotkey: hotkey.to_string(),
-            hotkey_prev: prev.to_string(),
-            hotkey_next: next.to_string(),
-            ..settings::Settings::default()
-        }
+    fn role_keys(parsed: &[PluginShortcut]) -> Vec<(Code, Modifiers)> {
+        parsed.iter().map(|s| (s.key, s.mods)).collect()
     }
 
-    fn role_keys(parsed: &[(PluginShortcut, u8)]) -> Vec<(Code, Modifiers, u8)> {
-        parsed.iter().map(|(s, r)| (s.key, s.mods, *r)).collect()
-    }
-
-    // 0=main, 1=prev, 2=next. Every parseable description keeps its role;
-    // unparseable descriptions drop out of the list instead of failing
-    // registration for the others.
+    // 0=main, 1=prev, 2=next. Every parseable description keeps its slot in
+    // declared order; unparseable descriptions drop out of the list instead
+    // of failing registration for the others.
     #[test]
     fn role_shortcuts_parse_in_declared_order() {
         let s = settings_with("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
@@ -715,9 +689,9 @@ mod tests {
         assert_eq!(
             role_keys(&parsed),
             vec![
-                (Code::KeyV, mods_v, 0),
-                (Code::ArrowLeft, mods_lr, 1),
-                (Code::ArrowRight, mods_lr, 2),
+                (Code::KeyV, mods_v),
+                (Code::ArrowLeft, mods_lr),
+                (Code::ArrowRight, mods_lr),
             ]
         );
     }
@@ -726,7 +700,14 @@ mod tests {
     fn unparseable_hotkey_drops_its_role_and_keeps_the_rest() {
         let s = settings_with("Ctrl+Alt+V", "not-a-hotkey", "Ctrl+Shift+Right");
         let parsed = parse_role_shortcuts(&s);
-        let roles: Vec<u8> = parsed.iter().map(|(_, r)| *r).collect();
-        assert_eq!(roles, vec![0, 2]);
+        assert_eq!(parsed.len(), 2);
+        let mods_lr = Modifiers::CONTROL | Modifiers::SHIFT;
+        assert_eq!(
+            role_keys(&parsed),
+            vec![
+                (Code::KeyV, Modifiers::CONTROL | Modifiers::ALT),
+                (Code::ArrowRight, mods_lr)
+            ]
+        );
     }
 }

@@ -9,6 +9,31 @@ use serde::{Deserialize, Serialize};
 use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
+use crate::keyrouter::Role;
+
+impl Settings {
+    /// The hotkey description owning a role (main, prev, next). One accessor
+    /// instead of the triple repeated at every role-driven site: adding a
+    /// role touches this match and the caller loop only.
+    pub fn hotkey_desc(&self, role: Role) -> &str {
+        match role {
+            Role::Main => &self.hotkey,
+            Role::Prev => &self.hotkey_prev,
+            Role::Next => &self.hotkey_next,
+        }
+    }
+}
+
+/// Test/selftest default instance with the three hotkey descriptions overridden.
+pub(crate) fn settings_with(hotkey: &str, prev: &str, next: &str) -> Settings {
+    Settings {
+        hotkey: hotkey.to_string(),
+        hotkey_prev: prev.to_string(),
+        hotkey_next: next.to_string(),
+        ..Settings::default()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
@@ -104,16 +129,6 @@ pub fn parse_hotkey(desc: &str) -> Option<Shortcut> {
             "end" => key = Some(Code::End),
             "space" => key = Some(Code::Space),
             "enter" | "return" => key = Some(Code::Enter),
-            "v" => key = Some(Code::KeyV),
-            "c" => key = Some(Code::KeyC),
-            "x" => key = Some(Code::KeyX),
-            "b" => key = Some(Code::KeyB),
-            "z" => key = Some(Code::KeyZ),
-            "y" => key = Some(Code::KeyY),
-            "f" => key = Some(Code::KeyF),
-            "s" => key = Some(Code::KeyS),
-            "p" => key = Some(Code::KeyP),
-            "e" => key = Some(Code::KeyE),
             other => {
                 // any single letter a-z, or "key"+letter ("keyd" → D)
                 let letter = if other.len() == 1 && other.as_bytes()[0].is_ascii_alphabetic() {
@@ -174,14 +189,30 @@ pub fn get_settings(settings: tauri::State<Settings>) -> Settings {
 /// The patch's flat optional fields are the tauri command contract with the
 /// frontend (JSON keys: hotkey, hotkey_prev, hotkey_next, history_limit,
 /// start_minimized, move_pasted_to_top).
+/// Unregister everything and register the three hotkeys from `settings`.
+/// Shared by the settings patch path and the resume-from-recording path.
+fn reregister_global_hotkeys(app: &tauri::AppHandle, hotkeys: &Settings) -> Result<(), String> {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+
+    app.global_shortcut()
+        .unregister_all()
+        .map_err(|e| e.to_string())?;
+    for role in crate::keyrouter::Role::ALL {
+        let desc = hotkeys.hotkey_desc(role);
+        let parsed = parse_hotkey(desc).ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
+        app.global_shortcut()
+            .register(parsed)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn update_settings(
     app: tauri::AppHandle,
     settings: tauri::State<Settings>,
     patch: SettingsPatch,
 ) -> Result<Settings, String> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
     let mut updated = (*settings).clone();
     let dirty_hotkeys =
         patch.hotkey.is_some() || patch.hotkey_prev.is_some() || patch.hotkey_next.is_some();
@@ -197,16 +228,7 @@ pub fn update_settings(
     }
     if dirty_hotkeys {
         // re-register all three from the updated settings
-        app.global_shortcut()
-            .unregister_all()
-            .map_err(|e| e.to_string())?;
-        for desc in [&updated.hotkey, &updated.hotkey_prev, &updated.hotkey_next] {
-            let parsed =
-                parse_hotkey(desc).ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
-            app.global_shortcut()
-                .register(parsed)
-                .map_err(|e| e.to_string())?;
-        }
+        reregister_global_hotkeys(&app, &updated)?;
     }
     if let Some(limit) = patch.history_limit {
         updated.history_limit = limit.max(1);
@@ -258,24 +280,8 @@ pub fn resume_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
     }
     #[allow(unreachable_code)]
     {
-        use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
         let settings = app.state::<Settings>();
-        app.global_shortcut()
-            .unregister_all()
-            .map_err(|e| e.to_string())?;
-        for desc in [
-            settings.hotkey.clone(),
-            settings.hotkey_prev.clone(),
-            settings.hotkey_next.clone(),
-        ] {
-            let parsed =
-                parse_hotkey(&desc).ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
-            app.global_shortcut()
-                .register(parsed)
-                .map_err(|e| e.to_string())?;
-        }
-        Ok(())
+        reregister_global_hotkeys(&app, &settings)
     }
 }
 

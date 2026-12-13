@@ -15,9 +15,7 @@ use crate::keyhook_placeholder::{self as keyhook, KeyEvent};
 use crate::keyrouter;
 use crate::state::AppState;
 
-const VIEW_EVENT: &str = "view-updated";
-const SHOW_EVENT: &str = "bezel-show";
-const STEP_EVENT: &str = "bezel-step";
+use crate::events;
 
 /// The real bezel visibility at dispatch time: the frontend is the only
 /// source of truth for whether the bezel overlay is on screen.
@@ -33,7 +31,7 @@ where
 {
     let actions = {
         let router = app.state::<crate::RouterCell>();
-        let mut core = router.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut core = crate::state::lock(&router.0);
         route(&mut core)
     };
     // Execute with the core lock released: the executor touches the window
@@ -106,8 +104,9 @@ fn key_from_vk(vk: u32) -> Option<keyrouter::Key> {
         vk::DOWN => keyrouter::Key::Down,
         vk::SHIFT_L | vk::SHIFT_R => keyrouter::Key::Modifier(keyrouter::Modifier::Shift),
         vk::CTRL_L | vk::CTRL_R => keyrouter::Key::Modifier(keyrouter::Modifier::Ctrl),
-        // Windows virtual-key codes; stable across every vk module.
-        0xA4 | 0xA5 | vk::LWIN => keyrouter::Key::Modifier(keyrouter::Modifier::Other),
+        // Values are the Windows virtual-key numeric space; every adapter
+        // (daemon hook, mac placeholder, linux stub) maps into it.
+        vk::ALT_L | vk::ALT_R | vk::LWIN => keyrouter::Key::Modifier(keyrouter::Modifier::Other),
         _ => {
             use keyrouter::Key;
             if let Some(letter) = vk::letter(vk) {
@@ -124,7 +123,7 @@ pub(crate) fn emit_view(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     if let Some(window) = app.get_webview_window("main") {
         // The bezel is a fixed overlay: always centered before becoming visible
         let _ = window.center();
-        let _ = window.emit(VIEW_EVENT, state.view());
+        let _ = window.emit(events::VIEW_EVENT, state.view());
     }
 }
 
@@ -139,13 +138,9 @@ fn hide_main_window(app: &tauri::AppHandle<tauri::Wry>) {
 /// (ADR 0001) holds regardless of origin: chord release, webview Enter,
 /// or the e2e release dispatch.
 pub(crate) fn request_paste(app: &tauri::AppHandle<tauri::Wry>) {
-    app.state::<crate::RouterCell>()
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .disarm();
+    crate::state::lock(&app.state::<crate::RouterCell>().0).disarm();
     let paste_tx = app.state::<crate::PasteTx>().0.clone();
-    let tx = paste_tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let tx = crate::state::lock(&paste_tx).clone();
     match tx {
         Some(tx) => {
             let _ = tx.send(());
@@ -158,7 +153,7 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     if let Some(window) = app.get_webview_window("main") {
         #[cfg(target_os = "windows")]
         crate::capture_foreground();
-        let _ = window.emit(SHOW_EVENT, ());
+        let _ = window.emit(events::SHOW_EVENT, ());
         emit_view(app, state);
         window.show().ok();
         #[cfg(target_os = "macos")]
@@ -185,7 +180,7 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
             keyrouter::Action::Cycle => {
                 if let Some(window) = app.get_webview_window("main") {
                     state.step_back();
-                    let _ = window.emit(STEP_EVENT, ());
+                    let _ = window.emit(events::STEP_EVENT, ());
                     emit_view(app, &state);
                 }
             }

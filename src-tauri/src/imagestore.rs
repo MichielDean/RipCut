@@ -150,22 +150,18 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    use super::super::state::testutil;
+
     fn cache_in(label: &str) -> (ImageCache, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("ripcut-imgc-{label}"));
         std::fs::create_dir_all(&dir).unwrap();
         (ImageCache::with_dir(dir.clone()), dir)
     }
 
-    fn fake_rgba() -> Vec<u8> {
-        vec![
-            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
-        ]
-    }
-
     #[test]
     fn capture_writes_a_hash_addressed_png() {
         let (cache, dir) = cache_in("write");
-        let img = cache.capture(fake_rgba(), 2, 2).unwrap();
+        let img = cache.capture(testutil::fake_rgba(), 2, 2).unwrap();
         // file name = content hash + .png
         let file = match &img {
             CachedImage { file, .. } if file.ends_with(".png") => file.clone(),
@@ -173,7 +169,10 @@ mod tests {
         };
         // load-bearing invariant: the cache's file stem IS the content key,
         // so self-paste suppression marks and captures agree on identity
-        assert_eq!(img.file.trim_end_matches(".png"), fnv1a_hex(&fake_rgba()));
+        assert_eq!(
+            img.file.trim_end_matches(".png"),
+            fnv1a_hex(&testutil::fake_rgba())
+        );
         let path = dir.join(&file);
         assert!(path.exists());
         assert_eq!(image::open(&path).unwrap().width(), 2);
@@ -183,8 +182,8 @@ mod tests {
     #[test]
     fn identical_pixels_reuse_the_file() {
         let (cache, dir) = cache_in("dedupe");
-        let first = cache.capture(fake_rgba(), 2, 2).unwrap();
-        let again = cache.capture(fake_rgba(), 2, 2).unwrap();
+        let first = cache.capture(testutil::fake_rgba(), 2, 2).unwrap();
+        let again = cache.capture(testutil::fake_rgba(), 2, 2).unwrap();
         assert_eq!(first.file, again.file);
         assert_eq!(first.path, again.path);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -200,9 +199,13 @@ mod tests {
     #[test]
     fn release_deletes_unreferenced_files_only() {
         let (cache, dir) = cache_in("release");
-        let a = cache.capture(fake_rgba(), 2, 2).unwrap();
+        let a = cache.capture(testutil::fake_rgba(), 2, 2).unwrap();
         let b = cache
-            .capture(fake_rgba().iter().map(|&c| c ^ 0xff).collect(), 2, 2)
+            .capture(
+                testutil::fake_rgba().iter().map(|&c| c ^ 0xff).collect(),
+                2,
+                2,
+            )
             .unwrap();
         // referenced set keeps b; a's file goes
         let referenced: HashSet<String> = HashSet::from([b.file.clone()]);
@@ -216,7 +219,7 @@ mod tests {
     fn release_with_no_referenced_set_deletes_unconditionally() {
         // candidates already pruned of references by the caller's store walk
         let (cache, dir) = cache_in("releaseall");
-        let a = cache.capture(fake_rgba(), 2, 2).unwrap();
+        let a = cache.capture(testutil::fake_rgba(), 2, 2).unwrap();
         cache.release([a.file.clone()], None as Option<&HashSet<String>>);
         assert!(!dir.join(&a.file).exists());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -225,7 +228,7 @@ mod tests {
     #[test]
     fn prune_removes_orphans_and_leftover_part_files() {
         let (cache, dir) = cache_in("prune");
-        let a = cache.capture(fake_rgba(), 2, 2).unwrap();
+        let a = cache.capture(testutil::fake_rgba(), 2, 2).unwrap();
         // orphan png + a leftover .part from an interrupted write
         std::fs::write(dir.join("0123456789abcdef.png"), b"not an image").unwrap();
         std::fs::write(dir.join("0123456789abcdef.part"), b"x").unwrap();
@@ -239,7 +242,7 @@ mod tests {
     #[test]
     fn path_resolves_inside_the_cache_dir() {
         let (cache, dir) = cache_in("path");
-        let img = cache.capture(fake_rgba(), 2, 2).unwrap();
+        let img = cache.capture(testutil::fake_rgba(), 2, 2).unwrap();
         assert!(cache.path(&img.file).unwrap().exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }

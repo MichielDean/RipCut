@@ -11,13 +11,27 @@ interface Settings {
   move_pasted_to_top: boolean;
 }
 
+interface Draft {
+  hotkeys: { hotkey: string; hotkey_prev: string; hotkey_next: string };
+  historyLimit: number;
+  startMinimized: boolean;
+  movePastedToTop: boolean;
+}
+
+// The three hotkey rows differ only in label and settings field.
+const HOTKEY_ROWS: Array<[string, keyof Draft["hotkeys"]]> = [
+  ["Paste hotkey", "hotkey"],
+  ["Walk-back hotkey", "hotkey_prev"],
+  ["Walk-forward hotkey", "hotkey_next"],
+];
+
 export default function SettingsPage() {
-  const [hotkey, setHotkey] = useState("Ctrl+Shift+V");
-  const [hotkeyPrev, setHotkeyPrev] = useState("Ctrl+Shift+Left");
-  const [hotkeyNext, setHotkeyNext] = useState("Ctrl+Shift+Right");
-  const [historyLimit, setHistoryLimit] = useState(100);
-  const [startMinimized, setStartMinimized] = useState(false);
-  const [movePastedToTop, setMovePastedToTop] = useState(true);
+  const [draft, setDraft] = useState<Draft>({
+    hotkeys: { hotkey: "Ctrl+Shift+V", hotkey_prev: "Ctrl+Shift+Left", hotkey_next: "Ctrl+Shift+Right" },
+    historyLimit: 100,
+    startMinimized: false,
+    movePastedToTop: true,
+  });
   const [status, setStatus] = useState("");
   const [updateStatus, setUpdateStatus] = useState("");
 
@@ -28,14 +42,14 @@ export default function SettingsPage() {
 
   useEffect(() => {
     invoke<Settings>("get_settings")
-      .then((s) => {
-        setHotkey(s.hotkey);
-        setHotkeyPrev(s.hotkey_prev);
-        setHotkeyNext(s.hotkey_next);
-        setHistoryLimit(s.history_limit);
-        setStartMinimized(s.start_minimized);
-        setMovePastedToTop(s.move_pasted_to_top);
-      })
+      .then((s) =>
+        setDraft({
+          hotkeys: { hotkey: s.hotkey, hotkey_prev: s.hotkey_prev, hotkey_next: s.hotkey_next },
+          historyLimit: s.history_limit,
+          startMinimized: s.start_minimized,
+          movePastedToTop: s.move_pasted_to_top,
+        }),
+      )
       .catch(() => setStatus("failed to load settings"));
   }, []);
 
@@ -58,18 +72,18 @@ export default function SettingsPage() {
 
   const save = async () => {
     try {
+      const { hotkeys, historyLimit, startMinimized, movePastedToTop } = draft;
       const updated = await invoke<Settings>("update_settings", {
         patch: {
-          hotkey,
-          hotkey_prev: hotkeyPrev,
-          hotkey_next: hotkeyNext,
+          hotkey: hotkeys.hotkey,
+          hotkey_prev: hotkeys.hotkey_prev,
+          hotkey_next: hotkeys.hotkey_next,
           history_limit: historyLimit,
           start_minimized: startMinimized,
           move_pasted_to_top: movePastedToTop,
         },
       });
-      setHotkey(updated.hotkey);
-      setHistoryLimit(updated.history_limit);
+      setDraft({ ...draft, hotkeys: { ...hotkeys, hotkey: updated.hotkey }, historyLimit: updated.history_limit });
       setStatus("saved");
     } catch (error) {
       setStatus(String(error));
@@ -81,29 +95,16 @@ export default function SettingsPage() {
       <div className="settings-header"><h2>RipCut Settings</h2></div>
       <div className="fields">
 
-      <label>
-        Paste hotkey <span className="hint">(applies immediately)</span>
-        <HotkeyInput
-          label="Paste hotkey"
-          value={hotkey}
-          onCommit={setHotkey}        />
-      </label>
-
-      <label>
-        Walk-back hotkey <span className="hint">(applies immediately)</span>
-        <HotkeyInput
-          label="Walk-back hotkey"
-          value={hotkeyPrev}
-          onCommit={setHotkeyPrev}        />
-      </label>
-
-      <label>
-        Walk-forward hotkey <span className="hint">(applies immediately)</span>
-        <HotkeyInput
-          label="Walk-forward hotkey"
-          value={hotkeyNext}
-          onCommit={setHotkeyNext}        />
-      </label>
+      {HOTKEY_ROWS.map(([label, field]) => (
+        <label key={field}>
+          {label} <span className="hint">(applies immediately)</span>
+          <HotkeyInput
+            label={label}
+            value={draft.hotkeys[field]}
+            onCommit={(v) => setDraft((d) => ({ ...d, hotkeys: { ...d.hotkeys, [field]: v } }))}
+          />
+        </label>
+      ))}
 
       <label>
         History depth
@@ -111,16 +112,16 @@ export default function SettingsPage() {
           type="number"
           min={10}
           max={1000}
-          value={historyLimit}
-          onChange={(e) => setHistoryLimit(Number(e.target.value))}
+          value={draft.historyLimit}
+          onChange={(e) => setDraft((d) => ({ ...d, historyLimit: Number(e.target.value) }))}
         />
       </label>
 
       <label className="check">
         <input
           type="checkbox"
-          checked={startMinimized}
-          onChange={(e) => setStartMinimized(e.target.checked)}
+          checked={draft.startMinimized}
+          onChange={(e) => setDraft((d) => ({ ...d, startMinimized: e.target.checked }))}
         />
         Start minimized (bezel hidden; tray icon only)
       </label>
@@ -128,8 +129,8 @@ export default function SettingsPage() {
       <label className="check">
         <input
           type="checkbox"
-          checked={movePastedToTop}
-          onChange={(e) => setMovePastedToTop(e.target.checked)}
+          checked={draft.movePastedToTop}
+          onChange={(e) => setDraft((d) => ({ ...d, movePastedToTop: e.target.checked }))}
         />
         Move pasted item to top of history
       </label>
