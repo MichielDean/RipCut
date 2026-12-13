@@ -29,14 +29,7 @@ fn fail(name: &str, detail: &str) {
     println!("FAIL {name}: {detail}");
 }
 
-fn settings_with(hotkey: &str, prev: &str, next: &str) -> crate::settings::Settings {
-    crate::settings::Settings {
-        hotkey: hotkey.to_string(),
-        hotkey_prev: prev.to_string(),
-        hotkey_next: next.to_string(),
-        ..crate::settings::Settings::default()
-    }
-}
+use crate::settings::settings_with;
 
 pub fn run_selftest() -> i32 {
     let mut failures = 0usize;

@@ -113,21 +113,17 @@ pub fn resolve_role(
     fired: &PluginShortcut,
     settings: &settings::Settings,
 ) -> Option<keyrouter::Role> {
-    [
-        (settings.hotkey.as_str(), keyrouter::Role::Main),
-        (settings.hotkey_prev.as_str(), keyrouter::Role::Prev),
-        (settings.hotkey_next.as_str(), keyrouter::Role::Next),
-    ]
-    .iter()
-    .find_map(|(desc, r)| {
-        settings::parse_hotkey(desc)
-            .map(|candidate| {
-                // HotKey equality includes its registration id; compare mods+key
-                candidate.mods == fired.mods && candidate.key == fired.key
-            })
-            .unwrap_or(false)
-            .then_some(*r)
-    })
+    keyrouter::Role::ALL
+        .iter()
+        .find_map(|r| {
+            settings::parse_hotkey(settings.hotkey_desc(*r))
+                .map(|candidate| {
+                    // HotKey equality includes its registration id; compare mods+key
+                    candidate.mods == fired.mods && candidate.key == fired.key
+                })
+                .unwrap_or(false)
+                .then_some(*r)
+        })
 }
 
 /// Writes panics to a fixed file so background threads (rdev listener, paste
@@ -418,14 +414,10 @@ fn register_shortcut_plugin(
 }
 
 fn parse_role_shortcuts(settings: &settings::Settings) -> Vec<PluginShortcut> {
-    [
-        &settings.hotkey,
-        &settings.hotkey_prev,
-        &settings.hotkey_next,
-    ]
-    .iter()
-    .filter_map(|desc| settings::parse_hotkey(desc))
-    .collect()
+    keyrouter::Role::ALL
+        .iter()
+        .filter_map(|role| settings::parse_hotkey(settings.hotkey_desc(*role)))
+        .collect()
 }
 
 fn register_global_shortcuts(
@@ -451,9 +443,9 @@ fn register_global_shortcuts(
         platform::spawn_portal_fallback(
             app.handle().clone(),
             (
-                settings.hotkey.clone(),
-                settings.hotkey_prev.clone(),
-                settings.hotkey_next.clone(),
+                settings.hotkey_desc(keyrouter::Role::Main).to_string(),
+                settings.hotkey_desc(keyrouter::Role::Prev).to_string(),
+                settings.hotkey_desc(keyrouter::Role::Next).to_string(),
             ),
             status_cell.clone(),
         );
@@ -692,16 +684,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::settings_with;
     use tauri_plugin_global_shortcut::{Code, Modifiers};
-
-    fn settings_with(hotkey: &str, prev: &str, next: &str) -> settings::Settings {
-        settings::Settings {
-            hotkey: hotkey.to_string(),
-            hotkey_prev: prev.to_string(),
-            hotkey_next: next.to_string(),
-            ..settings::Settings::default()
-        }
-    }
 
     fn role_keys(parsed: &[PluginShortcut]) -> Vec<(Code, Modifiers)> {
         parsed.iter().map(|s| (s.key, s.mods)).collect()

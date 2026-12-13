@@ -18,13 +18,24 @@ pub enum Role {
 }
 
 impl Role {
-    /// Wayland portal trigger names ("main"/"prev"/"next").
+    /// Wayland portal trigger names ("main"/"prev"/"next") in declared order.
+    pub const ALL: [Role; 3] = [Role::Main, Role::Prev, Role::Next];
+
     pub fn parse(name: &str) -> Option<Role> {
         match name {
             "main" => Some(Role::Main),
             "prev" => Some(Role::Prev),
             "next" => Some(Role::Next),
             _ => None,
+        }
+    }
+
+    /// The portal trigger id for this role.
+    pub fn portal_name(self) -> &'static str {
+        match self {
+            Role::Main => "main",
+            Role::Prev => "prev",
+            Role::Next => "next",
         }
     }
 }
