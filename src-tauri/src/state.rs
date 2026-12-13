@@ -73,18 +73,6 @@ impl HistoryItem {
     }
 }
 
-/// FNV-1a (64-bit) of the raw RGB(A) bytes: the image content key. Cheap,
-/// dependency-free, stable across runs. Shared with the capture watcher,
-/// which signatures image reads by their pixel hash.
-pub(crate) fn fnv1a_hex(bytes: &[u8]) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &byte in bytes {
-        hash ^= byte as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    format!("{hash:016x}")
-}
-
 /// On-disk persisted form. Legacy stores.json files hold plain strings
 /// (text) — the untagged enum keeps those readable unchanged.
 #[derive(Serialize, Deserialize)]
@@ -293,14 +281,14 @@ pub struct AppStatePaths {
 }
 
 pub struct AppState {
+    images: crate::imagestore::ImageCache,
     history: Mutex<StoreState>,
     favorites: Mutex<StoreState>,
     active: Mutex<Store>,
     search: Mutex<Search>,
-    self_paste: Mutex<SelfPaste>,
+    self_paste: crate::selfpaste::Guard,
     persist_path: Mutex<Option<PathBuf>>,
     save_dir: Mutex<Option<PathBuf>>,
-    images_dir: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Default)]
@@ -308,11 +296,6 @@ struct Search {
     active: bool,
     query: String,
     selection: usize,
-}
-
-struct SelfPaste {
-    content: Option<String>,
-    at: Option<std::time::Instant>,
 }
 
 impl Default for AppState {
@@ -328,13 +311,10 @@ impl AppState {
             favorites: Mutex::new(StoreState::new(history_limit.max(1))),
             active: Mutex::new(Store::History),
             search: Mutex::new(Search::default()),
-            self_paste: Mutex::new(SelfPaste {
-                content: None,
-                at: None,
-            }),
+            self_paste: crate::selfpaste::Guard::new(),
+            images: crate::imagestore::ImageCache::none(),
             persist_path: Mutex::new(None),
             save_dir: Mutex::new(None),
-            images_dir: Mutex::new(None),
         }
     }
 
@@ -356,7 +336,7 @@ impl AppState {
         } = paths;
         *self.persist_path.lock().unwrap() = persist_path;
         *self.save_dir.lock().unwrap() = save_dir;
-        *self.images_dir.lock().unwrap() = images_dir;
+        self.images.set_dir(images_dir);
     }
 
     /// Clear the main history store (favorites stay, like Flycut). Image
@@ -379,50 +359,22 @@ impl AppState {
 
     /// Directory holding the `<hash>.png` file for an image kind.
     pub fn image_path(&self, file: &str) -> Option<PathBuf> {
-        self.images_dir
-            .lock()
-            .unwrap()
-            .clone()
-            .map(|dir| dir.join(file))
+        self.images.path(file)
     }
 
-    /// Serialize raw RGBA bytes to `<images_dir>/<hash>.png` and return the
-    /// history item to capture. Idempotent: identical pixels reuse the file
-    /// (hash-addressed on disk), so re-copying an image reuses its entry.
+    /// Capture a new image entry: raw RGBA bytes through the image cache,
+    /// hash-addressed on disk, idempotent on identical pixels.
     pub fn capture_image(&self, rgba: Vec<u8>, width: u32, height: u32) -> Option<HistoryItem> {
-        if rgba.is_empty() || width == 0 || height == 0 {
-            return None;
-        }
-        let sig = fnv1a_hex(&rgba);
-        let file = format!("{sig}.png");
-        let dir = self.images_dir.lock().unwrap().clone()?;
-        if let Some(path) = self.image_path(&file) {
-            if !path.exists() {
-                let encoded = {
-                    let img = image::RgbaImage::from_raw(width, height, rgba.clone())?;
-                    let mut bytes = Vec::new();
-                    image::DynamicImage::ImageRgba8(img)
-                        .write_to(
-                            &mut std::io::Cursor::new(&mut bytes),
-                            image::ImageFormat::Png,
-                        )
-                        .ok()?;
-                    bytes
-                };
-                std::fs::create_dir_all(&dir).ok()?;
-                let temp = dir.join(format!("{sig}.part"));
-                std::fs::write(&temp, encoded).ok()?;
-                std::fs::rename(&temp, &path).ok()?;
-            }
-        }
+        let cached = self.images.capture(rgba, width, height)?;
+        let content = cached.file.trim_end_matches(".png").to_string();
         Some(HistoryItem {
-            content: sig,
+            content,
             kind: ItemKind::Image {
-                file: file.clone(),
-                width,
-                height,
+                file: cached.file.clone(),
+                width: cached.width,
+                height: cached.height,
             },
-            path: Some(dir.join(file).to_string_lossy().into_owned()),
+            path: Some(cached.path.to_string_lossy().into_owned()),
         })
     }
 
@@ -496,15 +448,17 @@ impl AppState {
         }
         self.prune_images();
     }
-    /// Delete image files that no store references anymore. Candidates come
-    /// from eviction/removal sites; files still referenced by history or
-    /// favorites (favorites, or re-copied content) are always kept.
     fn delete_unreferenced_images(&self, candidates: Vec<String>) {
         if candidates.is_empty() {
             return;
         }
-        let referenced: HashSet<String> = self
-            .history
+        let referenced = self.referenced_image_files();
+        self.images.release(&candidates, Some(&referenced));
+    }
+
+    /// The image files both stores name: the reference set the cache GCs against.
+    fn referenced_image_files(&self) -> HashSet<String> {
+        self.history
             .lock()
             .unwrap()
             .items
@@ -514,14 +468,7 @@ impl AppState {
                 ItemKind::Image { file, .. } => Some(file.clone()),
                 ItemKind::Text => None,
             })
-            .collect();
-        for file in candidates {
-            if !referenced.contains(&file) {
-                if let Some(path) = self.image_path(&file) {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-        }
+            .collect()
     }
 
     /// At startup, remove PNG (and leftover `.part`) files that no store
@@ -529,44 +476,8 @@ impl AppState {
     /// captures. Content-hash addressing means a file is deleted only when
     /// neither history nor favorites references it.
     fn prune_images(&self) {
-        let referenced: HashSet<String> = self
-            .history
-            .lock()
-            .unwrap()
-            .items
-            .iter()
-            .chain(self.favorites.lock().unwrap().items.iter())
-            .filter_map(|i| match &i.kind {
-                ItemKind::Image { file, .. } => Some(file.clone()),
-                ItemKind::Text => None,
-            })
-            .collect();
-        let Some(dir) = self.images_dir.lock().unwrap().clone() else {
-            return;
-        };
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.ends_with(".png") {
-                if !referenced.contains(&name) {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-                continue;
-            }
-            // leftover `.part` from an interrupted write: prune when its
-            // finalized name is not referenced either
-            if name.ends_with(".part") {
-                let stem = name.trim_end_matches(".part").to_string();
-                if !referenced
-                    .iter()
-                    .any(|r| r.trim_end_matches(".png") == stem)
-                {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
+        let referenced = self.referenced_image_files();
+        self.images.prune(&referenced);
     }
 
     /// Attach the absolute PNG path to an image item once images_dir is known.
@@ -607,20 +518,13 @@ impl AppState {
     }
 
     pub fn mark_self_paste(&self, content: &str) {
-        let mut s = self.self_paste.lock().unwrap();
-        s.content = Some(content.to_string());
-        s.at = Some(std::time::Instant::now());
+        self.self_paste.mark(content);
     }
 
     /// True when `signature` (clipboard text, or an image's pixel hash)
-    /// matches a clip this app pasted within the last 1.5 seconds.
+    /// matches a clip this app pasted within the suppression window.
     pub fn is_recent_self_paste(&self, signature: &str) -> bool {
-        let s = self.self_paste.lock().unwrap();
-        matches!(
-            (&s.content, &s.at),
-            (Some(c), Some(at))
-                if *c == signature && at.elapsed().as_millis() < 1500
-        )
+        self.self_paste.recent(signature)
     }
 
     /// Walk one step back in the active store. While searching, steps through
@@ -706,18 +610,11 @@ impl AppState {
         let active = self.active();
         let item = self.search_selected_item()?;
         let dir = self.save_dir.lock().unwrap().clone()?;
-        let stamp = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
         let path = match &item.kind {
-            ItemKind::Text => {
-                let path = dir.join(format!("Clipping {stamp}.txt"));
-                std::fs::write(&path, &item.content).ok()?;
-                Some(path)
-            }
+            ItemKind::Text => crate::clippings::save_text(&dir, &item.content),
             ItemKind::Image { file, .. } => {
                 let source = self.image_path(file)?;
-                let path = dir.join(format!("Clipping {stamp}.png"));
-                std::fs::copy(&source, &path).ok()?;
-                Some(path)
+                crate::clippings::save_image(&dir, &source)
             }
         };
         if delete_after {
@@ -971,6 +868,35 @@ mod tests {
         let back = s.toggle_store();
         assert_eq!(back.store, Store::History);
         assert_eq!(back.items[0].content, "two");
+    }
+
+    #[test]
+    fn a_mutation_persists_without_the_caller_calling_persist() {
+        let dir = std::env::temp_dir().join(format!("ripcut-autop-{}", std::process::id()));
+        let path = dir.join("stores.json");
+        let _ = std::fs::remove_file(&path);
+
+        let s = state();
+        s.configure(AppStatePaths {
+            persist_path: Some(path.clone()),
+            ..Default::default()
+        });
+        s.push_history("auto".into());
+        // a fresh store on the same file sees the mutation: persistence happened
+        // inside push_history, not because any caller called persist
+        let s2 = state();
+        s2.configure(AppStatePaths {
+            persist_path: Some(path.clone()),
+            ..Default::default()
+        });
+        s2.load_persisted();
+        let restored: Vec<String> = s2
+            .view_items_of(Store::History)
+            .iter()
+            .map(|i| i.content.clone())
+            .collect();
+        assert_eq!(restored, vec!["auto"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

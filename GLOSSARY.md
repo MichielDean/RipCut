@@ -10,4 +10,14 @@
 
 - **Key router** — the single dispatcher through which every key event and every role trigger passes. It decides whether a key is swallowed by the bezel or reaches the clipboard logic; no other part of the app dispatches keys.
 
+- **Entry** — one clipboard capture held by a store (text, or an image). All store logic (dedupe, move-to-front, favorites) keys on the entry's content identity, never on its file.
+
+- **Store pair** — the two fixed stores, history and favorites, between which the bezel walks. Exactly one is active; entries move between them but the pair is closed.
+
+- **Image cache** — the on-disk PNG files backing image entries. A file exists only while at least one entry, in either store, references it.
+
+- **Self-paste** — a clipboard change caused by this app's own paste. Capture ignores it, for a short window after the paste.
+
+- **Clipping save** — writing the selected entry out as a dated clipping file on disk. Text clips become text files; image clips become copies of their PNG.
+
 - **Paste-arm** — the armed state that permits exactly one paste. Armed is set when the bezel opens from the main chord and consumed by exactly one paste request; every paste trigger disarms it at the paste seam, so un-armed or already-fired requests are silently ignored.
