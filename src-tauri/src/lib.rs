@@ -40,6 +40,7 @@ mod settings;
 mod shots;
 mod state;
 mod updates;
+mod vk;
 
 pub use keyrouter::{Action, Role};
 

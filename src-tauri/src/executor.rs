@@ -106,8 +106,7 @@ fn key_from_vk(vk: u32) -> Option<keyrouter::Key> {
         vk::DOWN => keyrouter::Key::Down,
         vk::SHIFT_L | vk::SHIFT_R => keyrouter::Key::Modifier(keyrouter::Modifier::Shift),
         vk::CTRL_L | vk::CTRL_R => keyrouter::Key::Modifier(keyrouter::Modifier::Ctrl),
-        // Windows virtual-key codes; stable across every vk module.
-        0xA4 | 0xA5 | vk::LWIN => keyrouter::Key::Modifier(keyrouter::Modifier::Other),
+        vk::ALT_L | vk::ALT_R | vk::LWIN => keyrouter::Key::Modifier(keyrouter::Modifier::Other),
         _ => {
             use keyrouter::Key;
             if let Some(letter) = vk::letter(vk) {
