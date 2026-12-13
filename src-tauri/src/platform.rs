@@ -36,8 +36,8 @@ pub type StatusCell = Arc<Mutex<PlatformStatus>>;
 /// existing diagnostics text ("enigo init: " on Linux).
 pub fn enigo_paste(modifier: enigo::Key, init_error_prefix: &str) -> Result<(), String> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-    let mut enigo = Enigo::new(&Settings::default())
-        .map_err(|e| format!("{init_error_prefix}{e}"))?;
+    let mut enigo =
+        Enigo::new(&Settings::default()).map_err(|e| format!("{init_error_prefix}{e}"))?;
     let _ = enigo.key(Key::Shift, Direction::Release);
     std::thread::sleep(std::time::Duration::from_millis(30));
     let _ = enigo.key(modifier, Direction::Press);
@@ -332,14 +332,18 @@ pub mod linux {
 #[cfg(target_os = "linux")]
 pub fn spawn_portal_fallback(
     app: tauri::AppHandle<tauri::Wry>,
-    hotkeys: (String, String, String),
+    settings: &crate::settings::Settings,
     status_cell: StatusCell,
 ) {
-    let triggers = vec![
-        ("main".to_string(), linux::xdg_trigger(&hotkeys.0)),
-        ("prev".to_string(), linux::xdg_trigger(&hotkeys.1)),
-        ("next".to_string(), linux::xdg_trigger(&hotkeys.2)),
-    ];
+    let triggers = crate::keyrouter::Role::ALL
+        .iter()
+        .map(|role| {
+            (
+                role.portal_name().to_string(),
+                linux::xdg_trigger(settings.hotkey_desc(*role)),
+            )
+        })
+        .collect::<Vec<_>>();
     tauri::async_runtime::spawn(async move {
         let outcome = linux::portal_run(app, triggers, status_cell.clone()).await;
         if outcome == linux::PortalOutcome::Failed {

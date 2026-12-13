@@ -308,14 +308,7 @@ fn capture_shot(
         }
         match candidate.capture_image() {
             Ok(image) => {
-                if save_and_record(
-                    image,
-                    path,
-                    file_name,
-                    caption,
-                    description,
-                    shots,
-                ) {
+                if save_and_record(image, path, file_name, caption, description, shots) {
                     return;
                 }
             }

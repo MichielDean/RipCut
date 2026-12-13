@@ -169,7 +169,10 @@ mod tests {
         };
         // load-bearing invariant: the cache's file stem IS the content key,
         // so self-paste suppression marks and captures agree on identity
-        assert_eq!(img.file.trim_end_matches(".png"), fnv1a_hex(&testutil::fake_rgba()));
+        assert_eq!(
+            img.file.trim_end_matches(".png"),
+            fnv1a_hex(&testutil::fake_rgba())
+        );
         let path = dir.join(&file);
         assert!(path.exists());
         assert_eq!(image::open(&path).unwrap().width(), 2);
@@ -198,7 +201,11 @@ mod tests {
         let (cache, dir) = cache_in("release");
         let a = cache.capture(testutil::fake_rgba(), 2, 2).unwrap();
         let b = cache
-            .capture(testutil::fake_rgba().iter().map(|&c| c ^ 0xff).collect(), 2, 2)
+            .capture(
+                testutil::fake_rgba().iter().map(|&c| c ^ 0xff).collect(),
+                2,
+                2,
+            )
             .unwrap();
         // referenced set keeps b; a's file goes
         let referenced: HashSet<String> = HashSet::from([b.file.clone()]);

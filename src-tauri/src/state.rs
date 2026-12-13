@@ -344,7 +344,9 @@ pub mod testutil {
     /// A simple 2x2 RGBA pattern (four distinct colors): the canonical fake
     /// image fixture for every capture test.
     pub fn fake_rgba() -> Vec<u8> {
-        vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]
+        vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+        ]
     }
 }
 
@@ -927,7 +929,7 @@ mod tests {
     fn a_mutation_persists_without_the_caller_calling_persist() {
         let dir = testutil::temp_dir("autop");
         let path = dir.join("stores.json");
-        
+
         let s = state();
         s.configure(testutil::persist(&path));
         s.push_history("auto".into());
@@ -949,7 +951,7 @@ mod tests {
     fn persistence_round_trips_both_stores() {
         let dir = testutil::temp_dir("test");
         let path = dir.join("stores.json");
-        
+
         let s = state();
         s.configure(testutil::persist(&path));
         s.push_history("h1".into());
@@ -1086,7 +1088,7 @@ mod tests {
     fn image_items_persist_via_hash_references() {
         let dir = testutil::temp_dir("imgp");
         let images = dir.join("images");
-                let path = dir.join("stores.json");
+        let path = dir.join("stores.json");
 
         let s = state();
         s.configure(testutil::persist(&path).with_images(&images));
@@ -1139,7 +1141,11 @@ mod tests {
         let a = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         s.push_item(a);
         let b = s
-            .capture_image(testutil::fake_rgba().iter().map(|&c| c ^ 0xff).collect(), 2, 2)
+            .capture_image(
+                testutil::fake_rgba().iter().map(|&c| c ^ 0xff).collect(),
+                2,
+                2,
+            )
             .unwrap();
         let file_b = match &b.kind {
             ItemKind::Image { file, .. } => file.clone(),
@@ -1208,7 +1214,11 @@ mod tests {
 
         let a = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         let b = s
-            .capture_image(testutil::fake_rgba().iter().map(|&b| b ^ 0xff).collect(), 2, 2)
+            .capture_image(
+                testutil::fake_rgba().iter().map(|&b| b ^ 0xff).collect(),
+                2,
+                2,
+            )
             .unwrap();
         let file_a = match &a.kind {
             ItemKind::Image { file, .. } => file.clone(),
@@ -1352,7 +1362,7 @@ mod tests {
     fn save_to_file_copies_image_clips_as_png() {
         let dir = testutil::temp_dir("imgsave");
         let images = dir.join("images");
-                let s = state();
+        let s = state();
         s.configure(testutil::save(&dir).with_images(&images));
         let item = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         s.push_item(item);

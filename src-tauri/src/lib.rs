@@ -68,7 +68,6 @@ use serde_json::json;
 
 use executor::emit_view;
 
-
 /// Managed handle to the paste-bridge trigger channel; the focused bezel's
 /// Enter (mac) sends through it.
 pub struct PasteTx(pub Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>>);
@@ -113,17 +112,15 @@ pub fn resolve_role(
     fired: &PluginShortcut,
     settings: &settings::Settings,
 ) -> Option<keyrouter::Role> {
-    keyrouter::Role::ALL
-        .iter()
-        .find_map(|r| {
-            settings::parse_hotkey(settings.hotkey_desc(*r))
-                .map(|candidate| {
-                    // HotKey equality includes its registration id; compare mods+key
-                    candidate.mods == fired.mods && candidate.key == fired.key
-                })
-                .unwrap_or(false)
-                .then_some(*r)
-        })
+    keyrouter::Role::ALL.iter().find_map(|r| {
+        settings::parse_hotkey(settings.hotkey_desc(*r))
+            .map(|candidate| {
+                // HotKey equality includes its registration id; compare mods+key
+                candidate.mods == fired.mods && candidate.key == fired.key
+            })
+            .unwrap_or(false)
+            .then_some(*r)
+    })
 }
 
 /// Writes panics to a fixed file so background threads (rdev listener, paste
@@ -440,15 +437,7 @@ fn register_global_shortcuts(
         log::info!(
             "wayland session: skipping X11 hotkey registration, using the portal GlobalShortcuts fallback"
         );
-        platform::spawn_portal_fallback(
-            app.handle().clone(),
-            (
-                settings.hotkey_desc(keyrouter::Role::Main).to_string(),
-                settings.hotkey_desc(keyrouter::Role::Prev).to_string(),
-                settings.hotkey_desc(keyrouter::Role::Next).to_string(),
-            ),
-            status_cell.clone(),
-        );
+        platform::spawn_portal_fallback(app.handle().clone(), settings, status_cell.clone());
         return Ok(Vec::new());
     }
 
@@ -530,11 +519,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 /// Shows a window with focus, centering it first when `center` is set
 /// (fixed-overlay windows are re-centered, the settings window centers as
 /// an app-launch style reveal). Used by the tray menu and tray click.
-fn show_window_focused(
-    app: &tauri::AppHandle<tauri::Wry>,
-    label: &str,
-    center: bool,
-) {
+fn show_window_focused(app: &tauri::AppHandle<tauri::Wry>, label: &str, center: bool) {
     if let Some(window) = app.get_webview_window(label) {
         window.show().ok();
         window.set_focus().ok();
@@ -719,7 +704,10 @@ mod tests {
         let mods_lr = Modifiers::CONTROL | Modifiers::SHIFT;
         assert_eq!(
             role_keys(&parsed),
-            vec![(Code::KeyV, Modifiers::CONTROL | Modifiers::ALT), (Code::ArrowRight, mods_lr)]
+            vec![
+                (Code::KeyV, Modifiers::CONTROL | Modifiers::ALT),
+                (Code::ArrowRight, mods_lr)
+            ]
         );
     }
 }

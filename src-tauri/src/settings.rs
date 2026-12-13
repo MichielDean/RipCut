@@ -191,10 +191,7 @@ pub fn get_settings(settings: tauri::State<Settings>) -> Settings {
 /// start_minimized, move_pasted_to_top).
 /// Unregister everything and register the three hotkeys from `settings`.
 /// Shared by the settings patch path and the resume-from-recording path.
-fn reregister_global_hotkeys(
-    app: &tauri::AppHandle,
-    hotkeys: &Settings,
-) -> Result<(), String> {
+fn reregister_global_hotkeys(app: &tauri::AppHandle, hotkeys: &Settings) -> Result<(), String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
     app.global_shortcut()

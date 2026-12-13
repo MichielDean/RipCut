@@ -138,8 +138,7 @@ fn hide_main_window(app: &tauri::AppHandle<tauri::Wry>) {
 /// (ADR 0001) holds regardless of origin: chord release, webview Enter,
 /// or the e2e release dispatch.
 pub(crate) fn request_paste(app: &tauri::AppHandle<tauri::Wry>) {
-    crate::state::lock(&app.state::<crate::RouterCell>().0)
-        .disarm();
+    crate::state::lock(&app.state::<crate::RouterCell>().0).disarm();
     let paste_tx = app.state::<crate::PasteTx>().0.clone();
     let tx = crate::state::lock(&paste_tx).clone();
     match tx {
