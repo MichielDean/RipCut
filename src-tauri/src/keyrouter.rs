@@ -18,15 +18,6 @@ pub enum Role {
 }
 
 impl Role {
-    pub fn from_u8(v: u8) -> Option<Role> {
-        match v {
-            0 => Some(Role::Main),
-            1 => Some(Role::Prev),
-            2 => Some(Role::Next),
-            _ => None,
-        }
-    }
-
     /// Wayland portal trigger names ("main"/"prev"/"next").
     pub fn parse(name: &str) -> Option<Role> {
         match name {

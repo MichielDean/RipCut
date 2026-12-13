@@ -248,7 +248,7 @@ pub mod linux {
             std::thread::spawn(move || {
                 let mut listener_rx = listener_rx;
                 while let Some(role) = listener_rx.blocking_recv() {
-                    crate::platform::run_role(&app, role);
+                    crate::executor::dispatch_role(&app, role);
                 }
             });
 
@@ -325,11 +325,6 @@ pub mod linux {
             assert_eq!(xdg_trigger("Control"), "CTRL");
         }
     }
-}
-
-/// One role dispatcher shared by shortcut and portal callers.
-pub fn run_role(app: &tauri::AppHandle<tauri::Wry>, role: crate::keyrouter::Role) {
-    crate::executor::dispatch_role(app, role);
 }
 
 /// Starts the portal fallback on the async runtime and records the outcome

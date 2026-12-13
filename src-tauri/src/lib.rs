@@ -101,10 +101,9 @@ where
     }
 }
 
-/// Bridge between the daemon key stream and the executor's key dispatch.
-fn handle_key_event(app: &tauri::AppHandle<tauri::Wry>, event: keyhook::KeyEvent) {
-    executor::dispatch_key(app, event);
-}
+/// Bridge between the daemon key stream and the executor's key dispatch:
+/// forwarder to executor::dispatch_key.
+use executor::dispatch_key as handle_key_event;
 
 use tauri_plugin_global_shortcut::Shortcut as PluginShortcut;
 
@@ -396,7 +395,7 @@ fn spawn_paste_bridge(
 /// returning one error entry per registration failure.
 fn register_shortcut_plugin(
     app: &tauri::App,
-    shortcuts: &[(PluginShortcut, u8)],
+    shortcuts: &[PluginShortcut],
 ) -> tauri::Result<Vec<String>> {
     app.handle().plugin(
         tauri_plugin_global_shortcut::Builder::new()
@@ -410,7 +409,7 @@ fn register_shortcut_plugin(
             .build(),
     )?;
     let mut errors = Vec::new();
-    for (shortcut, _) in shortcuts {
+    for shortcut in shortcuts {
         if let Err(e) = app.global_shortcut().register(*shortcut) {
             errors.push(format!("{shortcut:?}: {e}"));
         }
@@ -418,14 +417,14 @@ fn register_shortcut_plugin(
     Ok(errors)
 }
 
-fn parse_role_shortcuts(settings: &settings::Settings) -> Vec<(PluginShortcut, u8)> {
+fn parse_role_shortcuts(settings: &settings::Settings) -> Vec<PluginShortcut> {
     [
-        (&settings.hotkey, 0u8),
-        (&settings.hotkey_prev, 1u8),
-        (&settings.hotkey_next, 2u8),
+        &settings.hotkey,
+        &settings.hotkey_prev,
+        &settings.hotkey_next,
     ]
     .iter()
-    .filter_map(|(desc, role)| Some((settings::parse_hotkey(desc)?, *role)))
+    .filter_map(|desc| settings::parse_hotkey(desc))
     .collect()
 }
 
@@ -435,7 +434,7 @@ fn register_global_shortcuts(
     status_cell: platform::StatusCell,
 ) -> tauri::Result<Vec<String>> {
     let _ = &status_cell;
-    let shortcuts: Vec<(PluginShortcut, u8)> = parse_role_shortcuts(settings);
+    let shortcuts: Vec<PluginShortcut> = parse_role_shortcuts(settings);
 
     // Wayland session: the X11 hotkey path cannot be trusted
     // (grabs land on the XWayland server and fight the
@@ -699,13 +698,13 @@ mod tests {
         }
     }
 
-    fn role_keys(parsed: &[(PluginShortcut, u8)]) -> Vec<(Code, Modifiers, u8)> {
-        parsed.iter().map(|(s, r)| (s.key, s.mods, *r)).collect()
+    fn role_keys(parsed: &[PluginShortcut]) -> Vec<(Code, Modifiers)> {
+        parsed.iter().map(|s| (s.key, s.mods)).collect()
     }
 
-    // 0=main, 1=prev, 2=next. Every parseable description keeps its role;
-    // unparseable descriptions drop out of the list instead of failing
-    // registration for the others.
+    // 0=main, 1=prev, 2=next. Every parseable description keeps its slot in
+    // declared order; unparseable descriptions drop out of the list instead
+    // of failing registration for the others.
     #[test]
     fn role_shortcuts_parse_in_declared_order() {
         let s = settings_with("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
@@ -716,9 +715,9 @@ mod tests {
         assert_eq!(
             role_keys(&parsed),
             vec![
-                (Code::KeyV, mods_v, 0),
-                (Code::ArrowLeft, mods_lr, 1),
-                (Code::ArrowRight, mods_lr, 2),
+                (Code::KeyV, mods_v),
+                (Code::ArrowLeft, mods_lr),
+                (Code::ArrowRight, mods_lr),
             ]
         );
     }
@@ -727,7 +726,11 @@ mod tests {
     fn unparseable_hotkey_drops_its_role_and_keeps_the_rest() {
         let s = settings_with("Ctrl+Alt+V", "not-a-hotkey", "Ctrl+Shift+Right");
         let parsed = parse_role_shortcuts(&s);
-        let roles: Vec<u8> = parsed.iter().map(|(_, r)| *r).collect();
-        assert_eq!(roles, vec![0, 2]);
+        assert_eq!(parsed.len(), 2);
+        let mods_lr = Modifiers::CONTROL | Modifiers::SHIFT;
+        assert_eq!(
+            role_keys(&parsed),
+            vec![(Code::KeyV, Modifiers::CONTROL | Modifiers::ALT), (Code::ArrowRight, mods_lr)]
+        );
     }
 }
