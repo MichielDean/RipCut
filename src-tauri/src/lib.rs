@@ -497,22 +497,14 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             match event.id().as_ref() {
                 "show" => {
                     emit_view(app, &state);
-                    if let Some(window) = app.get_webview_window("main") {
-                        window.show().ok();
-                        window.set_focus().ok();
-                        let _ = window.center();
-                    }
+                    show_window_focused(app, "main", true);
                 }
                 "clear" => {
                     state.clear_history();
                     emit_view(app, &state);
                 }
                 "settings" => {
-                    if let Some(window) = app.get_webview_window("settings") {
-                        window.show().ok();
-                        window.set_focus().ok();
-                        let _ = window.center();
-                    }
+                    show_window_focused(app, "settings", true);
                 }
                 "quit" => {
                     app.exit(0);
@@ -537,13 +529,38 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             let app = tray.app_handle();
             let state: tauri::State<AppState> = app.state();
             emit_view(app, &state);
-            if let Some(window) = app.get_webview_window("main") {
-                window.show().ok();
-                window.set_focus().ok();
-            }
+            show_window_focused(app, "main", false);
         })
         .build(app)?;
     Ok(())
+}
+
+/// Shows a window with focus, centering it first when `center` is set
+/// (fixed-overlay windows are re-centered, the settings window centers as
+/// an app-launch style reveal). Used by the tray menu and tray click.
+fn show_window_focused(
+    app: &tauri::AppHandle<tauri::Wry>,
+    label: &str,
+    center: bool,
+) {
+    if let Some(window) = app.get_webview_window(label) {
+        window.show().ok();
+        window.set_focus().ok();
+        if center {
+            let _ = window.center();
+        }
+    }
+}
+
+/// Close means hide (the app lives in the tray).
+fn hide_on_close(window: &tauri::WebviewWindow<tauri::Wry>) {
+    let window_clone = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = window_clone.hide();
+        }
+    });
 }
 
 /// Window behavior: the bezel is always re-centered (fixed overlay like
@@ -557,13 +574,7 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
 
     // Settings window: hide on close, the app lives in the tray
     if let Some(window) = app.get_webview_window("settings") {
-        let window_clone = window.clone();
-        window.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window_clone.hide();
-            }
-        });
+        hide_on_close(&window);
     }
 
     // Closing the window hides it instead of quitting
@@ -575,13 +586,7 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
         if settings.start_minimized {
             let _ = window.hide();
         }
-        let window_clone = window.clone();
-        window.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window_clone.hide();
-            }
-        });
+        hide_on_close(&window);
     }
 
     // If the user opted to NOT start minimized, show the bezel — but

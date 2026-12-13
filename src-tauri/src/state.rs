@@ -695,31 +695,28 @@ impl AppState {
     fn view_for(&self, active: Store) -> StoreView {
         let search = self.search.lock().unwrap();
         let store = self.store_of(active);
-        if search.active {
+        // Searching clamps the search selection; idle browsing clamps the
+        // store selection. The view struct is otherwise identical.
+        let (items, selection): (Vec<HistoryItem>, usize) = if search.active {
             let q = search.query.to_lowercase();
-            let items: Vec<HistoryItem> = store
-                .items
-                .iter()
-                .filter(|i| q.is_empty() || Self::text_matches(i, &q))
-                .cloned()
-                .collect();
-            let selection = search.selection.min(items.len().saturating_sub(1));
-            return StoreView {
-                store: active,
-                items,
-                selection,
-                searching: true,
-                query: search.query.clone(),
-            };
-        }
-        let items: Vec<HistoryItem> = store.items.iter().cloned().collect();
-        let selection = store.selection.min(items.len().saturating_sub(1));
+            (
+                store
+                    .items
+                    .iter()
+                    .filter(|i| q.is_empty() || Self::text_matches(i, &q))
+                    .cloned()
+                    .collect(),
+                search.selection,
+            )
+        } else {
+            (store.items.iter().cloned().collect(), store.selection)
+        };
         StoreView {
             store: active,
-            items,
-            selection,
-            searching: false,
+            selection: selection.min(items.len().saturating_sub(1)),
+            searching: search.active,
             query: search.query.clone(),
+            items,
         }
     }
 

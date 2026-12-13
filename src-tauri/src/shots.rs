@@ -250,6 +250,33 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
     }
 }
 
+/// Saves the shot and records its manifest entry; returns whether the file
+/// actually landed on disk.
+fn save_and_record(
+    image: image::RgbaImage,
+    path: &std::path::Path,
+    file_name: &str,
+    caption: &str,
+    description: &str,
+    shots: &mut Vec<ShotManifestEntry>,
+) -> bool {
+    match image.save(path) {
+        Ok(()) => {
+            println!("shots: saved {}", path.display());
+            shots.push(ShotManifestEntry {
+                file: file_name.to_string(),
+                caption: caption.to_string(),
+                description: description.to_string(),
+            });
+            true
+        }
+        Err(e) => {
+            log::error!("shots: save {path:?}: {e}");
+            false
+        }
+    }
+}
+
 /// Capture a window as PNG, saving to `path`. Tries window-by-title capture
 /// first (Windows, macOS: real session with a window manager). On the Linux
 /// Xvfb test display no window manager publishes the EWMH client list, so a
@@ -280,20 +307,18 @@ fn capture_shot(
             continue;
         }
         match candidate.capture_image() {
-            Ok(image) => match image.save(path) {
-                Ok(()) => {
-                    println!("shots: saved {}", path.display());
-                    shots.push(ShotManifestEntry {
-                        file: file_name.to_string(),
-                        caption: caption.to_string(),
-                        description: description.to_string(),
-                    });
+            Ok(image) => {
+                if save_and_record(
+                    image,
+                    path,
+                    file_name,
+                    caption,
+                    description,
+                    shots,
+                ) {
                     return;
                 }
-                Err(e) => {
-                    log::error!("shots: save {path:?}: {e}");
-                }
-            },
+            }
             Err(e) => {
                 log::error!("shots: capture '{title}': {e}");
             }
@@ -311,18 +336,11 @@ fn capture_shot(
                     size.height
                 );
                 match monitor_crop(pos.x, pos.y, size.width, size.height) {
-                    Some(image) => match image.save(path) {
-                        Ok(()) => {
-                            println!("shots: saved {}", path.display());
-                            shots.push(ShotManifestEntry {
-                                file: file_name.to_string(),
-                                caption: caption.to_string(),
-                                description: description.to_string(),
-                            });
+                    Some(image) => {
+                        if save_and_record(image, path, file_name, caption, description, shots) {
                             return;
                         }
-                        Err(e) => log::error!("shots: save {path:?}: {e}"),
-                    },
+                    }
                     None => log::error!("shots: monitor crop produced nothing for {title}"),
                 }
             }
