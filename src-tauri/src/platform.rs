@@ -30,6 +30,24 @@ pub struct PlatformStatus {
 
 pub type StatusCell = Arc<Mutex<PlatformStatus>>;
 
+/// Shared enigo paste simulation: release Shift (the user just released the
+/// chord), press the chord modifier, click v, release. Linux pastes with
+/// Ctrl, macOS pastes with Cmd. `init_error_prefix` keeps each caller's
+/// existing diagnostics text ("enigo init: " on Linux).
+pub fn enigo_paste(modifier: enigo::Key, init_error_prefix: &str) -> Result<(), String> {
+    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+    let mut enigo = Enigo::new(&Settings::default())
+        .map_err(|e| format!("{init_error_prefix}{e}"))?;
+    let _ = enigo.key(Key::Shift, Direction::Release);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let _ = enigo.key(modifier, Direction::Press);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let _ = enigo.key(Key::Unicode('v'), Direction::Click);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let _ = enigo.key(modifier, Direction::Release);
+    Ok(())
+}
+
 // On Linux the fallbacks below cover every backend, so this only has a
 // caller on macOS/Windows status paths.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
@@ -120,16 +138,7 @@ pub mod linux {
     }
 
     fn simulate_via_enigo() -> Result<(), String> {
-        use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-        let mut enigo = Enigo::new(&Settings::default()).map_err(|e| format!("enigo init: {e}"))?;
-        let _ = enigo.key(Key::Shift, Direction::Release);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let _ = enigo.key(Key::Control, Direction::Press);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let _ = enigo.key(Key::Unicode('v'), Direction::Click);
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        let _ = enigo.key(Key::Control, Direction::Release);
-        Ok(())
+        super::enigo_paste(enigo::Key::Control, "enigo init: ")
     }
 
     /// ydotool presses keys through uinput: it reaches every app, native or

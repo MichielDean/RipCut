@@ -152,21 +152,5 @@ fn write_selected_item(app: &tauri::AppHandle<tauri::Wry>, item: &HistoryItem) {
 
 #[cfg(target_os = "macos")]
 fn simulate_paste() -> Result<(), String> {
-    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-    #[cfg(target_os = "macos")]
-    let modifier = Key::Meta;
-    #[cfg(not(target_os = "macos"))]
-    let modifier = Key::Control;
-
-    // The user may still hold Shift; release it so the paste isn't
-    // interpreted as a selection.
-    let _ = enigo.key(Key::Shift, Direction::Release);
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let _ = enigo.key(modifier, Direction::Press);
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let _ = enigo.key(Key::Unicode('v'), Direction::Click);
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let _ = enigo.key(modifier, Direction::Release);
-    Ok(())
+    crate::platform::enigo_paste(enigo::Key::Meta, "")
 }
