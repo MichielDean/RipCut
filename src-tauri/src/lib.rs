@@ -12,6 +12,8 @@
 //!   Esc                        → cancel
 
 mod capture;
+mod clippings;
+mod imagestore;
 #[cfg(target_os = "windows")]
 #[path = "keyhook.rs"]
 mod keyhook;
@@ -32,6 +34,7 @@ mod executor;
 mod keyrouter;
 mod paste;
 mod platform;
+mod selfpaste;
 mod selftest;
 mod settings;
 mod shots;
@@ -188,7 +191,11 @@ fn setup_app(
         config.build.frontend_dist
     );
 
-    log::info!("settings loaded: hotkey={:?} history-limit={}", settings.hotkey, settings.history_limit);
+    log::info!(
+        "settings loaded: hotkey={:?} history-limit={}",
+        settings.hotkey,
+        settings.history_limit
+    );
 
     configure_state(app, &settings);
 
@@ -203,14 +210,19 @@ fn setup_app(
     if register_errors.is_empty() {
         #[cfg(target_os = "linux")]
         if platform::linux::session_is_wayland() {
-            log::info!("wayland: shortcuts delegated to the portal (main={:?} prev={:?} next={:?})", settings.hotkey, settings.hotkey_prev, settings.hotkey_next);
+            log::info!(
+                "wayland: shortcuts delegated to the portal (main={:?} prev={:?} next={:?})",
+                settings.hotkey,
+                settings.hotkey_prev,
+                settings.hotkey_next
+            );
         } else {
-        log::info!(
-            "global shortcuts registered (X11): main={:?} prev={:?} next={:?}",
-            settings.hotkey,
-            settings.hotkey_prev,
-            settings.hotkey_next
-        );
+            log::info!(
+                "global shortcuts registered (X11): main={:?} prev={:?} next={:?}",
+                settings.hotkey,
+                settings.hotkey_prev,
+                settings.hotkey_next
+            );
         }
         #[cfg(not(target_os = "linux"))]
         log::info!(
@@ -323,7 +335,11 @@ fn configure_state(app: &tauri::App, settings: &settings::Settings) {
     let shots_mode = shots_mode_requested();
     // Shots mode runs on deterministic sample content only: real
     // stores stay untouched (nothing is loaded or persisted).
-    let persist_path = if shots_mode { None } else { settings::stores_path(&app_handle) };
+    let persist_path = if shots_mode {
+        None
+    } else {
+        settings::stores_path(&app_handle)
+    };
     state.configure(state::AppStatePaths {
         persist_path: persist_path.clone(),
         save_dir: Some(settings::clipping_dir()),
@@ -360,9 +376,7 @@ fn spawn_paste_bridge(
 ) {
     let app_handle = app.handle().clone();
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    *paste_tx
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    *paste_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
 
     std::thread::spawn(move || {
         while rx.recv().is_ok() {
@@ -387,9 +401,7 @@ fn register_shortcut_plugin(
         tauri_plugin_global_shortcut::Builder::new()
             .with_handler(move |app, fired, event| {
                 log::debug!("shortcut handler fired: {fired:?} {event:?}");
-                if event.state()
-                    != tauri_plugin_global_shortcut::ShortcutState::Pressed
-                {
+                if event.state() != tauri_plugin_global_shortcut::ShortcutState::Pressed {
                     return;
                 }
                 shortcut_to_router(app, fired);
@@ -406,12 +418,14 @@ fn register_shortcut_plugin(
 }
 
 fn parse_role_shortcuts(settings: &settings::Settings) -> Vec<(PluginShortcut, u8)> {
-    [(&settings.hotkey, 0u8), (&settings.hotkey_prev, 1u8), (&settings.hotkey_next, 2u8)]
-        .iter()
-        .filter_map(|(desc, role)| {
-            Some((settings::parse_hotkey(desc)?, *role))
-        })
-        .collect()
+    [
+        (&settings.hotkey, 0u8),
+        (&settings.hotkey_prev, 1u8),
+        (&settings.hotkey_next, 2u8),
+    ]
+    .iter()
+    .filter_map(|(desc, role)| Some((settings::parse_hotkey(desc)?, *role)))
+    .collect()
 }
 
 fn register_global_shortcuts(
@@ -457,8 +471,7 @@ fn register_global_shortcuts(
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let show_item = MenuItemBuilder::with_id("show", "Show RipCut").build(app)?;
-    let settings_item =
-        MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
+    let settings_item = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
     let clear_item = MenuItemBuilder::with_id("clear", "Clear history").build(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
     let menu = MenuBuilder::new(app)
@@ -471,8 +484,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .item(&quit_item)
         .build()?;
 
-    let default_icon =
-        app.default_window_icon().expect("window icon missing from bundle");
+    let default_icon = app
+        .default_window_icon()
+        .expect("window icon missing from bundle");
     let _tray = TrayIconBuilder::new()
         .icon(default_icon.clone())
         .menu(&menu)
@@ -583,7 +597,7 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
 }
 
 pub fn run() {
-    install_panic_logging();    // Accessibility helper: report trust for THIS binary and exit.
+    install_panic_logging(); // Accessibility helper: report trust for THIS binary and exit.
     #[cfg(target_os = "macos")]
     if std::env::args().any(|arg| arg == "--trusted") {
         let trusted = unsafe { AXIsProcessTrusted() };
@@ -642,9 +656,9 @@ pub fn run() {
                 })
                 .targets([
                     tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout),
-                    tauri_plugin_log::Target::new(
-                        tauri_plugin_log::TargetKind::LogDir { file_name: Some("ripcut".into()) },
-                    ),
+                    tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
+                        file_name: Some("ripcut".into()),
+                    }),
                 ])
                 .build(),
         )
