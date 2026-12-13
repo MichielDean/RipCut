@@ -275,7 +275,7 @@ function Write-Settings([int]$limit, [bool]$moveToTop) {
   Remove-Item $settings -Force -ErrorAction SilentlyContinue
   @{
     hotkey = "Ctrl+Shift+V"; hotkey_prev = "Ctrl+Shift+Left"; hotkey_next = "Ctrl+Shift+Right"
-    history_limit = $limit; skip_empty = $true; start_minimized = $true
+    history_limit = $limit; start_minimized = $true
     move_pasted_to_top = $moveToTop
   } | ConvertTo-Json | Set-Content $settings -Encoding UTF8
 }

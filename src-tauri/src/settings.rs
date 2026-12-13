@@ -19,8 +19,6 @@ pub struct Settings {
     /// Walk forward through history (global), e.g. "Ctrl+Shift+Right".
     pub hotkey_next: String,
     pub history_limit: usize,
-    /// Skip clips whose trim is empty.
-    pub skip_empty: bool,
     /// Start with the bezel window hidden (tray only). Default true.
     pub start_minimized: bool,
     /// After a paste, move the used clip to the top of its store (Flycut).
@@ -36,7 +34,6 @@ impl Default for Settings {
                 "Ctrl+Shift+V".to_string()
             },
             history_limit: 100,
-            skip_empty: true,
             hotkey_prev: "Ctrl+Shift+Left".to_string(),
             hotkey_next: "Ctrl+Shift+Right".to_string(),
             start_minimized: true,
@@ -72,7 +69,9 @@ pub fn clipping_dir() -> PathBuf {
             return desktop;
         }
     }
-    home_dir().map(|home| home.join("Clippings")).unwrap_or_else(|| PathBuf::from("."))
+    home_dir()
+        .map(|home| home.join("Clippings"))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -84,6 +83,67 @@ fn home_dir() -> Option<PathBuf> {
     {
         std::env::var("HOME").ok().map(PathBuf::from)
     }
+}
+
+/// Parse a hotkey description like "Cmd/Ctrl/Shift/Alt(+Super?) + <Key>".
+/// Returns None on garbage so callers fall back to the default.
+pub fn parse_hotkey(desc: &str) -> Option<Shortcut> {
+    let mut modifiers = Modifiers::empty();
+    let mut key: Option<Code> = None;
+    for token in desc.split('+') {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "cmd" | "meta" | "super" => modifiers |= Modifiers::SUPER,
+            "ctrl" | "control" => modifiers |= Modifiers::CONTROL,
+            "shift" => modifiers |= Modifiers::SHIFT,
+            "alt" | "option" => modifiers |= Modifiers::ALT,
+            "left" => key = Some(Code::ArrowLeft),
+            "right" => key = Some(Code::ArrowRight),
+            "up" => key = Some(Code::ArrowUp),
+            "down" => key = Some(Code::ArrowDown),
+            "home" => key = Some(Code::Home),
+            "end" => key = Some(Code::End),
+            "space" => key = Some(Code::Space),
+            "enter" | "return" => key = Some(Code::Enter),
+            "v" => key = Some(Code::KeyV),
+            "c" => key = Some(Code::KeyC),
+            "x" => key = Some(Code::KeyX),
+            "b" => key = Some(Code::KeyB),
+            "z" => key = Some(Code::KeyZ),
+            "y" => key = Some(Code::KeyY),
+            "f" => key = Some(Code::KeyF),
+            "s" => key = Some(Code::KeyS),
+            "p" => key = Some(Code::KeyP),
+            "e" => key = Some(Code::KeyE),
+            other => {
+                // any single letter a-z, or "key"+letter ("keyd" → D)
+                let letter = if other.len() == 1 && other.as_bytes()[0].is_ascii_alphabetic() {
+                    Some(other.to_uppercase())
+                } else {
+                    other
+                        .strip_prefix("key")
+                        .map(|k| k.to_uppercase())
+                        .filter(|k| k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic())
+                };
+                return letter
+                    .and_then(|l| letter_code(&l))
+                    .map(|code| Shortcut::new(Some(modifiers), code));
+            }
+        }
+    }
+    key.map(|code| Shortcut::new(Some(modifiers), code))
+}
+
+/// Field updates applied to the current settings. Missing fields keep their
+/// current value (serde defaults make omitted JSON keys None).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+pub struct SettingsPatch {
+    pub hotkey: Option<String>,
+    pub hotkey_prev: Option<String>,
+    pub hotkey_next: Option<String>,
+    pub history_limit: Option<usize>,
+    pub start_minimized: Option<bool>,
+    pub move_pasted_to_top: Option<bool>,
 }
 
 impl Settings {
@@ -102,55 +162,6 @@ impl Settings {
             let _ = std::fs::write(path, json);
         }
     }
-
-    /// Parse "Cmd/Ctrl/Shift/Alt(+Super?) + <Key>". Returns None on garbage so
-    /// callers fall back to the default.
-    pub fn shortcut(&self) -> Option<Shortcut> {
-        let mut modifiers = Modifiers::empty();
-        let mut key: Option<Code> = None;
-        for token in self.hotkey.split('+') {
-            match token.trim().to_ascii_lowercase().as_str() {
-                "cmd" | "meta" | "super" => modifiers |= Modifiers::SUPER,
-                "ctrl" | "control" => modifiers |= Modifiers::CONTROL,
-                "shift" => modifiers |= Modifiers::SHIFT,
-                "alt" | "option" => modifiers |= Modifiers::ALT,
-                "left" => key = Some(Code::ArrowLeft),
-                "right" => key = Some(Code::ArrowRight),
-                "up" => key = Some(Code::ArrowUp),
-                "down" => key = Some(Code::ArrowDown),
-                "home" => key = Some(Code::Home),
-                "end" => key = Some(Code::End),
-                "space" => key = Some(Code::Space),
-                "enter" | "return" => key = Some(Code::Enter),
-                "v" => key = Some(Code::KeyV),
-                "c" => key = Some(Code::KeyC),
-                "x" => key = Some(Code::KeyX),
-                "b" => key = Some(Code::KeyB),
-                "z" => key = Some(Code::KeyZ),
-                "y" => key = Some(Code::KeyY),
-                "f" => key = Some(Code::KeyF),
-                "s" => key = Some(Code::KeyS),
-                "p" => key = Some(Code::KeyP),
-                "e" => key = Some(Code::KeyE),
-                other => {
-                    // any single letter a-z, or "key"+letter ("keyd" → D)
-                    let letter = if other.len() == 1
-                        && other.as_bytes()[0].is_ascii_alphabetic()
-                    {
-                        Some(other.to_uppercase())
-                    } else {
-                        other.strip_prefix("key").map(|k| k.to_uppercase()).filter(
-                            |k| k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic(),
-                        )
-                    };
-                    return letter
-                        .and_then(|l| letter_code(&l))
-                        .map(|code| Shortcut::new(Some(modifiers), code));
-                }
-            }
-        }
-        key.map(|code| Shortcut::new(Some(modifiers), code))
-    }
 }
 
 #[tauri::command]
@@ -160,35 +171,27 @@ pub fn get_settings(settings: tauri::State<Settings>) -> Settings {
 
 /// Update settings and persist them. Changed hotkeys take effect immediately
 /// (re-registering the global shortcuts); other fields apply on next use.
-/// Flat optional params are the tauri command contract with the frontend.
-#[allow(clippy::too_many_arguments)]
+/// The patch's flat optional fields are the tauri command contract with the
+/// frontend (JSON keys: hotkey, hotkey_prev, hotkey_next, history_limit,
+/// start_minimized, move_pasted_to_top).
 #[tauri::command]
 pub fn update_settings(
     app: tauri::AppHandle,
     settings: tauri::State<Settings>,
-    new_hotkey: Option<String>,
-    new_hotkey_prev: Option<String>,
-    new_hotkey_next: Option<String>,
-    new_history_limit: Option<usize>,
-    new_start_minimized: Option<bool>,
-    new_move_pasted_to_top: Option<bool>,
+    patch: SettingsPatch,
 ) -> Result<Settings, String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
     let mut updated = (*settings).clone();
-    let dirty_hotkeys = new_hotkey.is_some() || new_hotkey_prev.is_some() || new_hotkey_next.is_some();
+    let dirty_hotkeys =
+        patch.hotkey.is_some() || patch.hotkey_prev.is_some() || patch.hotkey_next.is_some();
     for (field, value) in [
-        (&mut updated.hotkey, new_hotkey),
-        (&mut updated.hotkey_prev, new_hotkey_prev),
-        (&mut updated.hotkey_next, new_hotkey_next),
+        (&mut updated.hotkey, patch.hotkey),
+        (&mut updated.hotkey_prev, patch.hotkey_prev),
+        (&mut updated.hotkey_next, patch.hotkey_next),
     ] {
         if let Some(value) = value {
-            Settings {
-                hotkey: value.clone(),
-                ..Settings::default()
-            }
-            .shortcut()
-            .ok_or_else(|| format!("unrecognized hotkey {:?}", value))?;
+            parse_hotkey(&value).ok_or_else(|| format!("unrecognized hotkey {:?}", value))?;
             *field = value;
         }
     }
@@ -198,26 +201,22 @@ pub fn update_settings(
             .unregister_all()
             .map_err(|e| e.to_string())?;
         for desc in [&updated.hotkey, &updated.hotkey_prev, &updated.hotkey_next] {
-            let parsed = Settings {
-                hotkey: desc.clone(),
-                ..Settings::default()
-            }
-            .shortcut()
-            .ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
+            let parsed =
+                parse_hotkey(desc).ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
             app.global_shortcut()
                 .register(parsed)
                 .map_err(|e| e.to_string())?;
         }
     }
-    if let Some(limit) = new_history_limit {
+    if let Some(limit) = patch.history_limit {
         updated.history_limit = limit.max(1);
         let state: tauri::State<crate::state::AppState> = app.state();
         state.set_limits(updated.history_limit);
     }
-    if let Some(start_minimized) = new_start_minimized {
+    if let Some(start_minimized) = patch.start_minimized {
         updated.start_minimized = start_minimized;
     }
-    if let Some(move_pasted_to_top) = new_move_pasted_to_top {
+    if let Some(move_pasted_to_top) = patch.move_pasted_to_top {
         updated.move_pasted_to_top = move_pasted_to_top;
     }
     if let Some(path) = settings_path(&app) {
@@ -265,26 +264,23 @@ pub fn resume_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
         app.global_shortcut()
             .unregister_all()
             .map_err(|e| e.to_string())?;
-    for desc in [
-        settings.hotkey.clone(),
-        settings.hotkey_prev.clone(),
-        settings.hotkey_next.clone(),
-    ] {
-        let parsed = Settings {
-            hotkey: desc.clone(),
-            ..Settings::default()
+        for desc in [
+            settings.hotkey.clone(),
+            settings.hotkey_prev.clone(),
+            settings.hotkey_next.clone(),
+        ] {
+            let parsed =
+                parse_hotkey(&desc).ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
+            app.global_shortcut()
+                .register(parsed)
+                .map_err(|e| e.to_string())?;
         }
-        .shortcut()
-        .ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
-        app.global_shortcut()
-            .register(parsed)
-            .map_err(|e| e.to_string())?;
-    }
         Ok(())
     }
 }
 
-fn letter_code(letter: &str) -> Option<Code> {    if letter.len() == 1 {
+fn letter_code(letter: &str) -> Option<Code> {
+    if letter.len() == 1 {
         match letter.chars().next().unwrap().to_ascii_lowercase() {
             'a' => Some(Code::KeyA),
             'b' => Some(Code::KeyB),
@@ -325,27 +321,18 @@ mod tests {
 
     #[test]
     fn default_hotkey_parses_with_super_and_shift() {
-        let settings = Settings::default();
-        let shortcut = settings.shortcut().unwrap();
+        let shortcut = parse_hotkey(&Settings::default().hotkey).unwrap();
         assert!(format!("{shortcut:?}").to_ascii_lowercase().contains("v"));
     }
 
     #[test]
     fn ctrl_shift_f_parses() {
-        let settings = Settings {
-            hotkey: "Ctrl+Shift+F".into(),
-            ..Default::default()
-        };
-        assert!(settings.shortcut().is_some());
+        assert!(parse_hotkey("Ctrl+Shift+F").is_some());
     }
 
     #[test]
     fn garbage_hotkey_returns_none() {
-        let settings = Settings {
-            hotkey: "Banana+Phone".into(),
-            ..Default::default()
-        };
-        assert!(settings.shortcut().is_none());
+        assert!(parse_hotkey("Banana+Phone").is_none());
     }
 
     #[test]
@@ -358,7 +345,6 @@ mod tests {
             hotkey_prev: "Ctrl+Shift+Left".into(),
             hotkey_next: "Ctrl+Shift+Right".into(),
             history_limit: 42,
-            skip_empty: false,
             start_minimized: true,
             move_pasted_to_top: true,
         };
@@ -367,6 +353,15 @@ mod tests {
         assert_eq!(loaded.history_limit, 42);
         assert_eq!(loaded.hotkey, "Ctrl+Alt+B");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_settings_with_skip_empty_still_load() {
+        let legacy = r#"{"hotkey":"Ctrl+Shift+V","hotkey_prev":"Ctrl+Shift+Left","hotkey_next":"Ctrl+Shift+Right","history_limit":10,"skip_empty":true,"start_minimized":false,"move_pasted_to_top":false}"#;
+        let loaded: Settings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(loaded.hotkey, "Ctrl+Shift+V");
+        assert!(!loaded.start_minimized);
+        assert!(!loaded.move_pasted_to_top);
     }
 }
 
@@ -377,15 +372,8 @@ mod letters {
     #[test]
     fn any_letter_hotkey_parses() {
         for letter in 'a'..='z' {
-            let settings = Settings {
-                hotkey: format!("Ctrl+Shift+{}", letter.to_uppercase()),
-                ..Settings::default()
-            };
-            assert!(
-                settings.shortcut().is_some(),
-                "letter {} rejected",
-                letter
-            );
+            let desc = format!("Ctrl+Shift+{}", letter.to_uppercase());
+            assert!(parse_hotkey(&desc).is_some(), "letter {} rejected", letter);
         }
     }
 }

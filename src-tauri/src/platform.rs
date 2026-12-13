@@ -46,7 +46,6 @@ pub fn current_platform() -> &'static str {
 #[cfg(target_os = "linux")]
 pub mod linux {
 
-
     use super::PlatformStatus;
 
     /// Which display session is the app actually in? A Wayland session is
@@ -319,23 +318,9 @@ pub mod linux {
     }
 }
 
-/// One role dispatcher shared by shortcut and portal callers: consults the
-/// key router (its ShortcutPolicy owns the Windows skip-while-visible rule)
-/// and executes the emitted actions.
+/// One role dispatcher shared by shortcut and portal callers.
 pub fn run_role(app: &tauri::AppHandle<tauri::Wry>, role: crate::keyrouter::Role) {
-    use tauri::Manager;
-    let bezel_visible = app
-        .get_webview_window("main")
-        .map(|w| w.is_visible().unwrap_or(false))
-        .unwrap_or(false);
-    let actions = {
-        let router = app.state::<crate::RouterCell>();
-        let mut core = router.0.lock().unwrap_or_else(|e| e.into_inner());
-        core.role(role, bezel_visible)
-    };
-    // Execute with the core lock released: the executor touches the window
-    // event loop and must not serialize behind (or under) the router lock.
-    crate::execute_actions(app, &actions);
+    crate::executor::dispatch_role(app, role);
 }
 
 /// Starts the portal fallback on the async runtime and records the outcome
