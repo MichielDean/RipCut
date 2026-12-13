@@ -1,100 +1,45 @@
 /**
- * Contract test mirroring the Rust↔frontend boundary. A Rust-side rename of
- * a command name or payload field otherwise fails silently: the frontend
- * catches the rejection and falls back to defaults. These tests pin the
- * shapes by name so a breaking change turns a red test, not a silently
- * degraded app.
+ * Contract test mirroring the Rust↔frontend boundary.
+ *
+ * Both sides are parsed from the Rust source at test time, so a Rust-side
+ * rename of a command or a settings-patch field turns this red instead of
+ * silently degrading the app via `catch(() => {})` fallbacks.
  */
+import { render, screen, cleanup } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import App, { type StoreView } from "./App";
-import type { HistoryItem } from "./types";
+import App from "./App";
+import SettingsPage from "./Settings";
 
 const mockedInvoke = vi.mocked(invoke);
 
-/** Commands the frontend invokes on the Rust side. */
-const COMMANDS = [
-  "cancel_bezel",
-  "bezel_step",
-  "paste_selected",
-  "bezel_search_toggle",
-  "bezel_search_back",
-  "bezel_search_char",
-  "bezel_jump",
-  "get_view",
-  "platform_status",
-  "get_settings",
-  "update_settings",
-  "check_update",
-  "install_update",
-  "suspend_global_hotkeys",
-  "resume_global_hotkeys",
-] as const;
+// Node 22's process.getBuiltinModule loads fs without a vite-imported
+// specifier, so it works identically in any vitest environment.
+const fs = process.getBuiltinModule("node:fs") as typeof import("node:fs");
+const read = (rel: string) => fs.readFileSync(`src-tauri/src/${rel}`, "utf8");
 
-describe("rust↔frontend contract", () => {
-  it("pin: every command the app invokes is in the known list", async () => {
-    // Render App and Settings through their tests; here we assert the exact
-    // set of command names by scanning a captured transcript.
-    const seen = new Set<string>();
-    mockedInvoke.mockImplementation((cmd: string) => {
-      seen.add(cmd);
-      if (cmd === "get_view") return Promise.resolve(sampleView());
-      if (cmd === "get_settings") return Promise.resolve(sampleSettings());
-      return Promise.resolve(undefined);
-    });
-    const { render } = await import("@testing-library/react");
-    const { default: SettingsPage } = await import("./Settings");
-    render(<App />);
-    render(<SettingsPage />);
-    for (const cmd of seen) {
-      expect(COMMANDS).toContain(cmd);
-    }
-  });
+/** Command names registered in lib.rs's generate_handler! block. The
+ * frontend invokes the bare snake_case tail of each handler path. */
+function rustCommands(): string[] {
+  const block = read("lib.rs").match(/generate_handler!\[([\s\S]*?)\]/)?.[1];
+  if (!block) throw new Error("generate_handler! block not found in src-tauri/src/lib.rs");
+  return [...block.matchAll(/[a-z0-9_]+/g)]
+    .map((m) => m[0])
+    .filter((s) => s !== "generate_handler")
+    .map((s) => s.split("::").pop()!);
+}
 
-  it("get_view returns a StoreView-shaped snapshot", () => {
-    const view = sampleView();
-    assertStoreView(view);
-  });
+/** JSON field names of SettingsPatch in settings.rs. */
+function rustSettingsPatchFields(): string[] {
+  const block = read("settings.rs").match(/pub struct SettingsPatch \{([\s\S]*?)\n\}/)?.[1];
+  if (!block) throw new Error("SettingsPatch struct not found in src-tauri/src/settings.rs");
+  return [...block.matchAll(/pub ([a-z_]+):/g)].map((m) => m[1]);
+}
 
-  it("update_settings uses snake_case fields in the patch", () => {
-    // If Rust renamed one of these, Settings.tsx saves must fail loudly here
-    // instead of silently storing nothing.
-    const patch = {
-      hotkey: "Ctrl+Shift+V",
-      hotkey_prev: "Ctrl+Shift+Left",
-      hotkey_next: "Ctrl+Shift+Right",
-      history_limit: 100,
-      start_minimized: false,
-      move_pasted_to_top: true,
-    };
-    expect(patch).toMatchObject({
-      hotkey: expect.any(String),
-      hotkey_prev: expect.any(String),
-      hotkey_next: expect.any(String),
-      history_limit: expect.any(Number),
-      start_minimized: expect.any(Boolean),
-      move_pasted_to_top: expect.any(Boolean),
-    });
-  });
-
-  it("history item image kind matches the rust variant", () => {
-    const item: HistoryItem = {
-      content: "",
-      kind: { kind: "image", file: "clip.png", width: 640, height: 480 },
-      path: "/storage/clip.png",
-    };
-    const kind = item.kind!;
-    expect(kind.kind).toBe("image");
-    if (kind.kind === "image") {
-      expect(kind.width).toBeGreaterThan(0);
-      expect(kind.height).toBeGreaterThan(0);
-    }
-  });
-});
-
-function sampleView(): StoreView {
+function sampleView() {
   return {
-    store: "history",
+    store: "history" as const,
     items: [{ content: "hello" }],
     selection: 0,
     searching: false,
@@ -113,10 +58,94 @@ function sampleSettings() {
   };
 }
 
-function assertStoreView(v: StoreView) {
-  expect(["history", "favorites"]).toContain(v.store);
-  expect(Array.isArray(v.items)).toBe(true);
-  expect(typeof v.selection).toBe("number");
-  expect(typeof v.searching).toBe("boolean");
-  expect(typeof v.query).toBe("string");
+function stubBackend() {
+  mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+    if (cmd === "get_view") return Promise.resolve(sampleView());
+    if (cmd === "get_settings") return Promise.resolve(sampleSettings());
+    if (cmd === "platform_status") return Promise.resolve({ platform: "linux" });
+    if (cmd === "update_settings") return Promise.resolve(sampleSettings());
+    return Promise.resolve(undefined);
+  });
 }
+
+/** Exercise every invoke surface the UI owns: the bezel key handler, the
+ * poll/event loop, and the settings page (save + update check). Every
+ * command that fires lands in the mock's call log. */
+async function exerciseAllInvokes() {
+  render(<App />);
+  for (const key of ["Escape", "ArrowUp", "ArrowLeft", "Enter", "Tab", "Backspace", "5"]) {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+  }
+
+  render(<SettingsPage />);
+  await userEvent.click(screen.getByText("Save"));
+  await userEvent.click(screen.getByText("Check for updates"));
+
+  cleanup();
+}
+
+/** Commands the UI must reach during the exercise; if a new invoke path
+ * appears in the frontend, add it here so the pin keeps full coverage. */
+const MUST_INVOKE = [
+  "cancel_bezel",
+  "bezel_step",
+  "paste_selected",
+  "bezel_search_toggle",
+  "bezel_search_back",
+  "bezel_jump",
+  "get_view",
+  "platform_status",
+  "get_settings",
+  "update_settings",
+  "check_update",
+];
+
+describe("rust↔frontend contract", () => {
+  it("every command the frontend invokes is registered in rust generate_handler!", async () => {
+    stubBackend();
+    await exerciseAllInvokes();
+
+    const invoked = mockedInvoke.mock.calls.map(([cmd]) => cmd as string);
+    const registered = new Set(rustCommands());
+
+    // the exercise covers the full UI surface — a silent regression here
+    // would turn the pin below into a no-op
+    expect(new Set(MUST_INVOKE.filter((c) => !invoked.includes(c)))).toEqual(
+      new Set(),
+    );
+    for (const cmd of invoked) {
+      expect(
+        registered.has(cmd),
+        `frontend invokes "${cmd}" but rust's generate_handler! doesn't register it`,
+      ).toBe(true);
+    }
+  });
+
+  it("the settings save patch uses SettingsPatch field names from rust", async () => {
+    stubBackend();
+    await exerciseAllInvokes();
+
+    const [cmd, { patch }] = mockedInvoke.mock.calls.find(
+      ([c]) => c === "update_settings",
+    ) as [string, { patch: Record<string, unknown> }];
+
+    expect(cmd).toBe("update_settings");
+    expect(Object.keys(patch).length).toBeGreaterThan(0);
+    const rustFields = new Set(rustSettingsPatchFields());
+    for (const key of Object.keys(patch)) {
+      expect(
+        rustFields.has(key),
+        `frontend patch field "${key}" has no SettingsPatch field in src-tauri/src/settings.rs`,
+      ).toBe(true);
+    }
+  });
+
+  it("get_view snapshot shape matches what App consumes", () => {
+    const view = sampleView();
+    expect(["history", "favorites"]).toContain(view.store);
+    expect(Array.isArray(view.items)).toBe(true);
+    expect(typeof view.selection).toBe("number");
+    expect(typeof view.searching).toBe("boolean");
+    expect(typeof view.query).toBe("string");
+  });
+});

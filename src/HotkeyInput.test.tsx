@@ -108,4 +108,33 @@ describe("HotkeyInput recording", () => {
     expect(onCommit).not.toHaveBeenCalled();
     expect(hotkeyInvokes().at(-1)).toBe("resume_global_hotkeys");
   });
+
+  it("OS key auto-repeat while recording commits once", async () => {
+    const onCommit = vi.fn();
+    render(<HotkeyInput label="Paste hotkey" value="Ctrl+Shift+V" onCommit={onCommit} />);
+    await userEvent.click(pill());
+
+    // first physical press, then OS auto-repeat events
+    for (const repeat of [false, true, true]) {
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "v", ctrlKey: true, shiftKey: true, repeat }),
+        );
+      });
+    }
+
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    expect(hotkeyInvokes().filter((c) => c === "resume_global_hotkeys")).toHaveLength(1);
+  });
+
+  it("a bare letter press does not commit (results must contain a modifier)", async () => {
+    const onCommit = vi.fn();
+    render(<HotkeyInput label="Paste hotkey" value="Ctrl+Shift+V" onCommit={onCommit} />);
+    await userEvent.click(pill());
+
+    key({ key: "q" });
+
+    // describes as "Q" but the pill only commits combos with modifiers
+    expect(onCommit).not.toHaveBeenCalled();
+  });
 });

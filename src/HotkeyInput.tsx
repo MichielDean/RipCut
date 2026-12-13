@@ -47,6 +47,7 @@ export default function HotkeyInput({
     const onKey = (event: KeyboardEvent) => {
       event.preventDefault();
       event.stopPropagation();
+      if (event.repeat) return; // OS key auto-repeat must not re-commit a combo
       if (event.key === "Escape") {
         finish("__cancel__");
         return;

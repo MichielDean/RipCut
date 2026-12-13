@@ -29,6 +29,17 @@ function view(over: Partial<StoreView> = {}): StoreView {
   };
 }
 
+// Full settings shape so the settings-window render never produces a
+// uncontrolled→controlled input warning.
+const fullSettings = {
+  hotkey: "Ctrl+Alt+V",
+  hotkey_prev: "Ctrl+Shift+Left",
+  hotkey_next: "Ctrl+Shift+Right",
+  history_limit: 100,
+  start_minimized: false,
+  move_pasted_to_top: true,
+};
+
 function key(key: string, opts: Partial<KeyboardEventInit> = {}) {
   window.dispatchEvent(
     new KeyboardEvent("keydown", { key, bubbles: true, ...opts }),
@@ -41,7 +52,7 @@ beforeEach(() => {
   latestView = view();
   mockedInvoke.mockReset().mockImplementation((cmd: string) => {
     if (cmd === "get_view") return Promise.resolve(latestView);
-    if (cmd === "get_settings") return Promise.resolve({});
+    if (cmd === "get_settings") return Promise.resolve(fullSettings);
     return Promise.resolve(undefined);
   });
 });
@@ -169,6 +180,15 @@ describe("App rendering", () => {
     expect(mockedConvert).toHaveBeenCalledWith("/storage/c.png");
     expect(img.getAttribute("src")).toBe("/storage/c.png");
     expect(screen.getByText("640×480")).toBeInTheDocument();
+  });
+
+  it("falls back to the text branch when an image item has no path", async () => {
+    latestView = view({
+      items: [{ content: "fallback text", kind: { kind: "image", file: "c.png", width: 640, height: 480 } }],
+    });
+    await renderApp();
+    expect(screen.queryByAltText("clipboard image")).not.toBeInTheDocument();
+    expect(screen.getByText("fallback text")).toBeInTheDocument();
   });
 
   it("tints the bezel in the favorites store", async () => {
