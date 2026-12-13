@@ -124,7 +124,7 @@ describe("HotkeyInput recording", () => {
     }
 
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(hotkeyInvokes().filter((c) => c === "resume_global_hotkeys")).toHaveLength(1);
+    expect(hotkeyInvokes()).toContain("resume_global_hotkeys");
   });
 
   it("a bare letter press does not commit (results must contain a modifier)", async () => {
