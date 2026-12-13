@@ -13,6 +13,13 @@ const DEFAULT_MAX_ITEMS: usize = 100;
 
 pub const DEBUG_LOG_FILE: &str = "ripcut-debug.log";
 
+/// Locks a mutex, recovering from poison: a panic while a lock is held must
+/// not kill the clipboard watcher or the hotkey dispatch threads. The
+/// poisoned-but-consistent store is used as-is.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn debug_file_log(app: &AppHandle, message: &str) {
     use std::io::Write;
 
@@ -320,8 +327,8 @@ impl AppState {
 
     pub fn set_limits(&self, history_limit: usize) {
         let limit = history_limit.max(1);
-        self.history.lock().unwrap().max_items = limit;
-        self.favorites.lock().unwrap().max_items = limit;
+        lock(&self.history).max_items = limit;
+        lock(&self.favorites).max_items = limit;
     }
 
     /// Directory and store-file paths, configured in one call. The ordering
@@ -334,8 +341,8 @@ impl AppState {
             save_dir,
             images_dir,
         } = paths;
-        *self.persist_path.lock().unwrap() = persist_path;
-        *self.save_dir.lock().unwrap() = save_dir;
+        *lock(&self.persist_path) = persist_path;
+        *lock(&self.save_dir) = save_dir;
         self.images.set_dir(images_dir);
     }
 
@@ -344,7 +351,7 @@ impl AppState {
     pub fn clear_history(&self) {
         let mut evicted = Vec::new();
         {
-            let mut history = self.history.lock().unwrap();
+            let mut history = lock(&self.history);
             history.items.iter().for_each(|i| {
                 if let ItemKind::Image { file, .. } = &i.kind {
                     evicted.push(file.clone());
@@ -379,34 +386,28 @@ impl AppState {
     }
 
     fn active(&self) -> Store {
-        *self.active.lock().unwrap()
+        *lock(&self.active)
     }
 
     fn store_of(&self, store: Store) -> StoreGuard<'_> {
         match store {
-            Store::History => self.history.lock().unwrap(),
-            Store::Favorites => self.favorites.lock().unwrap(),
+            Store::History => lock(&self.history),
+            Store::Favorites => lock(&self.favorites),
         }
     }
 
     fn persist(&self) {
-        let path = self.persist_path.lock().unwrap().clone();
+        let path = lock(&self.persist_path).clone();
         let Some(path) = path else {
             return;
         };
         let data = PersistedStores {
-            history: self
-                .history
-                .lock()
-                .unwrap()
+            history: lock(&self.history)
                 .items
                 .iter()
                 .map(PersistedItem::from)
                 .collect(),
-            favorites: self
-                .favorites
-                .lock()
-                .unwrap()
+            favorites: lock(&self.favorites)
                 .items
                 .iter()
                 .map(PersistedItem::from)
@@ -422,7 +423,7 @@ impl AppState {
     }
 
     pub fn load_persisted(&self) {
-        let path = self.persist_path.lock().unwrap().clone();
+        let path = lock(&self.persist_path).clone();
         let Some(path) = path else {
             return;
         };
@@ -433,16 +434,12 @@ impl AppState {
             return;
         };
         for persisted in data.favorites.into_iter().rev() {
-            self.favorites
-                .lock()
-                .unwrap()
+            lock(&self.favorites)
                 .items
                 .push_front(self.hydrate_image_path(HistoryItem::from(persisted)));
         }
         for persisted in data.history.into_iter().rev() {
-            self.history
-                .lock()
-                .unwrap()
+            lock(&self.history)
                 .items
                 .push_front(self.hydrate_image_path(HistoryItem::from(persisted)));
         }
@@ -458,12 +455,10 @@ impl AppState {
 
     /// The image files both stores name: the reference set the cache GCs against.
     fn referenced_image_files(&self) -> HashSet<String> {
-        self.history
-            .lock()
-            .unwrap()
+        lock(&self.history)
             .items
             .iter()
-            .chain(self.favorites.lock().unwrap().items.iter())
+            .chain(lock(&self.favorites).items.iter())
             .filter_map(|i| match &i.kind {
                 ItemKind::Image { file, .. } => Some(file.clone()),
                 ItemKind::Text => None,
@@ -561,7 +556,7 @@ impl AppState {
     }
 
     fn is_searching(&self) -> bool {
-        self.search.lock().unwrap().active
+        lock(&self.search).active
     }
 
     /// Move the search selection by one within the filtered matches,
@@ -571,21 +566,21 @@ impl AppState {
         if len == 0 {
             return;
         }
-        let mut search = self.search.lock().unwrap();
+        let mut search = lock(&self.search);
         search.selection = (search.selection as isize + delta).rem_euclid(len as isize) as usize;
     }
 
     /// Set the search selection, clamped into the filtered matches.
     fn search_clamp(&self, position: usize) {
         let len = self.view().items.len();
-        self.search.lock().unwrap().selection = position.min(len.saturating_sub(1));
+        lock(&self.search).selection = position.min(len.saturating_sub(1));
     }
 
     /// Toggle which store the bezel walks through; clears the search, since
     /// matches from the other store would be confusing mid-search.
     pub fn toggle_store(&self) -> StoreView {
-        *self.active.lock().unwrap() = self.active().opposite();
-        self.search.lock().unwrap().query.clear();
+        *lock(&self.active) = self.active().opposite();
+        lock(&self.search).query.clear();
         self.view()
     }
 
@@ -609,7 +604,7 @@ impl AppState {
     pub fn save_selected_to_file(&self, delete_after: bool) -> Option<PathBuf> {
         let active = self.active();
         let item = self.search_selected_item()?;
-        let dir = self.save_dir.lock().unwrap().clone()?;
+        let dir = lock(&self.save_dir).clone()?;
         let path = match &item.kind {
             ItemKind::Text => crate::clippings::save_text(&dir, &item.content),
             ItemKind::Image { file, .. } => {
@@ -637,7 +632,7 @@ impl AppState {
 
     /// Exit search mode and reset the query (called after a paste completes).
     pub fn clear_search(&self) {
-        let mut search = self.search.lock().unwrap();
+        let mut search = lock(&self.search);
         search.active = false;
         search.query.clear();
         search.selection = 0;
@@ -645,7 +640,7 @@ impl AppState {
 
     /// Tab toggles search mode.
     pub fn toggle_search(&self) -> StoreView {
-        let mut search = self.search.lock().unwrap();
+        let mut search = lock(&self.search);
         search.active = !search.active;
         search.query.clear();
         search.selection = 0;
@@ -654,7 +649,7 @@ impl AppState {
     }
 
     pub fn push_search_char(&self, ch: char) -> StoreView {
-        let mut search = self.search.lock().unwrap();
+        let mut search = lock(&self.search);
         search.query.push(ch);
         search.selection = 0;
         drop(search);
@@ -662,7 +657,7 @@ impl AppState {
     }
 
     pub fn pop_search_char(&self) -> StoreView {
-        let mut search = self.search.lock().unwrap();
+        let mut search = lock(&self.search);
         search.query.pop();
         search.selection = 0;
         drop(search);
@@ -677,7 +672,7 @@ impl AppState {
 
     fn reclamp_selection(&self) {
         if self.is_searching() {
-            let selection = self.search.lock().unwrap().selection;
+            let selection = lock(&self.search).selection;
             self.search_clamp(selection);
         }
     }
@@ -693,7 +688,7 @@ impl AppState {
     }
 
     fn view_for(&self, active: Store) -> StoreView {
-        let search = self.search.lock().unwrap();
+        let search = lock(&self.search);
         let store = self.store_of(active);
         // Searching clamps the search selection; idle browsing clamps the
         // store selection. The view struct is otherwise identical.

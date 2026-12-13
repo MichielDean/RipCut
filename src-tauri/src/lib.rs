@@ -376,7 +376,7 @@ fn spawn_paste_bridge(
 ) {
     let app_handle = app.handle().clone();
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    *paste_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    *crate::state::lock(paste_tx) = Some(tx);
 
     std::thread::spawn(move || {
         while rx.recv().is_ok() {

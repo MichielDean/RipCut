@@ -33,7 +33,7 @@ where
 {
     let actions = {
         let router = app.state::<crate::RouterCell>();
-        let mut core = router.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut core = crate::state::lock(&router.0);
         route(&mut core)
     };
     // Execute with the core lock released: the executor touches the window
@@ -140,13 +140,10 @@ fn hide_main_window(app: &tauri::AppHandle<tauri::Wry>) {
 /// (ADR 0001) holds regardless of origin: chord release, webview Enter,
 /// or the e2e release dispatch.
 pub(crate) fn request_paste(app: &tauri::AppHandle<tauri::Wry>) {
-    app.state::<crate::RouterCell>()
-        .0
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
+    crate::state::lock(&app.state::<crate::RouterCell>().0)
         .disarm();
     let paste_tx = app.state::<crate::PasteTx>().0.clone();
-    let tx = paste_tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let tx = crate::state::lock(&paste_tx).clone();
     match tx {
         Some(tx) => {
             let _ = tx.send(());
