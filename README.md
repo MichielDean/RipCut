@@ -16,33 +16,38 @@ A cross-platform clipboard manager in [Flycut](https://github.com/Termit/Flycut)
 
 ---
 
-## The interaction (the reason this exists)
+## Install
+
+Download the installer for your platform from the
+[releases page](https://github.com/MichielDean/RipCut/releases):
+
+- **macOS:** open the `.dmg`, drag RipCut to Applications. Grant Accessibility
+  permission when prompted — it is needed to paste into other apps. The
+  installer is self-signed, so Gatekeeper asks you to confirm the first launch
+  (right-click → Open, or allow it in System Settings → Privacy & Security).
+- **Windows:** run the `.exe` setup (an `.msi` is also available). SmartScreen
+  may warn on first run — choose "More info" → "Run anyway".
+- **Linux:** install the `.deb` package, or run the `.AppImage`.
+  See Platform notes below for X11 vs Wayland behavior.
+
+## Update
+
+The app self-updates: tray icon → Settings → **Check for updates** downloads
+the newest release, verifies its signature, and installs it. You can also just
+grab the latest installer from the releases page.
+
+## Use it
 
 - Normal <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd> works exactly like always.
-- **Hold** <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd> and **tap** <kbd>V</kbd> → a semi-transparent bezel appears with the newest clipboard item selected.
+- **Hold** <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd> and **tap** <kbd>V</kbd> → a
+  semi-transparent bezel appears with the newest clipboard item selected.
 - Tap <kbd>V</kbd> again (still holding the chord) → step back one position.
 - **Release** the modifiers → the selected item pastes into the app you were in.
-- <kbd>1</kbd>–<kbd>9</kbd>/<kbd>0</kbd> jump to that history position while the bezel is open.
-- <kbd>Esc</kbd> cancels.
 
-## Status
+Copy anything to your clipboard (text) and it lands in the history
+automatically. History and favorites survive restarts.
 
-- [x] Cycling chord (global shortcut → show/cycle, modifier release → paste)
-- [x] Bezel UI (translucent, blurred, highlighted selection, yellow tint for favorites)
-- [x] Background clipboard watcher with dedupe (text)
-- [x] **Configurable hotkey** — settings JSON at the app config dir (`hotkey` field, e.g. `"Ctrl+Alt+B"`); change takes effect live via the settings command
-- [x] **Favorites store** — `F` switches store in the bezel, `Shift+F` moves the displayed item to favorites (Flycut parity)
-- [x] **Save to file** — `S` writes the displayed item to `~/Desktop/Clipping <timestamp>.txt`; `Shift+S` also removes it from the store
-- [x] **Persistence** — history + favorites survive restarts (JSON in the app data dir)
-- [x] Number keys 1–9/0 jump to a position; Esc cancels
-- [x] **Preferences window** — press-to-record hotkey inputs (separate main, prev, next chord strings), move-pasted-to-top toggle, live-apply
-- [ ] Image / file capture, rich-format restore
-- [x] Wayland fallback paths (portal global shortcuts; paste via ydotool/wtype on Wayland, enigo on X11 — see Platform notes)
-- [ ] macOS/Windows smoke tests (compiled and unit-tested on Linux; needs hands-on runs)
-- [ ] Distribution signing and notarization (releases are self-signed; Gatekeeper/SmartScreen warn on first run)
-- [x] In-app updates and system tray
-
-## The bezel keys
+### Bezel keys
 
 | Key | Action |
 |---|---|
@@ -56,38 +61,12 @@ A cross-platform clipboard manager in [Flycut](https://github.com/Termit/Flycut)
 | <kbd>Shift</kbd>+<kbd>S</kbd> | same + remove from store |
 | <kbd>Esc</kbd> | cancel |
 
-## Releases
+### Settings
 
-Installers for macOS, Windows and Linux are on the
-[releases page](https://github.com/MichielDean/RipCut/releases). Installed
-apps self-update: Settings → **Check for updates** pulls the newest release,
-verifies its signature, and installs it.
-
-## Development
-
-The frontend is embedded into the binary (`custom-protocol` is always on), so
-the dev loop is build the frontend, then run the Rust shell:
-
-```sh
-npm run build
-cd src-tauri && cargo run --release
-npx tauri icon icon.png   # regenerate platform icons after changing icon.png
-```
-
-All suites run in GitHub Actions on every push/PR. `pipeline.yml` runs the
-rust tests plus the headless selftest and a debug build per OS; the `e2e`
-job runs the full-chain end-to-end suite on a real session for each of the
-three platforms (`scripts/e2e/` — real system clipboard, real injected
-keystrokes, assertions read from the app's own on-disk store and a real
-foreground paste target, with screenshots at the bezel beats); the results
-render into the run summary. `cargo test` and the selftest are still fine
-for a quick local check.
-
-Rust unit tests:
-
-```sh
-cd src-tauri && cargo test
-```
+A preferences window is available from the tray icon: press-to-record hotkey
+inputs (separate main, prev, next chord strings), a move-pasted-to-top toggle,
+and live-apply of changes. The hotkey also lives in the settings JSON in the
+app config dir (`hotkey` field, e.g. `"Ctrl+Alt+B"`).
 
 ## Platform notes
 
@@ -102,6 +81,22 @@ cd src-tauri && cargo test
   backend is live. Paste injection tries `ydotool` (needs `ydotoold` running
   with uinput access), then `wtype` (wlroots compositors), then the XWayland
   enigo path; with none available the clipboard write still happens and the
-  bezel says so — a manual Ctrl+V completes the paste. Known limitations: the
-  portal requires a desktop that implements the interface, and ydotool/wtype
-  are user-level helpers the OS does not ship by default.
+  bezel says so — a manual Ctrl+V completes the paste.
+
+## Development
+
+The frontend is embedded into the binary (`custom-protocol` is always on), so
+the dev loop is build the frontend, then run the Rust shell:
+
+```sh
+npm run build
+cd src-tauri && cargo run --release
+npx tauri icon icon.png   # regenerate platform icons after changing icon.png
+```
+
+All suites run in GitHub Actions on every push/PR. `cargo test` and the
+headless selftest are fine for a quick local check:
+
+```sh
+cd src-tauri && cargo test
+```
