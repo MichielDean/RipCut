@@ -287,6 +287,67 @@ pub struct AppStatePaths {
     pub images_dir: Option<PathBuf>,
 }
 
+#[cfg(test)]
+pub mod testutil {
+    //! Shared test scaffolding: per-test temp dirs, state path builders, and
+    //! one fake RGBA pattern for the image paths.
+    use super::AppStatePaths;
+    use std::path::{Path, PathBuf};
+
+    /// A fresh per-test temp dir keyed by label and process id; an existing
+    /// tree is cleared so tests always start empty.
+    pub fn temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ripcut-{label}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Removes a test temp tree, tolerating absence.
+    pub fn clean(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The stores.json persist path builder.
+    pub fn persist(path: &Path) -> AppStatePaths {
+        AppStatePaths {
+            persist_path: Some(path.to_path_buf()),
+            ..Default::default()
+        }
+    }
+
+    /// The images-dir builder (captured PNGs land here).
+    pub fn images(dir: &Path) -> AppStatePaths {
+        AppStatePaths {
+            images_dir: Some(dir.to_path_buf()),
+            ..Default::default()
+        }
+    }
+
+    /// The save-dir builder (clipping exports land here).
+    pub fn save(dir: &Path) -> AppStatePaths {
+        AppStatePaths {
+            save_dir: Some(dir.to_path_buf()),
+            ..Default::default()
+        }
+    }
+
+    impl AppStatePaths {
+        pub fn with_images(self, dir: &Path) -> Self {
+            Self {
+                images_dir: Some(dir.to_path_buf()),
+                ..self
+            }
+        }
+    }
+
+    /// A simple 2x2 RGBA pattern (four distinct colors): the canonical fake
+    /// image fixture for every capture test.
+    pub fn fake_rgba() -> Vec<u8> {
+        vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255]
+    }
+}
+
 pub struct AppState {
     images: crate::imagestore::ImageCache,
     history: Mutex<StoreState>,
@@ -864,23 +925,16 @@ mod tests {
 
     #[test]
     fn a_mutation_persists_without_the_caller_calling_persist() {
-        let dir = std::env::temp_dir().join(format!("ripcut-autop-{}", std::process::id()));
+        let dir = testutil::temp_dir("autop");
         let path = dir.join("stores.json");
-        let _ = std::fs::remove_file(&path);
-
+        
         let s = state();
-        s.configure(AppStatePaths {
-            persist_path: Some(path.clone()),
-            ..Default::default()
-        });
+        s.configure(testutil::persist(&path));
         s.push_history("auto".into());
         // a fresh store on the same file sees the mutation: persistence happened
         // inside push_history, not because any caller called persist
         let s2 = state();
-        s2.configure(AppStatePaths {
-            persist_path: Some(path.clone()),
-            ..Default::default()
-        });
+        s2.configure(testutil::persist(&path));
         s2.load_persisted();
         let restored: Vec<String> = s2
             .view_items_of(Store::History)
@@ -888,20 +942,16 @@ mod tests {
             .map(|i| i.content.clone())
             .collect();
         assert_eq!(restored, vec!["auto"]);
-        let _ = std::fs::remove_dir_all(&dir);
+        testutil::clean(&dir);
     }
 
     #[test]
     fn persistence_round_trips_both_stores() {
-        let dir = std::env::temp_dir().join(format!("ripcut-test-{}", std::process::id()));
+        let dir = testutil::temp_dir("test");
         let path = dir.join("stores.json");
-        let _ = std::fs::remove_file(&path);
-
+        
         let s = state();
-        s.configure(AppStatePaths {
-            persist_path: Some(path.clone()),
-            ..Default::default()
-        });
+        s.configure(testutil::persist(&path));
         s.push_history("h1".into());
         s.push_history("h2".into());
         s.store_of(Store::Favorites)
@@ -909,10 +959,7 @@ mod tests {
         s.persist();
 
         let s2 = state();
-        s2.configure(AppStatePaths {
-            persist_path: Some(path.clone()),
-            ..Default::default()
-        });
+        s2.configure(testutil::persist(&path));
         s2.load_persisted();
         let restored: Vec<String> = s2
             .view_items_of(Store::History)
@@ -927,7 +974,7 @@ mod tests {
             .collect();
         assert_eq!(favs, vec!["fav1"]);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        testutil::clean(&dir);
     }
 
     #[test]
@@ -979,38 +1026,24 @@ mod tests {
 
     #[test]
     fn save_to_file_writes_selected_content() {
-        let dir = std::env::temp_dir().join(format!("ripcut-save-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = testutil::temp_dir("save");
         let s = state();
-        s.configure(AppStatePaths {
-            save_dir: Some(dir.clone()),
-            ..Default::default()
-        });
+        s.configure(testutil::save(&dir));
         s.push_history("clipping body".into());
         let path = s.save_selected_to_file(false).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "clipping body");
         // still in history when delete_after is false
         assert_eq!(s.view().items.len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn fake_rgba() -> Vec<u8> {
-        // A simple 2x2 RGBA pattern (four distinct colors).
-        vec![
-            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
-        ]
+        testutil::clean(&dir);
     }
 
     #[test]
     fn capture_image_writes_png_and_round_trips_identity() {
-        let dir = std::env::temp_dir().join(format!("ripcut-img-{}", std::process::id()));
+        let dir = testutil::temp_dir("img");
         let s = state();
-        s.configure(AppStatePaths {
-            images_dir: Some(dir.clone()),
-            ..Default::default()
-        });
+        s.configure(testutil::images(&dir));
 
-        let item = s.capture_image(fake_rgba(), 2, 2).unwrap();
+        let item = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         let (file, width, height) = match &item.kind {
             ItemKind::Image {
                 file,
@@ -1035,7 +1068,7 @@ mod tests {
         assert_eq!((decoded.width(), decoded.height()), (width, height));
 
         // identical pixels: same hash, same entry (deduped via content)
-        let again = s.capture_image(fake_rgba(), 2, 2).unwrap();
+        let again = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         assert_eq!(again.content, item.content);
 
         // empty pixels refused
@@ -1046,33 +1079,24 @@ mod tests {
         assert!(!s.view_items_of(Store::History).is_empty());
         assert!(s.selected_item().unwrap().path.is_some());
 
-        let _ = std::fs::remove_dir_all(&dir);
+        testutil::clean(&dir);
     }
 
     #[test]
     fn image_items_persist_via_hash_references() {
-        let dir = std::env::temp_dir().join(format!("ripcut-imgp-{}", std::process::id()));
+        let dir = testutil::temp_dir("imgp");
         let images = dir.join("images");
-        std::fs::create_dir_all(&images).unwrap();
-        let path = dir.join("stores.json");
+                let path = dir.join("stores.json");
 
         let s = state();
-        s.configure(AppStatePaths {
-            persist_path: Some(path.clone()),
-            images_dir: Some(images.clone()),
-            ..Default::default()
-        });
-        let item = s.capture_image(fake_rgba(), 2, 2).unwrap();
+        s.configure(testutil::persist(&path).with_images(&images));
+        let item = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         s.push_item(HistoryItem::text("before".into()));
         s.push_item(item);
         s.persist();
 
         let s2 = state();
-        s2.configure(AppStatePaths {
-            persist_path: Some(path.clone()),
-            images_dir: Some(images.clone()),
-            ..Default::default()
-        });
+        s2.configure(testutil::persist(&path).with_images(&images));
         s2.load_persisted();
         let items = s2.view_items_of(Store::History);
         assert_eq!(items.len(), 2);
@@ -1096,32 +1120,26 @@ mod tests {
         let legacy = dir.join("legacy.json");
         std::fs::write(&legacy, r#"{"history":["old text"],"favorites":[]}"#).unwrap();
         let s3 = state();
-        s3.configure(AppStatePaths {
-            persist_path: Some(legacy.clone()),
-            ..Default::default()
-        });
+        s3.configure(testutil::persist(&legacy));
         s3.load_persisted();
         assert_eq!(s3.view_items_of(Store::History)[0].content, "old text");
         assert!(s3.view_items_of(Store::History)[0].is_text());
 
-        let _ = std::fs::remove_dir_all(&dir);
+        testutil::clean(&dir);
     }
 
     #[test]
     fn evicted_and_deleted_clips_release_their_png_files() {
-        let dir = std::env::temp_dir().join(format!("ripcut-prune-{}", std::process::id()));
+        let dir = testutil::temp_dir("prune");
         let images = dir.join("images");
         let s = state();
-        s.configure(AppStatePaths {
-            images_dir: Some(images.clone()),
-            ..Default::default()
-        });
+        s.configure(testutil::images(&images));
 
         // capture→push in order, like the watcher does
-        let a = s.capture_image(fake_rgba(), 2, 2).unwrap();
+        let a = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         s.push_item(a);
         let b = s
-            .capture_image(fake_rgba().iter().map(|&c| c ^ 0xff).collect(), 2, 2)
+            .capture_image(testutil::fake_rgba().iter().map(|&c| c ^ 0xff).collect(), 2, 2)
             .unwrap();
         let file_b = match &b.kind {
             ItemKind::Image { file, .. } => file.clone(),
@@ -1161,17 +1179,10 @@ mod tests {
         std::fs::write(&orphan, b"not an image").unwrap();
         std::fs::write(images.join("0123456789abcdef.part"), b"x").unwrap();
         let path = dir.join("stores.json");
-        s.configure(AppStatePaths {
-            persist_path: Some(path.clone()),
-            ..Default::default()
-        });
+        s.configure(testutil::persist(&path));
         s.persist();
         let s2 = state();
-        s2.configure(AppStatePaths {
-            persist_path: Some(path.clone()),
-            images_dir: Some(images.clone()),
-            ..Default::default()
-        });
+        s2.configure(testutil::persist(&path).with_images(&images));
         s2.load_persisted();
         assert!(!orphan.exists(), "orphan png pruned at load");
         assert!(!images.join("0123456789abcdef.part").exists());
@@ -1181,7 +1192,7 @@ mod tests {
         let stored = std::fs::read_to_string(path).unwrap();
         assert!(stored.len() < 500, "store stays small: paths only");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        testutil::clean(&dir);
     }
 
     fn exists_in(dir: &std::path::Path, name: &str) -> bool {
@@ -1190,17 +1201,14 @@ mod tests {
 
     #[test]
     fn evicted_history_entries_prune_when_not_favorited() {
-        let dir = std::env::temp_dir().join(format!("ripcut-evict-{}", std::process::id()));
+        let dir = testutil::temp_dir("evict");
         let images = dir.join("images");
         let s = AppState::with_limits(1);
-        s.configure(AppStatePaths {
-            images_dir: Some(images.clone()),
-            ..Default::default()
-        });
+        s.configure(testutil::images(&images));
 
-        let a = s.capture_image(fake_rgba(), 2, 2).unwrap();
+        let a = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         let b = s
-            .capture_image(fake_rgba().iter().map(|&b| b ^ 0xff).collect(), 2, 2)
+            .capture_image(testutil::fake_rgba().iter().map(|&b| b ^ 0xff).collect(), 2, 2)
             .unwrap();
         let file_a = match &a.kind {
             ItemKind::Image { file, .. } => file.clone(),
@@ -1211,17 +1219,14 @@ mod tests {
         assert!(!exists_in(&images, &file_a), "evicted image file pruned");
         assert_eq!(std::fs::read_dir(&images).unwrap().count(), 1);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        testutil::clean(&dir);
     }
 
     #[test]
     fn search_skips_image_items() {
         let s = state();
         s.push_history("alpha".into());
-        s.configure(AppStatePaths {
-            images_dir: Some(std::env::temp_dir().join("nonexistent")),
-            ..Default::default()
-        });
+        s.configure(testutil::images(&std::env::temp_dir().join("nonexistent")));
         let image_item = HistoryItem {
             content: "img-hash".into(),
             kind: ItemKind::Image {
@@ -1323,10 +1328,7 @@ mod tests {
     fn empty_query_search_shows_image_items() {
         let s = state();
         s.push_history("alpha".into());
-        s.configure(AppStatePaths {
-            images_dir: Some(std::env::temp_dir().join("nonexistent")),
-            ..Default::default()
-        });
+        s.configure(testutil::images(&std::env::temp_dir().join("nonexistent")));
         let image_item = HistoryItem {
             content: "img-hash".into(),
             kind: ItemKind::Image {
@@ -1348,16 +1350,11 @@ mod tests {
 
     #[test]
     fn save_to_file_copies_image_clips_as_png() {
-        let dir = std::env::temp_dir().join(format!("ripcut-imgsave-{}", std::process::id()));
+        let dir = testutil::temp_dir("imgsave");
         let images = dir.join("images");
-        std::fs::create_dir_all(&images).unwrap();
-        let s = state();
-        s.configure(AppStatePaths {
-            save_dir: Some(dir.clone()),
-            images_dir: Some(images.clone()),
-            ..Default::default()
-        });
-        let item = s.capture_image(fake_rgba(), 2, 2).unwrap();
+                let s = state();
+        s.configure(testutil::save(&dir).with_images(&images));
+        let item = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         s.push_item(item);
         let saved = s.save_selected_to_file(false).unwrap();
         assert!(saved.to_string_lossy().ends_with(".png"));
@@ -1368,6 +1365,6 @@ mod tests {
             .starts_with("Clipping "));
         assert_eq!(image::open(&saved).unwrap().width(), 2);
 
-        let _ = std::fs::remove_dir_all(&dir);
+        testutil::clean(&dir);
     }
 }
