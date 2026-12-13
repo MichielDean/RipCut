@@ -11,6 +11,7 @@
 //!   Shift+S                    → same, and remove it from the store ("save & delete")
 //!   Esc                        → cancel
 
+mod capture;
 #[cfg(target_os = "windows")]
 #[path = "keyhook.rs"]
 mod keyhook;
@@ -306,24 +307,24 @@ pub fn run() {
 
             log::info!("settings loaded: hotkey={:?} history-limit={}", hotkey_desc, settings.history_limit);
 
-            // State wiring: history limit, persistence, clipping dir
+            // State wiring: history limit, paths, persistence
             {
                 let state: tauri::State<AppState> = app.state();
                 state.set_limits(settings.history_limit);
-                if let Some(path) = settings::images_path(&app_handle) {
-                    state.set_images_dir(path);
-                }
                 let shots_mode =
                     std::env::args().any(|arg| arg == "--shots" || arg.starts_with("--shots="));
                 // Shots mode runs on deterministic sample content only: real
                 // stores stay untouched (nothing is loaded or persisted).
-                if !shots_mode {
-                    if let Some(path) = settings::stores_path(&app_handle) {
-                        state.set_persist_path(path);
-                        state.load_persisted();
-                    }
+                let persist_path =
+                    if shots_mode { None } else { settings::stores_path(&app_handle) };
+                state.configure(state::AppStatePaths {
+                    persist_path: persist_path.clone(),
+                    save_dir: Some(settings::clipping_dir()),
+                    images_dir: settings::images_path(&app_handle),
+                });
+                if !shots_mode && persist_path.is_some() {
+                    state.load_persisted();
                 }
-                state.set_save_dir(settings::clipping_dir());
             }
 
             // Daemon/hook key stream -> the key router. Every dispatch
@@ -634,7 +635,7 @@ pub fn run() {
             {
                 let app_handle = app_handle.clone();
                 std::thread::spawn(move || {
-                    state::watch_clipboard(app_handle, VIEW_EVENT);
+                    capture::run(app_handle, VIEW_EVENT);
                 });
             }
 

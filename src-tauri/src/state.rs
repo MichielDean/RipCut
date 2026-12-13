@@ -6,12 +6,10 @@ use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 const DEFAULT_MAX_ITEMS: usize = 100;
-const POLL_INTERVAL: Duration = Duration::from_millis(400);
 
 pub const DEBUG_LOG_FILE: &str = "ripcut-debug.log";
 
@@ -76,8 +74,9 @@ impl HistoryItem {
 }
 
 /// FNV-1a (64-bit) of the raw RGB(A) bytes: the image content key. Cheap,
-/// dependency-free, stable across runs.
-fn fnv1a_hex(bytes: &[u8]) -> String {
+/// dependency-free, stable across runs. Shared with the capture watcher,
+/// which signatures image reads by their pixel hash.
+pub(crate) fn fnv1a_hex(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in bytes {
         hash ^= byte as u64;
@@ -283,6 +282,16 @@ impl StoreState {
     }
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct AppStatePaths {
+    /// stores.json location; None keeps persistence off (e.g. shots mode).
+    pub persist_path: Option<PathBuf>,
+    /// Clipping save directory.
+    pub save_dir: Option<PathBuf>,
+    /// Directory holding captured PNGs (app data "images").
+    pub images_dir: Option<PathBuf>,
+}
+
 pub struct AppState {
     history: Mutex<StoreState>,
     favorites: Mutex<StoreState>,
@@ -335,6 +344,21 @@ impl AppState {
         self.favorites.lock().unwrap().max_items = limit;
     }
 
+    /// Directory and store-file paths, configured in one call. The ordering
+    /// constraint — images_dir known before load_persisted hydrates image
+    /// paths — is enforced here by setting all fields atomically: callers
+    /// pass the paths they know and load afterwards.
+    pub fn configure(&self, paths: AppStatePaths) {
+        let AppStatePaths {
+            persist_path,
+            save_dir,
+            images_dir,
+        } = paths;
+        *self.persist_path.lock().unwrap() = persist_path;
+        *self.save_dir.lock().unwrap() = save_dir;
+        *self.images_dir.lock().unwrap() = images_dir;
+    }
+
     /// Clear the main history store (favorites stay, like Flycut). Image
     /// files whose only references lived in history are released on disk.
     pub fn clear_history(&self) {
@@ -351,19 +375,6 @@ impl AppState {
         }
         self.delete_unreferenced_images(evicted);
         self.persist();
-    }
-
-    pub fn set_persist_path(&self, path: PathBuf) {
-        *self.persist_path.lock().unwrap() = Some(path);
-    }
-
-    pub fn set_save_dir(&self, dir: PathBuf) {
-        *self.save_dir.lock().unwrap() = Some(dir);
-    }
-
-    /// Directory holding captured PNGs (app data "images"). Set once at setup.
-    pub fn set_images_dir(&self, dir: PathBuf) {
-        *self.images_dir.lock().unwrap() = Some(dir);
     }
 
     /// Directory holding the `<hash>.png` file for an image kind.
@@ -842,224 +853,9 @@ pub fn get_view(state: tauri::State<AppState>) -> StoreView {
 // live in the executor so the webview path and the key-stream path stay
 // identical by construction.
 
-/// macOS pasteboard privacy gate (macOS 15.4+): the system gates
-/// programmatic general-pasteboard reads behind a per-app access behavior
-/// (System Settings → Privacy & Security → Paste from Other Apps). The
-/// first programmatic read under the gate triggers the system consent
-/// alert; reads fail until the user allows access. Raw integer meanings
-/// per AppKit's `NSPasteboardAccessBehavior`: 0 default (behaves like ask
-/// on the general pasteboard), 1 ask, 2 always allow, 3 always deny.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
-pub(crate) enum PasteboardAccess {
-    /// Programmatic reads succeed without notification (always allow, or
-    /// a pre-15.4 macOS with no gate).
-    Granted,
-    /// The gate will show the consent alert on the next programmatic read;
-    /// reads fail until the user allows access, then capture resumes.
-    Ask,
-    /// The user denied programmatic access in System Settings: every read
-    /// fails, so capture degrades to idle until access is re-enabled.
-    Denied,
-}
-
-#[allow(dead_code)]
-pub(crate) fn pasteboard_access_from_behavior(raw: i64) -> PasteboardAccess {
-    match raw {
-        2 => PasteboardAccess::Granted,
-        3 => PasteboardAccess::Denied,
-        _ => PasteboardAccess::Ask,
-    }
-}
-
-/// Current gate state of the general pasteboard. Probes for the
-/// `accessBehavior` selector first: it exists only on macOS 15.4+, and
-/// messaging a missing selector would raise on older systems.
-#[cfg(target_os = "macos")]
-pub(crate) fn pasteboard_access() -> PasteboardAccess {
-    use objc2::runtime::NSObjectProtocol;
-    use objc2::sel;
-    use objc2_app_kit::NSPasteboard;
-
-    let pasteboard = NSPasteboard::generalPasteboard();
-    if !pasteboard.respondsToSelector(sel!(accessBehavior)) {
-        return PasteboardAccess::Granted;
-    }
-    pasteboard_access_from_behavior(pasteboard.accessBehavior().0 as i64)
-}
-
-/// Record the gate state across watcher cycles, logging each transition
-/// once, and report whether raw pasteboard read attempts should run under
-/// the current behavior. The consent alert itself is triggered by the
-/// watcher's ordinary first read while the behavior is ask/default —
-/// there is no separate request-access API (Apple: FB17587626) — so
-/// logging here is what the user-visible flow ties to: macOS shows the
-/// alert once at launch, and capture resumes if the user allows it.
-#[cfg(target_os = "macos")]
-pub(crate) fn gate_note(gate: &mut Option<PasteboardAccess>) -> bool {
-    let access = pasteboard_access();
-    if *gate != Some(access) {
-        *gate = Some(access);
-        match access {
-            PasteboardAccess::Granted => log::info!("pasteboard access granted"),
-            PasteboardAccess::Ask => log::info!(
-                "pasteboard privacy gate active: macOS will ask to allow clipboard access on the next capture; capture resumes if the user allows it"
-            ),
-            PasteboardAccess::Denied => log::warn!(
-                "pasteboard access denied: System Settings → Privacy & Security → Paste from Other Apps; clipboard capture paused until access is granted"
-            ),
-        }
-    }
-    !matches!(access, PasteboardAccess::Denied)
-}
-
-/// Raw macOS pasteboard image flavors: arboard reads only public.tiff;
-/// GUI launch sessions can come up empty there while the server still
-/// serves public.png or the legacy NeXT TIFF flavor. Returns
-/// (width, height, rgba) decoded from the first readable flavor.
-#[cfg(target_os = "macos")]
-fn pasteboard_image_raw() -> Option<(u32, u32, Vec<u8>)> {
-    use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
-    use objc2_foundation::NSString;
-    use std::io::Cursor;
-
-    let pasteboard = NSPasteboard::generalPasteboard();
-    for data_type in [
-        unsafe { NSPasteboardTypeTIFF },
-        unsafe { NSPasteboardTypePNG },
-        &NSString::from_str("NeXT TIFF v4.0 pasteboard type"),
-    ] {
-        let Some(data) = pasteboard.dataForType(data_type) else {
-            continue;
-        };
-        let bytes = data.to_vec();
-        let Ok(reader) = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format() else {
-            continue;
-        };
-        let Ok(decoded) = reader.decode() else {
-            continue;
-        };
-        let rgba = decoded.into_rgba8();
-        return Some((rgba.width(), rgba.height(), rgba.into_raw()));
-    }
-    None
-}
-
-/// Poll the clipboard for new text and image entries, deduplicating by
-/// content (text by itself, images by their pixel hash). Self-capture of
-/// this app's own pastes is skipped for both kinds.
-pub fn watch_clipboard(app: AppHandle, event_name: &str) {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-
-    log::info!("clipboard watcher online");
-    let mut last: Option<String> = None;
-    // Pasteboard privacy-gate state (macOS): None until the first probe.
-    #[cfg(target_os = "macos")]
-    let mut gate: Option<PasteboardAccess> = None;
-    // Probe once at startup so the gate state is visible in the log
-    // before the first capture cycle decides whether to attempt reads.
-    #[cfg(target_os = "macos")]
-    {
-        let _ = gate_note(&mut gate);
-    }
-    loop {
-        match app.clipboard().read_text() {
-            Ok(current) => {
-                let text = current.trim().to_string();
-                let changed = last.as_ref() != Some(&text);
-                if changed {
-                    log::debug!("watcher read: {} bytes", text.len());
-                    let state: tauri::State<AppState> = app.state();
-                    if !state.is_recent_self_paste(&text)
-                        && !text.trim().is_empty()
-                        && state.push_history(text.clone())
-                    {
-                        log::info!("captured clip ({} bytes)", text.len());
-                        let _ = app.emit(event_name, state.view());
-                    }
-                }
-                last = Some(text);
-            }
-            Err(text_error) => {
-                // macOS privacy gate: a denied behavior fails both reads,
-                // so the gate decides whether image attempts are worth it.
-                #[cfg(target_os = "macos")]
-                let attempt_image = gate_note(&mut gate);
-                match app.clipboard().read_image() {
-                    Ok(image) => {
-                        let (width, height) = (image.width(), image.height());
-                        let rgba = image.rgba().to_vec();
-                        let sig = fnv1a_hex(&rgba);
-                        last = Some(sig.clone());
-                        let state: tauri::State<AppState> = app.state();
-                        if rgba.is_empty() || state.is_recent_self_paste(&sig) {
-                            continue;
-                        }
-                        if let Some(item) = state.capture_image(rgba, width, height) {
-                            if state.push_item(item) {
-                                log::info!("captured image ({width}x{height})");
-                                let _ = app.emit(event_name, state.view());
-                            }
-                        } else {
-                            log::error!("image capture failed ({width}x{height})");
-                        }
-                    }
-                    Err(image_error) => {
-                        // arboard looks up a single flavor (public.tiff).
-                        // GUI launch sessions can serve images under other
-                        // flavors (public.png, legacy NeXT TIFF) while the
-                        // arboard lookup comes up empty — fall back to a
-                        // raw pasteboard read across all of them.
-                        #[cfg(target_os = "macos")]
-                        if let Some((width, height, rgba)) = pasteboard_image_raw() {
-                            let sig = fnv1a_hex(&rgba);
-                            last = Some(sig.clone());
-                            let state: tauri::State<AppState> = app.state();
-                            if rgba.is_empty() || state.is_recent_self_paste(&sig) {
-                                continue;
-                            }
-                            if let Some(item) = state.capture_image(rgba, width, height) {
-                                if state.push_item(item) {
-                                    log::info!("captured image ({width}x{height})");
-                                    let _ = app.emit(event_name, state.view());
-                                }
-                            } else {
-                                log::error!("image capture failed ({width}x{height})");
-                            }
-                            continue;
-                        }
-                        #[cfg(target_os = "macos")]
-                        if !attempt_image {
-                            log::debug!("pasteboard reads denied by the macOS privacy gate; watching for the user to grant access");
-                            continue;
-                        }
-                        log::error!(
-                            "clipboard read failed: text {text_error}; image {image_error}"
-                        );
-                    }
-                }
-            }
-        }
-        std::thread::sleep(POLL_INTERVAL);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pasteboard_privacy_behaviors_map_to_gate_states() {
-        // NSPasteboardAccessBehavior: 0 default, 1 ask, 2 always allow, 3 always deny.
-        assert_eq!(
-            pasteboard_access_from_behavior(2),
-            PasteboardAccess::Granted
-        );
-        assert_eq!(pasteboard_access_from_behavior(3), PasteboardAccess::Denied);
-        // Default acts as ask on the general pasteboard; ask is ask.
-        assert_eq!(pasteboard_access_from_behavior(0), PasteboardAccess::Ask);
-        assert_eq!(pasteboard_access_from_behavior(1), PasteboardAccess::Ask);
-    }
 
     fn state() -> AppState {
         AppState::with_limits(5)
@@ -1184,7 +980,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
 
         let s = state();
-        s.set_persist_path(path.clone());
+        s.configure(AppStatePaths {
+            persist_path: Some(path.clone()),
+            ..Default::default()
+        });
         s.push_history("h1".into());
         s.push_history("h2".into());
         s.store_of(Store::Favorites)
@@ -1192,7 +991,10 @@ mod tests {
         s.persist();
 
         let s2 = state();
-        s2.set_persist_path(path.clone());
+        s2.configure(AppStatePaths {
+            persist_path: Some(path.clone()),
+            ..Default::default()
+        });
         s2.load_persisted();
         let restored: Vec<String> = s2
             .view_items_of(Store::History)
@@ -1262,7 +1064,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ripcut-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let s = state();
-        s.set_save_dir(dir.clone());
+        s.configure(AppStatePaths {
+            save_dir: Some(dir.clone()),
+            ..Default::default()
+        });
         s.push_history("clipping body".into());
         let path = s.save_selected_to_file(false).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "clipping body");
@@ -1282,7 +1087,10 @@ mod tests {
     fn capture_image_writes_png_and_round_trips_identity() {
         let dir = std::env::temp_dir().join(format!("ripcut-img-{}", std::process::id()));
         let s = state();
-        s.set_images_dir(dir.clone());
+        s.configure(AppStatePaths {
+            images_dir: Some(dir.clone()),
+            ..Default::default()
+        });
 
         let item = s.capture_image(fake_rgba(), 2, 2).unwrap();
         let (file, width, height) = match &item.kind {
@@ -1331,16 +1139,22 @@ mod tests {
         let path = dir.join("stores.json");
 
         let s = state();
-        s.set_images_dir(images.clone());
-        s.set_persist_path(path.clone());
+        s.configure(AppStatePaths {
+            persist_path: Some(path.clone()),
+            images_dir: Some(images.clone()),
+            ..Default::default()
+        });
         let item = s.capture_image(fake_rgba(), 2, 2).unwrap();
         s.push_item(HistoryItem::text("before".into()));
         s.push_item(item);
         s.persist();
 
         let s2 = state();
-        s2.set_images_dir(images.clone());
-        s2.set_persist_path(path.clone());
+        s2.configure(AppStatePaths {
+            persist_path: Some(path.clone()),
+            images_dir: Some(images.clone()),
+            ..Default::default()
+        });
         s2.load_persisted();
         let items = s2.view_items_of(Store::History);
         assert_eq!(items.len(), 2);
@@ -1364,7 +1178,10 @@ mod tests {
         let legacy = dir.join("legacy.json");
         std::fs::write(&legacy, r#"{"history":["old text"],"favorites":[]}"#).unwrap();
         let s3 = state();
-        s3.set_persist_path(legacy.clone());
+        s3.configure(AppStatePaths {
+            persist_path: Some(legacy.clone()),
+            ..Default::default()
+        });
         s3.load_persisted();
         assert_eq!(s3.view_items_of(Store::History)[0].content, "old text");
         assert!(s3.view_items_of(Store::History)[0].is_text());
@@ -1377,7 +1194,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ripcut-prune-{}", std::process::id()));
         let images = dir.join("images");
         let s = state();
-        s.set_images_dir(images.clone());
+        s.configure(AppStatePaths {
+            images_dir: Some(images.clone()),
+            ..Default::default()
+        });
 
         // capture→push in order, like the watcher does
         let a = s.capture_image(fake_rgba(), 2, 2).unwrap();
@@ -1423,11 +1243,17 @@ mod tests {
         std::fs::write(&orphan, b"not an image").unwrap();
         std::fs::write(images.join("0123456789abcdef.part"), b"x").unwrap();
         let path = dir.join("stores.json");
-        s.set_persist_path(path.clone());
+        s.configure(AppStatePaths {
+            persist_path: Some(path.clone()),
+            ..Default::default()
+        });
         s.persist();
         let s2 = state();
-        s2.set_images_dir(images.clone());
-        s2.set_persist_path(path.clone());
+        s2.configure(AppStatePaths {
+            persist_path: Some(path.clone()),
+            images_dir: Some(images.clone()),
+            ..Default::default()
+        });
         s2.load_persisted();
         assert!(!orphan.exists(), "orphan png pruned at load");
         assert!(!images.join("0123456789abcdef.part").exists());
@@ -1449,7 +1275,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ripcut-evict-{}", std::process::id()));
         let images = dir.join("images");
         let s = AppState::with_limits(1);
-        s.set_images_dir(images.clone());
+        s.configure(AppStatePaths {
+            images_dir: Some(images.clone()),
+            ..Default::default()
+        });
 
         let a = s.capture_image(fake_rgba(), 2, 2).unwrap();
         let b = s
@@ -1471,7 +1300,10 @@ mod tests {
     fn search_skips_image_items() {
         let s = state();
         s.push_history("alpha".into());
-        s.set_images_dir(std::env::temp_dir().join("nonexistent"));
+        s.configure(AppStatePaths {
+            images_dir: Some(std::env::temp_dir().join("nonexistent")),
+            ..Default::default()
+        });
         let image_item = HistoryItem {
             content: "img-hash".into(),
             kind: ItemKind::Image {
@@ -1573,7 +1405,10 @@ mod tests {
     fn empty_query_search_shows_image_items() {
         let s = state();
         s.push_history("alpha".into());
-        s.set_images_dir(std::env::temp_dir().join("nonexistent"));
+        s.configure(AppStatePaths {
+            images_dir: Some(std::env::temp_dir().join("nonexistent")),
+            ..Default::default()
+        });
         let image_item = HistoryItem {
             content: "img-hash".into(),
             kind: ItemKind::Image {
@@ -1599,8 +1434,11 @@ mod tests {
         let images = dir.join("images");
         std::fs::create_dir_all(&images).unwrap();
         let s = state();
-        s.set_images_dir(images.clone());
-        s.set_save_dir(dir.clone());
+        s.configure(AppStatePaths {
+            save_dir: Some(dir.clone()),
+            images_dir: Some(images.clone()),
+            ..Default::default()
+        });
         let item = s.capture_image(fake_rgba(), 2, 2).unwrap();
         s.push_item(item);
         let saved = s.save_selected_to_file(false).unwrap();

@@ -1,0 +1,557 @@
+//! Clipboard capture: the OS-clipboard watcher. Reads text and images from
+//! a small OS-clipboard port (`ClipSource`), deduplicates by content, skips
+//! self-pastes, and pushes new clips into the store. State and image file
+//! lifecycle live in `state.rs`; this module only reads and routes.
+
+use std::time::Duration;
+
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::state::AppState;
+
+const POLL_INTERVAL: Duration = Duration::from_millis(400);
+
+/// Raw RGBA pixel data straight off the clipboard, ready for
+/// `AppState::capture_image`.
+pub struct RawImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// macOS pasteboard privacy gate (macOS 15.4+): the system gates
+/// programmatic general-pasteboard reads behind a per-app access behavior
+/// (System Settings → Privacy & Security → Paste from Other Apps). The
+/// first programmatic read under the gate triggers the system consent
+/// alert; reads fail until the user allows access. Raw integer meanings
+/// per AppKit's `NSPasteboardAccessBehavior`: 0 default (behaves like ask
+/// on the general pasteboard), 1 ask, 2 always allow, 3 always deny.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub(crate) enum PasteboardAccess {
+    /// Programmatic reads succeed without notification (always allow, or
+    /// a pre-15.4 macOS with no gate).
+    Granted,
+    /// The gate will show the consent alert on the next programmatic read;
+    /// reads fail until the user allows access, then capture resumes.
+    Ask,
+    /// The user denied programmatic access in System Settings: every read
+    /// fails, so capture degrades to idle until access is re-enabled.
+    Denied,
+}
+
+#[allow(dead_code)]
+pub(crate) fn pasteboard_access_from_behavior(raw: i64) -> PasteboardAccess {
+    match raw {
+        2 => PasteboardAccess::Granted,
+        3 => PasteboardAccess::Denied,
+        _ => PasteboardAccess::Ask,
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn pasteboard_access() -> PasteboardAccess {
+    use objc2::runtime::NSObjectProtocol;
+    use objc2::sel;
+    use objc2_app_kit::NSPasteboard;
+
+    let pasteboard = NSPasteboard::generalPasteboard();
+    if !pasteboard.respondsToSelector(sel!(accessBehavior)) {
+        return PasteboardAccess::Granted;
+    }
+    pasteboard_access_from_behavior(pasteboard.accessBehavior().0 as i64)
+}
+
+/// Record the gate state across watcher cycles, logging each transition
+/// once, and report whether raw pasteboard read attempts should run under
+/// the current behavior. The consent alert itself is triggered by the
+/// watcher's ordinary first read while the behavior is ask/default —
+/// there is no separate request-access API (Apple: FB17587626) — so
+/// logging here is what the user-visible flow ties to: macOS shows the
+/// alert once at launch, and capture resumes if the user allows it.
+#[allow(dead_code)]
+pub(crate) fn gate_note(gate: &mut Option<PasteboardAccess>, access: PasteboardAccess) -> bool {
+    if *gate != Some(access) {
+        *gate = Some(access);
+        match access {
+            PasteboardAccess::Granted => log::info!("pasteboard access granted"),
+            PasteboardAccess::Ask => log::info!(
+                "pasteboard privacy gate active: macOS will ask to allow clipboard access on the next capture; capture resumes if the user allows it"
+            ),
+            PasteboardAccess::Denied => log::warn!(
+                "pasteboard access denied: System Settings → Privacy & Security → Paste from Other Apps; clipboard capture paused until access is granted"
+            ),
+        }
+    }
+    !matches!(access, PasteboardAccess::Denied)
+}
+
+/// The OS-clipboard port the watcher is written against. Production wires
+/// the tauri clipboard plugin (plus the macOS raw-flavor reads and
+/// privacy-gate probe in the adapter); tests wire a mock.
+pub trait ClipSource {
+    fn read_text(&mut self) -> Result<String, String>;
+    fn read_image(&mut self) -> Result<RawImage, String>;
+    /// Raw pasteboard flavors (arboard reads only public.tiff; other
+    /// flavors like public.png or legacy NeXT TIFF are read here).
+    /// Returns None when the platform has no raw fallback.
+    fn read_raw_image(&mut self) -> Option<RawImage> {
+        None
+    }
+    /// Log macOS pasteboard-gate transitions once and report whether the
+    /// watcher should keep attempting reads. Always allows on platforms
+    /// without the gate.
+    fn gate_image_attempts(&mut self, _gate: &mut Option<PasteboardAccess>) -> bool {
+        true
+    }
+}
+
+/// Production adapter: tauri clipboard plugin + macOS raw pasteboard reads.
+pub struct TauriClip {
+    app: AppHandle,
+}
+
+impl TauriClip {
+    pub fn new(app: AppHandle) -> Self {
+        Self { app }
+    }
+}
+
+impl ClipSource for TauriClip {
+    fn read_text(&mut self) -> Result<String, String> {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        self.app.clipboard().read_text().map_err(|e| e.to_string())
+    }
+
+    fn read_image(&mut self) -> Result<RawImage, String> {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        self.app
+            .clipboard()
+            .read_image()
+            .map_err(|e| e.to_string())
+            .map(|image| RawImage {
+                width: image.width(),
+                height: image.height(),
+                rgba: image.rgba().to_vec(),
+            })
+    }
+
+    /// Raw macOS pasteboard image flavors: arboard reads only public.tiff;
+    /// GUI launch sessions can come up empty there while the server still
+    /// serves public.png or the legacy NeXT TIFF flavor. Returns
+    /// (width, height, rgba) decoded from the first readable flavor.
+    #[cfg(target_os = "macos")]
+    fn read_raw_image(&mut self) -> Option<RawImage> {
+        use objc2_app_kit::{NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
+        use objc2_foundation::NSString;
+        use std::io::Cursor;
+
+        let pasteboard = NSPasteboard::generalPasteboard();
+        for data_type in [
+            unsafe { NSPasteboardTypeTIFF },
+            unsafe { NSPasteboardTypePNG },
+            &NSString::from_str("NeXT TIFF v4.0 pasteboard type"),
+        ] {
+            let Some(data) = pasteboard.dataForType(data_type) else {
+                continue;
+            };
+            let bytes = data.to_vec();
+            let Ok(reader) = image::ImageReader::new(Cursor::new(&bytes)).with_guessed_format()
+            else {
+                continue;
+            };
+            let Ok(decoded) = reader.decode() else {
+                continue;
+            };
+            let rgba = decoded.into_rgba8();
+            return Some(RawImage {
+                width: rgba.width(),
+                height: rgba.height(),
+                rgba: rgba.into_raw(),
+            });
+        }
+        None
+    }
+
+    #[cfg(target_os = "macos")]
+    fn gate_image_attempts(&mut self, gate: &mut Option<PasteboardAccess>) -> bool {
+        gate_note(gate, pasteboard_access())
+    }
+}
+
+/// What the caller should do after one poll: the normal cadence sleeps,
+/// while the original `continue` paths (self-paste skip, raw-fallback
+/// capture, gate denial) re-check immediately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tick {
+    Sleep,
+    Immediate,
+}
+
+/// The clipboard watcher: dedupe ("last" signature tracking), self-paste
+/// suppression, privacy-gate handling, and capture. Generic over the
+/// clipboard port so the loop is testable without a running app.
+pub struct Watcher<C: ClipSource> {
+    clip: C,
+    /// Signature of the clipboard as of the previous poll: the trimmed
+    /// text, or an image's pixel hash.
+    last: Option<String>,
+    /// macOS pasteboard privacy-gate state; None until the first probe.
+    gate: Option<PasteboardAccess>,
+}
+
+impl<C: ClipSource> Watcher<C> {
+    pub fn new(clip: C) -> Self {
+        Self {
+            clip,
+            last: None,
+            gate: None,
+        }
+    }
+
+    /// Probe the pasteboard gate once so its state is visible in the log
+    /// before the first capture cycle decides whether to attempt reads.
+    pub fn probe_gate(&mut self) {
+        let Self { clip, gate, .. } = self;
+        let _ = clip.gate_image_attempts(gate);
+    }
+
+    /// Poll the clipboard once and capture a changed entry, deduplicating
+    /// by content (text by itself, images by their pixel hash). Self-paste
+    /// of this app's own clips is skipped for both kinds. `on_capture`
+    /// runs once per newly captured clip (the production callback emits
+    /// the view).
+    pub fn poll_one(&mut self, state: &AppState, on_capture: &mut dyn FnMut()) -> Tick {
+        match self.clip.read_text() {
+            Ok(current) => {
+                let text = current.trim().to_string();
+                let changed = self.last.as_ref() != Some(&text);
+                if changed {
+                    log::debug!("watcher read: {} bytes", text.len());
+                    if !state.is_recent_self_paste(&text)
+                        && !text.trim().is_empty()
+                        && state.push_history(text.clone())
+                    {
+                        log::info!("captured clip ({} bytes)", text.len());
+                        on_capture();
+                    }
+                }
+                self.last = Some(text);
+                Tick::Sleep
+            }
+            Err(text_error) => {
+                // macOS privacy gate: a denied behavior fails both reads,
+                // so the gate decides whether image attempts are worth it.
+                let attempt_image = self.clip.gate_image_attempts(&mut self.gate);
+                match self.clip.read_image() {
+                    Ok(image) => self.image_tick(state, image, on_capture),
+                    Err(image_error) => {
+                        // arboard looks up a single flavor (public.tiff).
+                        // GUI launch sessions can serve images under other
+                        // flavors (public.png, legacy NeXT TIFF) while the
+                        // arboard lookup comes up empty — fall back to a
+                        // raw pasteboard read across all of them.
+                        if let Some(image) = self.clip.read_raw_image() {
+                            self.image_tick(state, image, on_capture);
+                            return Tick::Immediate;
+                        }
+                        if !attempt_image {
+                            log::debug!("pasteboard reads denied by the macOS privacy gate; watching for the user to grant access");
+                            return Tick::Immediate;
+                        }
+                        log::error!(
+                            "clipboard read failed: text {text_error}; image {image_error}"
+                        );
+                        Tick::Sleep
+                    }
+                }
+            }
+        }
+    }
+
+    /// Capture one image read: skip empty pixels and self-pastes, otherwise
+    /// hash-address the PNG on disk, push, and log. The raw-flavor fallback
+    /// path discards the returned tick (it always re-polls immediately).
+    fn image_tick(
+        &mut self,
+        state: &AppState,
+        image: RawImage,
+        on_capture: &mut dyn FnMut(),
+    ) -> Tick {
+        let RawImage {
+            width,
+            height,
+            rgba,
+        } = image;
+        let sig = crate::state::fnv1a_hex(&rgba);
+        self.last = Some(sig.clone());
+        if rgba.is_empty() || state.is_recent_self_paste(&sig) {
+            return Tick::Immediate;
+        }
+        match state.capture_image(rgba, width, height) {
+            Some(item) => {
+                if state.push_item(item) {
+                    log::info!("captured image ({width}x{height})");
+                    on_capture();
+                }
+            }
+            None => log::error!("image capture failed ({width}x{height})"),
+        }
+        Tick::Sleep
+    }
+}
+
+/// The production watcher thread: forever, poll every 400 ms against the
+/// tauri clipboard, emitting the view on every capture.
+pub fn run(app: AppHandle, event_name: &str) {
+    log::info!("clipboard watcher online");
+    let mut watcher = Watcher::new(TauriClip::new(app.clone()));
+    watcher.probe_gate();
+    loop {
+        let state = app.state::<AppState>();
+        let mut on_capture = || {
+            let _ = app.emit(event_name, state.view());
+        };
+        let tick = watcher.poll_one(&state, &mut on_capture);
+        if tick == Tick::Sleep {
+            std::thread::sleep(POLL_INTERVAL);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{AppState, AppStatePaths, Store};
+    use std::collections::VecDeque;
+
+    fn fake_rgba() -> Vec<u8> {
+        // A simple 2x2 RGBA pattern (four distinct colors).
+        vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255,
+        ]
+    }
+
+    /// Configurable mock clipboard recording which reads ran.
+    struct MockClip {
+        texts: VecDeque<Result<String, String>>,
+        images: VecDeque<Result<RawImage, String>>,
+        raw: Option<RawImage>,
+        image_reads: usize,
+        raw_reads: usize,
+        gate_denied: bool,
+    }
+
+    impl MockClip {
+        /// Queue one text per poll; further polls read empty text.
+        fn text(reads: Vec<Result<String, String>>) -> Self {
+            Self {
+                texts: reads.into(),
+                images: VecDeque::new(),
+                raw: None,
+                image_reads: 0,
+                raw_reads: 0,
+                gate_denied: false,
+            }
+        }
+
+        fn with_raw(mut self, raw: Option<RawImage>) -> Self {
+            self.raw = raw;
+            self
+        }
+
+        fn deny_gate(mut self) -> Self {
+            self.gate_denied = true;
+            self
+        }
+
+        fn ok_image(rgba: Vec<u8>) -> RawImage {
+            RawImage {
+                width: 2,
+                height: 2,
+                rgba,
+            }
+        }
+    }
+
+    impl ClipSource for MockClip {
+        fn read_text(&mut self) -> Result<String, String> {
+            self.texts.pop_front().unwrap_or_else(|| Ok(String::new()))
+        }
+
+        fn read_image(&mut self) -> Result<RawImage, String> {
+            self.image_reads += 1;
+            self.images
+                .pop_front()
+                .unwrap_or_else(|| Err("no image on the clipboard".into()))
+        }
+
+        fn read_raw_image(&mut self) -> Option<RawImage> {
+            self.raw_reads += 1;
+            self.raw.take()
+        }
+
+        fn gate_image_attempts(&mut self, _gate: &mut Option<PasteboardAccess>) -> bool {
+            !self.gate_denied
+        }
+    }
+
+    fn state() -> AppState {
+        AppState::with_limits(5)
+    }
+
+    #[test]
+    fn repeated_text_dedupes_to_one_entry() {
+        let state = state();
+        let mut watcher = Watcher::new(MockClip::text(vec![
+            Ok("a".into()),
+            Ok("a".into()),
+            Ok("b".into()),
+        ]));
+        let captured = std::cell::Cell::new(0);
+        let mut cb = || captured.set(captured.get() + 1);
+
+        watcher.poll_one(&state, &mut cb);
+        watcher.poll_one(&state, &mut cb);
+        watcher.poll_one(&state, &mut cb);
+
+        let items = state.view_items_of(Store::History);
+        let contents: Vec<&str> = items.iter().map(|i| i.content.as_str()).collect();
+        assert_eq!(contents, vec!["b", "a"], "repeated text captured once");
+        assert_eq!(captured.get(), 2);
+    }
+
+    #[test]
+    fn self_paste_suppression_wins_over_capture() {
+        // "a" is a clip this app just pasted; the store itself holds only
+        // "b", so the store-side dedupe would happily take "a".
+        let state = state();
+        state.push_history("b".into());
+        state.mark_self_paste("a");
+        let mut watcher = Watcher::new(MockClip::text(vec![Ok("a".into())]));
+
+        let captured = std::cell::Cell::new(0);
+        let tick = {
+            let mut cb = || captured.set(captured.get() + 1);
+            watcher.poll_one(&state, &mut cb)
+        };
+
+        let items = state.view_items_of(Store::History);
+        let contents: Vec<&str> = items.iter().map(|i| i.content.as_str()).collect();
+        assert_eq!(contents, vec!["b"], "self-paste never captured");
+        assert_eq!(captured.get(), 0);
+        assert_eq!(tick, Tick::Sleep);
+    }
+
+    #[test]
+    fn gate_denied_path_re_polls_immediately_without_an_error_tick() {
+        // Text read fails (e.g. an image-only clipboard under a denied
+        // gate); the plugin image read fails too and no raw flavors are
+        // readable. The gate denial suppresses the error tick and the
+        // watcher keeps polling without capturing.
+        let state = state();
+        let mut watcher = Watcher::new(MockClip::text(vec![Err("gated".into())]).deny_gate());
+        let captured = std::cell::Cell::new(0);
+        let mut cb = || captured.set(captured.get() + 1);
+
+        let tick = watcher.poll_one(&state, &mut cb);
+
+        assert_eq!(tick, Tick::Immediate, "denied gate re-polls immediately");
+        assert_eq!(captured.get(), 0);
+        assert!(state.view_items_of(Store::History).is_empty());
+
+        // With the gate granted the same failed reads log the error and
+        // return to the normal sleep cadence.
+        let mut watcher = Watcher::new(MockClip::text(vec![Err("text".into())]));
+        let tick = watcher.poll_one(&state, &mut cb);
+        assert_eq!(tick, Tick::Sleep);
+    }
+
+    #[test]
+    fn image_capture_then_push_writes_the_png_into_history() {
+        let dir = std::env::temp_dir().join(format!("ripcut-capture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = state();
+        state.configure(AppStatePaths {
+            images_dir: Some(dir.clone()),
+            ..Default::default()
+        });
+        let mut watcher =
+            Watcher::new(MockClip::text(vec![Err("image only".into())]).with_raw(None));
+        watcher
+            .clip
+            .images
+            .push_back(Ok(MockClip::ok_image(fake_rgba())));
+
+        let captured = std::cell::Cell::new(0);
+        let tick = {
+            let mut cb = || captured.set(captured.get() + 1);
+            watcher.poll_one(&state, &mut cb)
+        };
+
+        assert_eq!(tick, Tick::Sleep, "captured image returns to sleep cadence");
+        assert_eq!(captured.get(), 1, "view emitted on capture");
+        let items = state.view_items_of(Store::History);
+        assert_eq!(items.len(), 1);
+        let path = match &items[0].kind {
+            crate::state::ItemKind::Image {
+                file,
+                width,
+                height,
+            } => {
+                assert_eq!((*width, *height), (2, 2));
+                dir.join(file)
+            }
+            other => panic!("expected image kind, got {other:?}"),
+        };
+        assert!(path.exists(), "png written to disk by capture");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_or_self_pasted_image_polls_immediately_without_capture() {
+        let state = state();
+        let mut watcher = Watcher::new(MockClip::text(vec![Err("image only".into())]));
+        watcher
+            .clip
+            .images
+            .push_back(Ok(MockClip::ok_image(Vec::new())));
+
+        let captured = std::cell::Cell::new(0);
+        let tick = {
+            let mut cb = || captured.set(captured.get() + 1);
+            watcher.poll_one(&state, &mut cb)
+        };
+        assert_eq!(tick, Tick::Immediate, "empty pixels re-poll immediately");
+        assert_eq!(captured.get(), 0);
+        assert!(state.view_items_of(Store::History).is_empty());
+    }
+
+    #[test]
+    fn pasteboard_privacy_behaviors_map_to_gate_states() {
+        // NSPasteboardAccessBehavior: 0 default, 1 ask, 2 always allow, 3 always deny.
+        assert_eq!(
+            pasteboard_access_from_behavior(2),
+            PasteboardAccess::Granted
+        );
+        assert_eq!(pasteboard_access_from_behavior(3), PasteboardAccess::Denied);
+        // Default acts as ask on the general pasteboard; ask is ask.
+        assert_eq!(pasteboard_access_from_behavior(0), PasteboardAccess::Ask);
+        assert_eq!(pasteboard_access_from_behavior(1), PasteboardAccess::Ask);
+    }
+
+    #[test]
+    fn gate_note_logs_each_transition_once_and_blocks_denied_attempts() {
+        let mut gate: Option<PasteboardAccess> = None;
+        // First probe reports and logs.
+        assert!(gate_note(&mut gate, PasteboardAccess::Granted));
+        // Same state: no transition, still allowed.
+        assert!(gate_note(&mut gate, PasteboardAccess::Granted));
+        // A deny transition is reported once and blocks read attempts.
+        assert!(!gate_note(&mut gate, PasteboardAccess::Denied));
+        assert!(!gate_note(&mut gate, PasteboardAccess::Denied));
+        // Access re-granted resumes capture.
+        assert!(gate_note(&mut gate, PasteboardAccess::Granted));
+    }
+}
