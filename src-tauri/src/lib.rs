@@ -29,6 +29,7 @@ pub mod keyhook_placeholder;
 use keyhook_placeholder as keyhook;
 mod executor;
 mod keyrouter;
+mod paste;
 mod platform;
 mod selftest;
 mod settings;
@@ -39,7 +40,7 @@ mod updates;
 pub use keyrouter::{Action, Role};
 
 #[cfg(target_os = "windows")]
-use paste_win::{capture_foreground, restore_and_send_ctrl_v};
+use paste_win::capture_foreground;
 
 use std::sync::{Arc, Mutex};
 
@@ -63,7 +64,6 @@ use serde_json::json;
 use executor::emit_view;
 
 const VIEW_EVENT: &str = "view-updated";
-const PASTE_EVENT: &str = "paste-selected";
 
 /// Managed handle to the paste-bridge trigger channel; the focused bezel's
 /// Enter (mac) sends through it.
@@ -95,27 +95,6 @@ where
             log::error!("main-thread {op} failed: {e}");
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-fn simulate_paste() -> Result<(), String> {
-    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
-    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-    #[cfg(target_os = "macos")]
-    let modifier = Key::Meta;
-    #[cfg(not(target_os = "macos"))]
-    let modifier = Key::Control;
-
-    // The user may still hold Shift; release it so the paste isn't
-    // interpreted as a selection.
-    let _ = enigo.key(Key::Shift, Direction::Release);
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let _ = enigo.key(modifier, Direction::Press);
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let _ = enigo.key(Key::Unicode('v'), Direction::Click);
-    std::thread::sleep(std::time::Duration::from_millis(30));
-    let _ = enigo.key(modifier, Direction::Release);
-    Ok(())
 }
 
 /// Bridge between the daemon key stream and the executor's key dispatch.
@@ -364,7 +343,6 @@ pub fn run() {
             // Paste bridge: on chord release, write the selected item and paste it.
             {
                 let app_handle = app_handle.clone();
-                let status_cell = status_cell.clone();
                 let (tx, rx) = std::sync::mpsc::channel::<()>();
                 *paste_tx
                     .lock()
@@ -379,88 +357,7 @@ pub fn run() {
                         // RequestPaste, so a chord release right after an
                         // Enter paste sends nothing.
                         let state: tauri::State<AppState> = app_handle.state();
-                        match state.selected_item() {
-                            Some(item) => {
-                                log::info!(
-                                    "pasting item: {:?} ({} bytes)",
-                                    item.content.chars().take(40).collect::<String>(),
-                                    item.content.len()
-                                );
-                                state::debug_file_log(
-                                    &app_handle,
-                                    &format!("bridge: pasting item {:?}", item.content),
-                                );
-                                // hide first so focus returns to the app the
-                                // user came from, then send Ctrl+V there
-                                #[cfg(target_os = "macos")]
-                                with_main_window(&app_handle, "bridge-hide", |window| {
-                                    let _ = window.hide();
-                                });
-                                #[cfg(not(target_os = "macos"))]
-                                if let Some(window) = app_handle.get_webview_window("main") {
-                                    let _ = window.hide();
-                                }
-                                write_selected_item(&app_handle, &item);
-                                // the paste simulation itself: mac runs it on
-                                // the main thread (enigo touches HIToolbox
-                                // input-source state, which asserts the main
-                                // queue and segfaults from a worker thread)
-                                #[cfg(target_os = "macos")]
-                                {
-                                    use std::sync::mpsc;
-                                    let (tx, rx) = mpsc::channel::<Result<(), String>>();
-                                    if let Err(e) = app_handle.run_on_main_thread(move || {
-                                        let _ = tx.send(simulate_paste());
-                                    }) {
-                                        log::error!("main-thread paste hop failed: {e}");
-                                    }
-                                    let result = rx.recv().unwrap_or_else(|e| Err(format!("paste recv: {e}")));
-                                    state::debug_file_log(
-                                        &app_handle,
-                                        &format!("bridge: clipboard write done, pasting: {result:?}"),
-                                    );
-                                }
-                                #[cfg(target_os = "windows")]
-                                state::debug_file_log(
-                                    &app_handle,
-                                    &format!("bridge: clipboard write done, pasting: {:?}", restore_and_send_ctrl_v()),
-                                );
-                                #[cfg(target_os = "linux")]
-                                match platform::linux::paste_back() {
-                                    Ok(mechanism) => log::info!("paste-back sent via {mechanism}"),
-                                    Err(e) => {
-                                        // The clipboard write already landed:
-                                        // the item is ready for a manual
-                                        // Ctrl+V; the status chip explains the
-                                        // missing key-injection helper.
-                                        log::error!("paste-back failed: {e}");
-                                        if let Ok(mut s) = status_cell.lock() {
-                                            s.paste = Some("unavailable".into());
-                                        }
-                                    }
-                                }
-                                let _ = app_handle.emit(PASTE_EVENT, ());
-                                if app_handle
-                                    .state::<settings::Settings>()
-                                    .move_pasted_to_top
-                                {
-                                    app_handle.state::<AppState>().promote_pasted();
-                                    log::debug!("promoted pasted clip to top");
-                                }
-                            }
-                            None => {
-                                log::warn!("paste bridge: nothing selected");
-                                #[cfg(target_os = "macos")]
-                                with_main_window(&app_handle, "bridge-hide-none", |window| {
-                                    let _ = window.hide();
-                                });
-                                #[cfg(not(target_os = "macos"))]
-                                if let Some(window) = app_handle.get_webview_window("main") {
-                                    let _ = window.hide();
-                                }
-                            }
-                        }
-                        state.clear_search();
+                        crate::paste::run_paste(&app_handle, state.selected_item());
                     }
                     }
                 });
@@ -768,40 +665,4 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running ripcut application");
-}
-
-fn write_selected_item(app: &tauri::AppHandle<tauri::Wry>, item: &state::HistoryItem) {
-    use tauri_plugin_clipboard_manager::ClipboardExt;
-
-    let state = app.state::<state::AppState>();
-    match &item.kind {
-        state::ItemKind::Text => {
-            state.mark_self_paste(&item.content);
-            app.clipboard()
-                .write_text(item.content.clone())
-                .map_err(|e| {
-                    log::error!("failed to write clipboard: {e}");
-                })
-                .ok();
-        }
-        state::ItemKind::Image { file, .. } => {
-            let Some(path) = state.image_path(file) else {
-                log::error!("image paste: images dir unknown for {file}");
-                return;
-            };
-            let decoded = match image::open(&path) {
-                Ok(img) => image::DynamicImage::into_rgba8(img),
-                Err(e) => {
-                    log::error!("image paste: decode failed: {e}");
-                    return;
-                }
-            };
-            let (width, height) = (decoded.width(), decoded.height());
-            state.mark_self_paste(&item.content);
-            let clipboard_image = tauri::image::Image::new_owned(decoded.into_raw(), width, height);
-            let _ = app.clipboard().write_image(&clipboard_image).map_err(|e| {
-                log::error!("image paste: clipboard write failed: {e}");
-            });
-        }
-    }
 }
