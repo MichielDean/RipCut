@@ -121,8 +121,6 @@ fn key_from_vk(vk: u32) -> Option<keyrouter::Key> {
 
 pub(crate) fn emit_view(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     if let Some(window) = app.get_webview_window("main") {
-        // The bezel is a fixed overlay: always centered before becoming visible
-        let _ = window.center();
         let _ = window.emit(events::VIEW_EVENT, state.view());
     }
 }
@@ -151,9 +149,10 @@ pub(crate) fn request_paste(app: &tauri::AppHandle<tauri::Wry>) {
 
 fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     if let Some(window) = app.get_webview_window("main") {
+        // The bezel is a fixed overlay: always centered before showing.
+        let _ = window.center();
         #[cfg(target_os = "windows")]
         crate::capture_foreground();
-        let _ = window.emit(events::SHOW_EVENT, ());
         emit_view(app, state);
         window.show().ok();
         #[cfg(target_os = "macos")]
@@ -167,6 +166,28 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     }
 }
 
+/// Does this action change the store view? The executor's one emit rule:
+/// any view-mutating action publishes a fresh snapshot, so callers never
+/// append an explicit emit (the `persist()` precedent in state.rs).
+/// Non-mutating actions decide nothing for the bezel's pixels.
+pub(crate) fn action_mutates_view(action: &keyrouter::Action) -> bool {
+    use keyrouter::Action as A;
+    matches!(
+        action,
+        A::Cycle
+            | A::ToggleSearch
+            | A::ClearSearch
+            | A::PushSearch(_)
+            | A::PopSearch
+            | A::StepBack
+            | A::StepForward
+            | A::Jump(_)
+            | A::Favorite
+            | A::Save { .. }
+            | A::ToggleStore
+    )
+}
+
 /// What happens for each action. Deliberately thin: all state
 /// decisions live in the router core.
 pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[keyrouter::Action]) {
@@ -178,14 +199,12 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
         match action {
             keyrouter::Action::OpenBezel => open_bezel(app, &state),
             keyrouter::Action::Cycle => {
-                if let Some(window) = app.get_webview_window("main") {
+                if app.get_webview_window("main").is_some() {
                     state.step_back();
-                    let _ = window.emit(events::STEP_EVENT, ());
                     emit_view(app, &state);
                 }
             }
             keyrouter::Action::HideBezel => hide_main_window(app),
-            keyrouter::Action::EmitView => emit_view(app, &state),
             keyrouter::Action::RequestPaste => request_paste(app),
             keyrouter::Action::ToggleSearch => {
                 let _ = state.toggle_search();
@@ -216,57 +235,117 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
             }
         }
     }
-}
-
-// ── Flycut-style focused bezel: the WEBVIEW owns bezel keys while focused ──
-// The frontend invokes these by command-name string; each translates the
-// webview key into a router action and hands it to the executor — the one
-// place each action gets meaning — so the webview path and the key-stream
-// path stay identical by construction.
-
-use crate::Action;
-
-#[tauri::command]
-pub fn cancel_bezel(app: AppHandle) {
-    execute_actions(&app, &[Action::HideBezel]);
-}
-
-#[tauri::command]
-pub fn bezel_step(app: AppHandle, direction: String) {
-    let step = if direction == "forward" {
-        Action::StepForward
-    } else {
-        Action::StepBack
-    };
-    execute_actions(&app, &[step, Action::EmitView]);
-}
-
-#[tauri::command]
-pub fn bezel_jump(app: AppHandle, digit: usize) {
-    execute_actions(&app, &[Action::Jump(digit), Action::EmitView]);
-}
-
-#[tauri::command]
-pub fn bezel_search_toggle(app: AppHandle) {
-    execute_actions(&app, &[Action::ToggleSearch, Action::EmitView]);
-}
-
-#[tauri::command]
-pub fn bezel_search_char(app: AppHandle, ch: String) {
-    match ch.chars().next() {
-        Some(c) => execute_actions(&app, &[Action::PushSearch(c), Action::EmitView]),
-        None => execute_actions(&app, &[Action::EmitView]),
+    // The one emit rule: mutation publishes its own snapshot.
+    if actions.iter().any(action_mutates_view) {
+        emit_view(app, &state);
     }
 }
 
-#[tauri::command]
-pub fn bezel_search_back(app: AppHandle) {
-    execute_actions(&app, &[Action::PopSearch, Action::EmitView]);
+#[cfg(test)]
+mod emit_rule_tests {
+    use super::action_mutates_view as mutates;
+    use crate::keyrouter::Action as A;
+
+    #[test]
+    fn store_view_mutations_publish_a_snapshot() {
+        for a in [
+            A::Cycle,
+            A::ToggleSearch,
+            A::ClearSearch,
+            A::PushSearch('x'),
+            A::PopSearch,
+            A::StepBack,
+            A::StepForward,
+            A::Jump(3),
+            A::Favorite,
+            A::Save { with_shift: false },
+            A::ToggleStore,
+        ] {
+            assert!(mutates(&a), "{a:?} must publish the view");
+        }
+    }
+
+    #[test]
+    fn non_mutating_actions_publish_nothing() {
+        for a in [A::OpenBezel, A::HideBezel, A::RequestPaste] {
+            assert!(!mutates(&a), "{a:?} decides nothing for the bezel");
+        }
+    }
 }
 
-/// Enter in the focused bezel: paste through the shared bridge (clipboard
-/// write + paste simulation + hide). Identical to the chord-release path.
+// ── Flycut-style focused bezel: the webview owns bezel keys while focused ──
+// The frontend is a dumb transport: it forwards the raw key identity plus
+// modifier facts to `bezel_key`, which consults the router core — the one
+// interpreter — so the webview path and the key-stream path stay identical
+// by construction (ADR 0001: every key crosses one dispatcher).
+
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+pub struct BezelKeyInput {
+    key: String,
+    ctrl: bool,
+    meta: bool,
+    alt: bool,
+}
+
+/// Adapter: webview key identity → router key. Modifier-dressed characters
+/// are dropped — the core keys off its own chord tracking, and a ctrl/meta
+/// combination is not a bezel command. Single characters normalize to
+/// lowercase so the core's favorites/save/store semantics key on identity,
+/// not on shift spelling.
+fn key_from_webview(input: &BezelKeyInput) -> Option<keyrouter::Key> {
+    use keyrouter::{Key, Modifier};
+    if matches!(
+        input.key.as_str(),
+        "Shift" | "Control" | "Meta" | "Alt" | "CapsLock"
+    ) {
+        return Some(Key::Modifier(Modifier::Other));
+    }
+    if input.ctrl || input.meta || input.alt {
+        return None;
+    }
+    let mut chars = input.key.chars();
+    let (c, rest) = (chars.next()?, chars.next());
+    if input.key == "Escape" {
+        return Some(Key::Esc);
+    }
+    Some(match input.key.as_str() {
+        "Tab" => Key::Tab,
+        "Enter" => Key::Return,
+        "Backspace" => Key::Backspace,
+        " " => Key::Space,
+        "ArrowUp" => Key::Up,
+        "ArrowDown" => Key::Down,
+        "ArrowLeft" => Key::Left,
+        "ArrowRight" => Key::Right,
+        _ if rest.is_none() => {
+            if c.is_ascii_digit() {
+                Key::Digit(c.to_digit(10)?)
+            } else {
+                Key::Letter(c.to_ascii_lowercase())
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// The webview's bezel key press, routed through the router core like every
+/// other key source. The webview is focused, so the bezel is visible; the
+/// searching fact is Rust-owned state, never something the frontend sends.
 #[tauri::command]
-pub fn paste_selected(app: AppHandle) {
-    request_paste(&app);
+pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
+    let Some(code) = key_from_webview(&input) else {
+        return;
+    };
+    let bezel_visible = true;
+    let searching = app.state::<AppState>().view().searching;
+    run_locked(&app, |core| {
+        core.key(keyrouter::KeyInput {
+            code,
+            is_press: true,
+            bezel_visible,
+            searching,
+        })
+    });
 }
