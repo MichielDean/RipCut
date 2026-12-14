@@ -119,6 +119,14 @@ jobs:
       - name: selftest (headless integration chain)
         working-directory: src-tauri
         run: cargo run --quiet -- --selftest
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - name: frontend tests (unit + component + contract)
+        run: |
+          npm ci
+          npm test
 
   build:
     name: build + sign (${{ matrix.name }})
