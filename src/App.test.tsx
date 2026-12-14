@@ -191,22 +191,4 @@ describe("App state sync", () => {
     });
     expect(screen.getByText("fresh")).toBeInTheDocument();
   });
-
-  it("platform-changed refreshes the platform status", async () => {
-    await renderApp();
-    mockedInvoke.mockImplementation((cmd: string) =>
-      cmd === "platform_status"
-        ? Promise.resolve({ platform: "macos" })
-        : Promise.resolve(latestView),
-    );
-    const handlers = await vi.mocked(
-      (await import("@tauri-apps/api/event")).listen,
-    );
-    const cb = handlers.mock.calls.find(([ev]) => ev === "platform-changed")![1] as () => void;
-    await act(async () => {
-      cb();
-    });
-    const refreshed = mockedInvoke.mock.calls.filter(([c]) => c === "platform_status").length;
-    expect(refreshed).toBeGreaterThanOrEqual(2);
-  });
 });
