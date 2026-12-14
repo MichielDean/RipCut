@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
-import { commands, events } from "./commands";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { commands, events } from "./commands";
 import SettingsPage from "./Settings";
 import type { HistoryItem } from "./types";
 
@@ -69,11 +68,6 @@ export default function App() {
           setView(event.payload);
         }),
       );
-      unlisteners.push(await listen(events.platformChanged, () => {
-        invoke<PlatformStatus>(commands.platformStatus)
-          .then(setPlatform)
-          .catch(() => {});
-      }));
 
       const initial = await invoke<StoreView>(commands.getView);
       setView(initial);

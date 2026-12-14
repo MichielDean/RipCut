@@ -1,8 +1,9 @@
 // Names crossing the Tauri IPC boundary, one definition per name: every
 // invoke/listen call resolves its identifier here, so a rename is one edit
 // and a typo is caught before the runtime string mismatch fails silently.
-// Names must match the #[tauri::command] functions registered in lib.rs and
-// the event names emitted from src-tauri/src/events.rs.
+// Command names must match the #[tauri::command] functions registered in
+// lib.rs; event names must match the strings the backend emits (currently
+// the one in src-tauri/src/events.rs).
 
 export const commands = {
   getView: "get_view",
@@ -18,5 +19,4 @@ export const commands = {
 
 export const events = {
   viewUpdated: "view-updated",
-  platformChanged: "platform-changed",
 } as const;
