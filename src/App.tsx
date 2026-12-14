@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { convertFileSrc } from "@tauri-apps/api/core";
@@ -9,10 +9,7 @@ import type { HistoryItem } from "./types";
 /**
  * The Bezel: a pure view of the Rust-owned store state.
  * Lifecycle events (all driven in Rust):
- *   "bezel-show"       → bezel is visible, selection reset
- *   "bezel-step"       → selection moved back one position
- *   "paste-selected"   → chord released, item pasted, bezel hides
- *   "view-updated"     → { store, items, selection } snapshot
+ *   "view-updated"     → { store, items, selection } snapshot, one per mutation
  */
 export interface StoreView {
   store: "history" | "favorites";
@@ -32,8 +29,6 @@ export interface PlatformStatus {
 export default function App() {
   const [view, setView] = useState<StoreView | null>(null);
   const [platform, setPlatform] = useState<PlatformStatus | null>(null);
-  const viewRef = useRef<StoreView | null>(null);
-  viewRef.current = view;
 
   if (getCurrentWebviewWindow().label === "settings") {
     return <SettingsPage />;
@@ -41,44 +36,20 @@ export default function App() {
 
   useEffect(() => {
     // Focused bezel (mac, Flycut model): the webview owns bezel keys while
-    // focused. Mapping mirrors the windows worker-tap behavior.
+    // focused. The frontend is a dumb transport: every recognized keypress
+    // crosses the router core via one command, so the webview path and the
+    // key-stream path stay identical by construction.
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat) return;
-      const send = (cmd: string, args?: Record<string, unknown>) => {
-        e.preventDefault();
-        invoke(cmd, args ?? {}).catch(() => {});
-      };
-      switch (e.key) {
-        case "Escape":
-          send("cancel_bezel");
-          return;
-        case "ArrowUp":
-        case "ArrowRight":
-          send("bezel_step", { direction: "forward" });
-          return;
-        case "ArrowDown":
-        case "ArrowLeft":
-          send("bezel_step", { direction: "back" });
-          return;
-        case "Enter":
-          send("paste_selected");
-          return;
-        case "Tab":
-          send("bezel_search_toggle");
-          return;
-        case "Backspace":
-          send("bezel_search_back");
-          return;
-        default:
-          if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-            const searching = viewRef.current?.searching === true;
-            if (/[0-9]/.test(e.key) && !searching) {
-              send("bezel_jump", { digit: Number(e.key) });
-            } else if (searching) {
-              send("bezel_search_char", { ch: e.key });
-            }
-          }
-      }
+      e.preventDefault();
+      invoke("bezel_key", {
+        input: {
+          key: e.key,
+          ctrl: e.ctrlKey,
+          meta: e.metaKey,
+          alt: e.altKey,
+        },
+      }).catch(() => {});
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -86,14 +57,10 @@ export default function App() {
 
 
   useEffect(() => {
+    // Rust owns bezel state; each mutation publishes a fresh snapshot on
+    // "view-updated". One emit rule on one seam — no poll, no per-path
+    // bookkeeping.
     const unlisteners: Array<() => void> = [];
-
-    // Poll the Rust-owned state: deterministic under all event-bus failure modes
-    const poll = setInterval(() => {
-      invoke<StoreView>("get_view")
-        .then((snapshot) => setView(snapshot))
-        .catch(() => {});
-    }, 400);
 
     const wire = async () => {
       unlisteners.push(
@@ -101,8 +68,6 @@ export default function App() {
           setView(event.payload);
         }),
       );
-      unlisteners.push(await listen("bezel-show", () => {}));
-      unlisteners.push(await listen("bezel-step", () => {}));
       unlisteners.push(await listen("platform-changed", () => {
         invoke<PlatformStatus>("platform_status")
           .then(setPlatform)
@@ -118,7 +83,6 @@ export default function App() {
     wire();
 
     return () => {
-      clearInterval(poll);
       unlisteners.forEach((off) => off());
     };
   }, []);

@@ -93,7 +93,6 @@ pub enum Action {
     /// Main chord while visible: step back + emit the step event.
     Cycle,
     HideBezel,
-    EmitView,
     /// Fire the paste bridge exactly once.
     RequestPaste,
     ToggleSearch,
@@ -151,8 +150,8 @@ impl Core {
             return Vec::new();
         }
         match (role, bezel_visible) {
-            (Role::Prev, true) => vec![Action::StepBack, Action::EmitView],
-            (Role::Next, true) => vec![Action::StepForward, Action::EmitView],
+            (Role::Prev, true) => vec![Action::StepBack],
+            (Role::Next, true) => vec![Action::StepForward],
             (Role::Main, true) => vec![Action::Cycle],
             (Role::Main, false) => {
                 self.armed = true;
@@ -198,7 +197,7 @@ impl Core {
             Key::Esc => {
                 if ev.searching {
                     // Esc exits search first, leaves the bezel open.
-                    vec![Action::ClearSearch, Action::EmitView]
+                    vec![Action::ClearSearch]
                 } else {
                     vec![Action::HideBezel]
                 }
@@ -207,19 +206,19 @@ impl Core {
                 // Searching is sticky: releasing the chord must not paste
                 // (that is Tab's whole purpose).
                 self.armed = false;
-                vec![Action::ToggleSearch, Action::EmitView]
+                vec![Action::ToggleSearch]
             }
             Key::Return => {
                 self.armed = false;
                 vec![Action::RequestPaste, Action::HideBezel]
             }
-            Key::Left => vec![Action::StepBack, Action::EmitView],
-            Key::Up => vec![Action::StepForward, Action::EmitView],
-            Key::Right => vec![Action::StepForward, Action::EmitView],
-            Key::Down => vec![Action::StepBack, Action::EmitView],
+            Key::Left => vec![Action::StepBack],
+            Key::Up => vec![Action::StepForward],
+            Key::Right => vec![Action::StepForward],
+            Key::Down => vec![Action::StepBack],
             Key::Backspace => {
                 if ev.searching {
-                    vec![Action::PopSearch, Action::EmitView]
+                    vec![Action::PopSearch]
                 } else {
                     Vec::new()
                 }
@@ -230,32 +229,32 @@ impl Core {
                     self.armed = false;
                     vec![Action::HideBezel]
                 } else if ev.searching {
-                    vec![Action::PushSearch(' '), Action::EmitView]
+                    vec![Action::PushSearch(' ')]
                 } else {
                     Vec::new()
                 }
             }
             Key::Letter(letter) => {
                 if ev.searching {
-                    vec![Action::PushSearch(letter), Action::EmitView]
+                    vec![Action::PushSearch(letter)]
                 } else if letter == 'f' {
                     if shift {
-                        vec![Action::Favorite, Action::EmitView]
+                        vec![Action::Favorite]
                     } else {
-                        vec![Action::ToggleStore, Action::EmitView]
+                        vec![Action::ToggleStore]
                     }
                 } else if letter == 's' {
-                    vec![Action::Save { with_shift: shift }, Action::EmitView]
+                    vec![Action::Save { with_shift: shift }]
                 } else {
-                    vec![Action::EmitView]
+                    Vec::new()
                 }
             }
             Key::Digit(d) => {
                 if ev.searching {
                     let c = char::from_digit(d, 10).unwrap_or('0');
-                    vec![Action::PushSearch(c), Action::EmitView]
+                    vec![Action::PushSearch(c)]
                 } else {
-                    vec![Action::Jump(d as usize), Action::EmitView]
+                    vec![Action::Jump(d as usize)]
                 }
             }
             _ => Vec::new(),
@@ -315,8 +314,8 @@ mod tests {
     #[test]
     fn prev_next_only_act_while_visible() {
         let mut c = core();
-        assert_eq!(c.role(Role::Prev, true), vec![A::StepBack, A::EmitView]);
-        assert_eq!(c.role(Role::Next, true), vec![A::StepForward, A::EmitView]);
+        assert_eq!(c.role(Role::Prev, true), vec![A::StepBack]);
+        assert_eq!(c.role(Role::Next, true), vec![A::StepForward]);
         assert!(c.role(Role::Prev, false).is_empty());
         assert!(c.role(Role::Next, false).is_empty());
     }
@@ -333,20 +332,14 @@ mod tests {
     fn tab_makes_searching_sticky() {
         let mut c = core();
         c.role(Role::Main, false);
-        assert_eq!(
-            c.key(press(Key::Tab, true, false)),
-            vec![A::ToggleSearch, A::EmitView]
-        );
+        assert_eq!(c.key(press(Key::Tab, true, false)), vec![A::ToggleSearch]);
         assert!(c.key(ctrl_up(true)).is_empty());
     }
 
     #[test]
     fn esc_exits_search_first() {
         let mut c = core();
-        assert_eq!(
-            c.key(press(Key::Esc, true, true)),
-            vec![A::ClearSearch, A::EmitView]
-        );
+        assert_eq!(c.key(press(Key::Esc, true, true)), vec![A::ClearSearch]);
         // Esc hides, and does NOT disarm: chord release after Esc still
         // pastes (preserved behaviour).
         c.role(Role::Main, false);
@@ -375,25 +368,13 @@ mod tests {
     #[test]
     fn arrows_and_digits() {
         let mut c = core();
-        assert_eq!(
-            c.key(press(Key::Right, true, false)),
-            vec![A::StepForward, A::EmitView]
-        );
-        assert_eq!(
-            c.key(press(Key::Up, true, false)),
-            vec![A::StepForward, A::EmitView]
-        );
-        assert_eq!(
-            c.key(press(Key::Down, true, false)),
-            vec![A::StepBack, A::EmitView]
-        );
-        assert_eq!(
-            c.key(press(Key::Digit(3), true, false)),
-            vec![A::Jump(3), A::EmitView]
-        );
+        assert_eq!(c.key(press(Key::Right, true, false)), vec![A::StepForward]);
+        assert_eq!(c.key(press(Key::Up, true, false)), vec![A::StepForward]);
+        assert_eq!(c.key(press(Key::Down, true, false)), vec![A::StepBack]);
+        assert_eq!(c.key(press(Key::Digit(3), true, false)), vec![A::Jump(3)]);
         assert_eq!(
             c.key(press(Key::Digit(3), true, true)),
-            vec![A::PushSearch('3'), A::EmitView]
+            vec![A::PushSearch('3')]
         );
     }
 
@@ -402,7 +383,7 @@ mod tests {
         let mut c = core();
         assert_eq!(
             c.key(press(Key::Letter('f'), true, false)),
-            vec![A::ToggleStore, A::EmitView]
+            vec![A::ToggleStore]
         );
         // shift+shift press to hold shift first
         c.set_chord_uses_ctrl(true);
@@ -412,16 +393,14 @@ mod tests {
         );
         assert_eq!(
             c.key(press(Key::Letter('f'), true, false)),
-            vec![A::Favorite, A::EmitView]
+            vec![A::Favorite]
         );
         assert_eq!(
             c.key(press(Key::Letter('s'), true, false)),
-            vec![A::Save { with_shift: true }, A::EmitView]
+            vec![A::Save { with_shift: true }]
         );
-        assert_eq!(
-            c.key(press(Key::Letter('x'), true, false)),
-            vec![A::EmitView]
-        );
+        // Other letters decide nothing; no mutation means no view publish.
+        assert!(c.key(press(Key::Letter('x'), true, false)).is_empty());
     }
 
     #[test]
@@ -439,7 +418,7 @@ mod tests {
         let mut c = core();
         assert_eq!(
             c.key(press(Key::Space, true, true)),
-            vec![A::PushSearch(' '), A::EmitView]
+            vec![A::PushSearch(' ')]
         );
     }
 
@@ -483,12 +462,12 @@ mod tests {
             .is_empty());
         assert_eq!(
             c.key(press(Key::Letter('f'), true, false)),
-            vec![A::Favorite, A::EmitView]
+            vec![A::Favorite]
         );
         c.key(release(Key::Modifier(super::Modifier::Shift), true));
         assert_eq!(
             c.key(press(Key::Letter('f'), true, false)),
-            vec![A::ToggleStore, A::EmitView]
+            vec![A::ToggleStore]
         );
     }
 
@@ -518,10 +497,7 @@ mod tests {
     #[test]
     fn digit_zero_jumps_the_tenth_entry() {
         let mut c = core();
-        assert_eq!(
-            c.key(press(Key::Digit(0), true, false)),
-            vec![A::Jump(0), A::EmitView]
-        );
+        assert_eq!(c.key(press(Key::Digit(0), true, false)), vec![A::Jump(0)]);
     }
 
     #[test]
@@ -549,10 +525,7 @@ mod tests {
     #[test]
     fn backspace_only_edits_search() {
         let mut c = core();
-        assert_eq!(
-            c.key(press(Key::Backspace, true, true)),
-            vec![A::PopSearch, A::EmitView]
-        );
+        assert_eq!(c.key(press(Key::Backspace, true, true)), vec![A::PopSearch]);
         assert!(c.key(press(Key::Backspace, true, false)).is_empty());
     }
 }
