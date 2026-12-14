@@ -122,15 +122,17 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
     sleep(1500);
     capture_shot(
         app,
-        "main",
-        "RipCut",
-        &dir.join("bezel-history.png"),
-        "bezel-history.png",
-        "Bezel — clipboard history",
-        "The bezel over the desktop, showing the newest clipboard items \
-         with the first position selected. This is the view you see right \
-         after opening the chord: history items 1-10, keyboard hints in the \
-         footer, favorites tinted yellow where the store carries them.",
+        &dir,
+        ShotSpec {
+            window_label: "main",
+            title: "RipCut",
+            file_name: "bezel-history.png",
+            caption: "Bezel — clipboard history",
+            description: "The bezel over the desktop, showing the newest clipboard items \
+             with the first position selected. This is the view you see right \
+             after opening the chord: history items 1-10, keyboard hints in the \
+             footer, favorites tinted yellow where the store carries them.",
+        },
         &mut failures,
         &mut manifest_shots,
     );
@@ -144,14 +146,16 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
     sleep(1500);
     capture_shot(
         app,
-        "main",
-        "RipCut",
-        &dir.join("bezel-search.png"),
-        "bezel-search.png",
-        "Bezel — search filter",
-        "The bezel with the search field active and the query \"depl\" typed. \
-         The list is reduced to entries matching the query, so this shot \
-         demonstrates live filtering while the chord is still held.",
+        &dir,
+        ShotSpec {
+            window_label: "main",
+            title: "RipCut",
+            file_name: "bezel-search.png",
+            caption: "Bezel — search filter",
+            description: "The bezel with the search field active and the query \"depl\" typed. \
+             The list is reduced to entries matching the query, so this shot \
+             demonstrates live filtering while the chord is still held.",
+        },
         &mut failures,
         &mut manifest_shots,
     );
@@ -163,14 +167,16 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
     sleep(1500);
     capture_shot(
         app,
-        "main",
-        "RipCut",
-        &dir.join("bezel-favorites.png"),
-        "bezel-favorites.png",
-        "Bezel — favorites store",
-        "The bezel switched to the favorites store (toggled with F): only \
-         starred items are listed and the panel carries the yellow-tinted \
-         favorites styling. Reached with Shift+F from any item.",
+        &dir,
+        ShotSpec {
+            window_label: "main",
+            title: "RipCut",
+            file_name: "bezel-favorites.png",
+            caption: "Bezel — favorites store",
+            description: "The bezel switched to the favorites store (toggled with F): only \
+             starred items are listed and the panel carries the yellow-tinted \
+             favorites styling. Reached with Shift+F from any item.",
+        },
         &mut failures,
         &mut manifest_shots,
     );
@@ -214,14 +220,16 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
     }
     capture_shot(
         app,
-        "settings",
-        "RipCut Settings",
-        &dir.join("settings.png"),
-        "settings.png",
-        "Settings window",
-        "The preferences window: press-to-record inputs for the main, prev \
-         and next chords, the move-pasted-to-top toggle, and the update \
-         check. Config changes apply live.",
+        &dir,
+        ShotSpec {
+            window_label: "settings",
+            title: "RipCut Settings",
+            file_name: "settings.png",
+            caption: "Settings window",
+            description: "The preferences window: press-to-record inputs for the main, prev \
+             and next chords, the move-pasted-to-top toggle, and the update \
+             check. Config changes apply live.",
+        },
         &mut failures,
         &mut manifest_shots,
     );
@@ -277,26 +285,39 @@ fn save_and_record(
     }
 }
 
-/// Capture a window as PNG, saving to `path`. Tries window-by-title capture
-/// first (Windows, macOS: real session with a window manager). On the Linux
-/// Xvfb test display no window manager publishes the EWMH client list, so a
-/// monitor-capture cropped to the window's own bounds is the fallback.
-/// On success the shot's caption and description are appended to `shots` so
-/// the manifest written by capture_all stays in sync with what is on disk.
-/// Tauri command shape and the capture contract keep these as flat params;
-/// a shot-spec struct is the cleaner long-term shape if this list grows.
-#[allow(clippy::too_many_arguments)]
+/// One screen's capture identity: which window, how it is titled, which
+/// file it writes, and the manifest copy. The output directory and the
+/// shared failure/manifest lists stay sweep-level parameters.
+struct ShotSpec<'a> {
+    window_label: &'a str,
+    title: &'a str,
+    file_name: &'a str,
+    caption: &'a str,
+    description: &'a str,
+}
+
+/// Capture a window as PNG, saving to `<dir>/<spec.file_name>`. Tries
+/// window-by-title capture first (Windows, macOS: real session with a
+/// window manager). On the Linux Xvfb test display no window manager
+/// publishes the EWMH client list, so a monitor-capture cropped to the
+/// window's own bounds is the fallback. On success the shot's caption and
+/// description are appended to `shots` so the manifest written by
+/// capture_all stays in sync with what is on disk.
 fn capture_shot(
     app: &tauri::AppHandle<tauri::Wry>,
-    window_label: &str,
-    title: &str,
-    path: &std::path::Path,
-    file_name: &str,
-    caption: &str,
-    description: &str,
+    dir: &std::path::Path,
+    spec: ShotSpec,
     failures: &mut Vec<&'static str>,
     shots: &mut Vec<ShotManifestEntry>,
 ) {
+    let ShotSpec {
+        window_label,
+        title,
+        file_name,
+        caption,
+        description,
+    } = spec;
+    let path = dir.join(file_name);
     let webview = app.get_webview_window(window_label);
     if webview.is_none() {
         failures.push("capture: app window gone");
@@ -308,7 +329,7 @@ fn capture_shot(
         }
         match candidate.capture_image() {
             Ok(image) => {
-                if save_and_record(image, path, file_name, caption, description, shots) {
+                if save_and_record(image, &path, file_name, caption, description, shots) {
                     return;
                 }
             }
@@ -330,7 +351,7 @@ fn capture_shot(
                 );
                 match monitor_crop(pos.x, pos.y, size.width, size.height) {
                     Some(image) => {
-                        if save_and_record(image, path, file_name, caption, description, shots) {
+                        if save_and_record(image, &path, file_name, caption, description, shots) {
                             return;
                         }
                     }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { commands } from "./commands";
 import { invoke } from "@tauri-apps/api/core";
 
 /**
@@ -27,7 +28,7 @@ export default function HotkeyInput({
   useEffect(() => {
     if (!recording) return;
 
-    invoke("suspend_global_hotkeys").catch(() => {});
+    invoke(commands.suspendGlobalHotkeys).catch(() => {});
 
     const stagedModifiers = (event: KeyboardEvent): string[] => {
       const parts: string[] = [];
@@ -64,7 +65,7 @@ export default function HotkeyInput({
     const finish = (result: string) => {
       setRecording(false);
       onBlurFinish.current = null;
-      invoke("resume_global_hotkeys").catch(() => {});
+      invoke(commands.resumeGlobalHotkeys).catch(() => {});
       if (result === "__clear__") {
         onCommit("");
       } else if (result !== "__cancel__" && result && result.includes("+")) {
@@ -99,7 +100,7 @@ export default function HotkeyInput({
     return () => {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keyup", blockEvent, true);
-      invoke("resume_global_hotkeys").catch(() => {});
+      invoke(commands.resumeGlobalHotkeys).catch(() => {});
     };
   }, [recording, onCommit]);
 

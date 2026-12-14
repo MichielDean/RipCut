@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
-import { convertFileSrc } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { commands, events } from "./commands";
 import SettingsPage from "./Settings";
 import type { HistoryItem } from "./types";
 
@@ -42,7 +42,7 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat) return;
       e.preventDefault();
-      invoke("bezel_key", {
+      invoke(commands.bezelKey, {
         input: {
           key: e.key,
           ctrl: e.ctrlKey,
@@ -64,19 +64,14 @@ export default function App() {
 
     const wire = async () => {
       unlisteners.push(
-        await listen<StoreView>("view-updated", (event) => {
+        await listen<StoreView>(events.viewUpdated, (event) => {
           setView(event.payload);
         }),
       );
-      unlisteners.push(await listen("platform-changed", () => {
-        invoke<PlatformStatus>("platform_status")
-          .then(setPlatform)
-          .catch(() => {});
-      }));
 
-      const initial = await invoke<StoreView>("get_view");
+      const initial = await invoke<StoreView>(commands.getView);
       setView(initial);
-      await invoke<PlatformStatus>("platform_status")
+      await invoke<PlatformStatus>(commands.platformStatus)
         .then(setPlatform)
         .catch(() => {});
     };

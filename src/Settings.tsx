@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { commands } from "./commands";
 import HotkeyInput from "./HotkeyInput";
 
 interface Settings {
@@ -41,7 +42,7 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
-    invoke<Settings>("get_settings")
+    invoke<Settings>(commands.getSettings)
       .then((s) =>
         setDraft({
           hotkeys: { hotkey: s.hotkey, hotkey_prev: s.hotkey_prev, hotkey_next: s.hotkey_next },
@@ -56,12 +57,12 @@ export default function SettingsPage() {
   const checkUpdate = async () => {
     setUpdateStatus("Checking for updates…");
     try {
-      const version = await invoke<string>("check_update");
+      const version = await invoke<string>(commands.checkUpdate);
       if (version) {
         setUpdateStatus(
           `Version ${version} available — installing now. The app will restart.`,
         );
-        await invoke("install_update");
+        await invoke(commands.installUpdate);
       } else {
         setUpdateStatus("RipCut is up to date.");
       }
@@ -73,7 +74,7 @@ export default function SettingsPage() {
   const save = async () => {
     try {
       const { hotkeys, historyLimit, startMinimized, movePastedToTop } = draft;
-      const updated = await invoke<Settings>("update_settings", {
+      const updated = await invoke<Settings>(commands.updateSettings, {
         patch: {
           hotkey: hotkeys.hotkey,
           hotkey_prev: hotkeys.hotkey_prev,
