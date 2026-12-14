@@ -3,6 +3,3 @@
 //! silent drift; both sides resolve one definition.
 
 pub const VIEW_EVENT: &str = "view-updated";
-pub const SHOW_EVENT: &str = "bezel-show";
-pub const STEP_EVENT: &str = "bezel-step";
-pub const PASTE_EVENT: &str = "paste-selected";

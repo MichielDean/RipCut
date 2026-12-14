@@ -9,9 +9,8 @@
 //! the paste-bridge thread in lib.rs); per-platform injection details for
 //! Windows and Linux live in paste_win.rs and platform.rs respectively.
 
-use crate::events::PASTE_EVENT;
 use crate::state::HistoryItem;
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 /// Runs the whole paste for the given selection (or the no-selection branch
 /// when `None`): hide, clipboard write, platform injection, frontend emit,
@@ -74,7 +73,6 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
                     }
                 }
             }
-            let _ = app.emit(PASTE_EVENT, ());
             if app.state::<crate::settings::Settings>().move_pasted_to_top {
                 app.state::<crate::AppState>().promote_pasted();
                 log::debug!("promoted pasted clip to top");
@@ -85,7 +83,9 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
             hide_main_window(app, "bridge-hide-none");
         }
     }
+    // The one emit rule: these mutations publish their own snapshot.
     state.clear_search();
+    crate::executor::emit_view(app, &state);
 }
 
 /// Hide the bezel window for a paste (mac hops to the main thread; HIToolbox
