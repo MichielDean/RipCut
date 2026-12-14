@@ -64,13 +64,15 @@ function stubBackend() {
     if (cmd === "get_settings") return Promise.resolve(sampleSettings());
     if (cmd === "platform_status") return Promise.resolve({ platform: "linux" });
     if (cmd === "update_settings") return Promise.resolve(sampleSettings());
+    if (cmd === "check_update") return Promise.resolve("1.2.3");
     return Promise.resolve(undefined);
   });
 }
 
 /** Exercise every invoke surface the UI owns: the bezel key handler, the
- * poll/event loop, and the settings page (save + update check). Every
- * command that fires lands in the mock's call log. */
+ * poll/event loop, and the settings page (hotkey suspend/resume, save,
+ * update check + install). Every command that fires lands in the mock's
+ * call log. */
 async function exerciseAllInvokes() {
   render(<App />);
   for (const key of ["Escape", "ArrowUp", "ArrowLeft", "Enter", "Tab", "Backspace", "5"]) {
@@ -78,6 +80,8 @@ async function exerciseAllInvokes() {
   }
 
   render(<SettingsPage />);
+  // start hotkey recording (suspends global hotkeys) and leave it (resumes)
+  await userEvent.click(screen.getByText(sampleSettings().hotkey));
   await userEvent.click(screen.getByText("Save"));
   await userEvent.click(screen.getByText("Check for updates"));
 
@@ -87,17 +91,15 @@ async function exerciseAllInvokes() {
 /** Commands the UI must reach during the exercise; if a new invoke path
  * appears in the frontend, add it here so the pin keeps full coverage. */
 const MUST_INVOKE = [
-  "cancel_bezel",
-  "bezel_step",
-  "paste_selected",
-  "bezel_search_toggle",
-  "bezel_search_back",
-  "bezel_jump",
+  "bezel_key",
   "get_view",
   "platform_status",
   "get_settings",
   "update_settings",
+  "suspend_global_hotkeys",
+  "resume_global_hotkeys",
   "check_update",
+  "install_update",
 ];
 
 describe("rust↔frontend contract", () => {

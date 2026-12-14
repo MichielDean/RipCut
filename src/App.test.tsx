@@ -66,72 +66,29 @@ async function renderApp() {
   return utils;
 }
 
-describe("App bezel keys", () => {
-  it("Escape cancels the bezel", async () => {
+describe("App dumb-transport keys", () => {
+  it("every keypress crosses to rust as one bezel_key with raw input", async () => {
     await renderApp();
     key("Escape");
-    expect(invokeLog()).toEqual([{ cmd: "cancel_bezel", args: {} }]);
-  });
-
-  it("arrow keys step with explicit direction", async () => {
-    await renderApp();
     key("ArrowUp");
-    key("ArrowLeft");
+    key("7");
+    key("x");
     expect(invokeLog()).toEqual([
-      { cmd: "bezel_step", args: { direction: "forward" } },
-      { cmd: "bezel_step", args: { direction: "back" } },
+      { cmd: "bezel_key", args: { input: { key: "Escape", ctrl: false, meta: false, alt: false } } },
+      { cmd: "bezel_key", args: { input: { key: "ArrowUp", ctrl: false, meta: false, alt: false } } },
+      { cmd: "bezel_key", args: { input: { key: "7", ctrl: false, meta: false, alt: false } } },
+      { cmd: "bezel_key", args: { input: { key: "x", ctrl: false, meta: false, alt: false } } },
     ]);
   });
 
-  it("Enter pastes the selected item", async () => {
-    await renderApp();
-    key("Enter");
-    expect(invokeLog()).toEqual([{ cmd: "paste_selected", args: {} }]);
-  });
-
-  it("Tab toggles search", async () => {
-    await renderApp();
-    key("Tab");
-    expect(invokeLog()).toEqual([{ cmd: "bezel_search_toggle", args: {} }]);
-  });
-
-  it("Backspace backs out of search", async () => {
-    await renderApp();
-    key("Backspace");
-    expect(invokeLog()).toEqual([{ cmd: "bezel_search_back", args: {} }]);
-  });
-
-  it("digits jump when not searching", async () => {
-    await renderApp();
-    key("7");
-    expect(invokeLog()).toEqual([{ cmd: "bezel_jump", args: { digit: 7 } }]);
-  });
-
-  it("digits are search characters while searching — the digit/search branch", async () => {
-    latestView = view({ searching: true, query: "1" });
-    await renderApp();
-    key("2");
-    expect(invokeLog()).toEqual([{ cmd: "bezel_search_char", args: { ch: "2" } }]);
-  });
-
-  it("letters while searching feed bezel_search_char", async () => {
-    latestView = view({ searching: true, query: "" });
-    await renderApp();
-    key("x");
-    expect(invokeLog()).toEqual([{ cmd: "bezel_search_char", args: { ch: "x" } }]);
-  });
-
-  it("plain letters do nothing outside search mode", async () => {
-    await renderApp();
-    key("x");
-    expect(invokeLog()).toEqual([]);
-  });
-
-  it("modifier-chorded letters are ignored (they belong to global hotkeys)", async () => {
-    latestView = view({ searching: true });
+  it("modifier chords ride along in the payload, still one command", async () => {
     await renderApp();
     key("v", { ctrlKey: true });
-    expect(invokeLog()).toEqual([]);
+    key("ArrowDown", { metaKey: true, altKey: true });
+    expect(invokeLog()).toEqual([
+      { cmd: "bezel_key", args: { input: { key: "v", ctrl: true, meta: false, alt: false } } },
+      { cmd: "bezel_key", args: { input: { key: "ArrowDown", ctrl: false, meta: true, alt: true } } },
+    ]);
   });
 
   it("repeated keys are ignored", async () => {
@@ -146,6 +103,15 @@ describe("App bezel keys", () => {
     await renderApp();
     mockedInvoke.mockImplementation(() => Promise.reject(new Error("boom")));
     expect(() => key("Escape")).not.toThrow(); // fire-and-forget path
+  });
+});
+
+describe("App mount fetches", () => {
+  it("fetches the initial view and platform on mount", async () => {
+    await renderApp();
+    const cmds = mockedInvoke.mock.calls.map(([c]) => c);
+    expect(cmds).toContain("get_view");
+    expect(cmds).toContain("platform_status");
   });
 });
 
@@ -226,13 +192,21 @@ describe("App state sync", () => {
     expect(screen.getByText("fresh")).toBeInTheDocument();
   });
 
-  it("polling falls back to a fresh snapshot after the interval", async () => {
+  it("platform-changed refreshes the platform status", async () => {
     await renderApp();
-    latestView = view({ items: [{ content: "polled" }] });
+    mockedInvoke.mockImplementation((cmd: string) =>
+      cmd === "platform_status"
+        ? Promise.resolve({ platform: "macos" })
+        : Promise.resolve(latestView),
+    );
+    const handlers = await vi.mocked(
+      (await import("@tauri-apps/api/event")).listen,
+    );
+    const cb = handlers.mock.calls.find(([ev]) => ev === "platform-changed")![1] as () => void;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(400);
-      await vi.advanceTimersByTimeAsync(400);
+      cb();
     });
-    expect(screen.getByText("polled")).toBeInTheDocument();
+    const refreshed = mockedInvoke.mock.calls.filter(([c]) => c === "platform_status").length;
+    expect(refreshed).toBeGreaterThanOrEqual(2);
   });
 });
