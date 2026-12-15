@@ -50,7 +50,7 @@ pub(crate) fn dispatch_role(app: &AppHandle<tauri::Wry>, role: keyrouter::Role) 
 pub(crate) fn dispatch_key(app: &AppHandle<tauri::Wry>, event: KeyEvent) {
     let keyhook::KeyEvent { is_press, vk } = event;
     #[cfg(debug_assertions)]
-    crate::state::debug_file_log(
+    crate::diag::app_log(
         app,
         &format!("keypress event: press={} vk={vk:#06x}", is_press),
     );
