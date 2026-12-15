@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::keyhook::{self, KeyEvent};
 use crate::keyrouter;
-use crate::state::AppState;
+use crate::state::{AppState, StoreView};
 
 use crate::events;
 
@@ -325,6 +325,12 @@ fn key_from_webview(input: &BezelKeyInput) -> Option<keyrouter::Key> {
         }
         _ => return None,
     })
+}
+
+/// Current bezel view: active store, items, selection.
+#[tauri::command]
+pub fn get_view(state: tauri::State<AppState>) -> StoreView {
+    state.view()
 }
 
 /// The webview's bezel key press, routed through the router core like every

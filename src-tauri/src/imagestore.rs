@@ -4,8 +4,11 @@
 //! it. Hash-addressed: identical pixels reuse the file. Walk-state owns the
 //! referenced set; the cache owns every disk decision behind its interface.
 
+use crate::store::{HistoryItem, ItemKind};
 use std::collections::HashSet;
 use std::path::PathBuf;
+
+/// Content hash of raw RGBA bytes; the cache's on-disk address.
 use std::sync::Mutex;
 
 /// Content hash of raw RGBA bytes; the cache's on-disk address.
@@ -142,6 +145,73 @@ impl ImageCache {
                 }
             }
         }
+    }
+}
+
+
+// These live beside the cache because they are the disk half of every
+// store mutation that can drop an image reference.
+
+impl crate::state::AppState {
+    /// Directory holding the `<hash>.png` file for an image kind.
+    pub fn image_path(&self, file: &str) -> Option<PathBuf> {
+        self.images.path(file)
+    }
+
+    /// Capture a new image entry: raw RGBA bytes through the image cache,
+    /// hash-addressed on disk, idempotent on identical pixels.
+    pub fn capture_image(&self, rgba: Vec<u8>, width: u32, height: u32) -> Option<HistoryItem> {
+        let cached = self.images.capture(rgba, width, height)?;
+        let content = cached.file.trim_end_matches(".png").to_string();
+        Some(HistoryItem {
+            content,
+            kind: ItemKind::Image {
+                file: cached.file.clone(),
+                width: cached.width,
+                height: cached.height,
+            },
+            path: Some(cached.path.to_string_lossy().into_owned()),
+        })
+    }
+
+    pub(crate) fn delete_unreferenced_images(&self, candidates: Vec<String>) {
+        if candidates.is_empty() {
+            return;
+        }
+        let referenced = self.referenced_image_files();
+        self.images.release(&candidates, Some(&referenced));
+    }
+
+    /// The image files both stores name: the reference set the cache GCs against.
+    fn referenced_image_files(&self) -> HashSet<String> {
+        crate::state::lock(&self.history)
+            .items
+            .iter()
+            .chain(crate::state::lock(&self.favorites).items.iter())
+            .filter_map(|i| match &i.kind {
+                ItemKind::Image { file, .. } => Some(file.clone()),
+                ItemKind::Text => None,
+            })
+            .collect()
+    }
+
+    /// At startup, remove PNG (and leftover `.part`) files that no store
+    /// references — e.g. images whose entries were lost, or interrupted
+    /// captures. Content-hash addressing means a file is deleted only when
+    /// neither history nor favorites references it.
+    pub(crate) fn prune_images(&self) {
+        let referenced = self.referenced_image_files();
+        self.images.prune(&referenced);
+    }
+
+    /// Attach the absolute PNG path to an image item once images_dir is known.
+    pub(crate) fn hydrate_image_path(&self, mut item: HistoryItem) -> HistoryItem {
+        if let ItemKind::Image { file, .. } = &item.kind {
+            item.path = self
+                .image_path(file)
+                .map(|p| p.to_string_lossy().into_owned());
+        }
+        item
     }
 }
 

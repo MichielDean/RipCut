@@ -1,258 +1,15 @@
-//! Clipboard history state, split into two stores (main + favorites),
+//! Clipboard history app state, split into two stores (main + favorites),
 //! selected per store. All state is owned here; the frontend is a pure view.
-//! Both stores persist to JSON on every mutation.
+//! Both stores persist to JSON on every mutation. The pure store model lives
+//! in store.rs; the image lifecycle lives beside the cache in imagestore.rs.
 
-use std::collections::HashSet;
-use std::collections::VecDeque;
+pub(crate) use crate::store::lock;
+use crate::store::{PersistedItem, PersistedStores, StoreGuard, StoreState};
+pub use crate::store::{HistoryItem, ItemKind, Store, StoreView};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
 const DEFAULT_MAX_ITEMS: usize = 100;
-
-/// Locks a mutex, recovering from poison: a panic while a lock is held must
-/// not kill the clipboard watcher or the hotkey dispatch threads. The
-/// poisoned-but-consistent store is used as-is.
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Content kind. Text is unchanged behavior; images are PNG-serialized to
-/// disk (`<images_dir>/<hash>.png`) and referenced by hash, so the JSON
-/// store stays small and memory never holds big blobs.
-#[derive(Debug, Clone, Serialize, PartialEq)]
-#[serde(tag = "kind", rename_all = "lowercase")]
-pub enum ItemKind {
-    Text,
-    Image {
-        file: String,
-        width: u32,
-        height: u32,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct HistoryItem {
-    /// Stable identity string: the text itself, or the image content hash.
-    /// All store logic (dedupe, move-to-front, favorites) keys on this.
-    pub content: String,
-    pub kind: ItemKind,
-    /// Absolute PNG path for image items (frontend display only; not
-    /// persisted — the store references images by hash).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-}
-
-impl HistoryItem {
-    pub fn text(content: String) -> Self {
-        Self {
-            content,
-            kind: ItemKind::Text,
-            path: None,
-        }
-    }
-
-    pub fn is_text(&self) -> bool {
-        matches!(self.kind, ItemKind::Text)
-    }
-}
-
-/// On-disk persisted form. Legacy stores.json files hold plain strings
-/// (text) — the untagged enum keeps those readable unchanged.
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-enum PersistedItem {
-    Image {
-        image: String,
-        width: u32,
-        height: u32,
-    },
-    Text(String),
-}
-
-impl From<&HistoryItem> for PersistedItem {
-    fn from(item: &HistoryItem) -> Self {
-        match &item.kind {
-            ItemKind::Text => PersistedItem::Text(item.content.clone()),
-            ItemKind::Image { width, height, .. } => PersistedItem::Image {
-                image: item.content.clone(),
-                width: *width,
-                height: *height,
-            },
-        }
-    }
-}
-
-impl From<PersistedItem> for HistoryItem {
-    fn from(item: PersistedItem) -> Self {
-        match item {
-            PersistedItem::Image {
-                image,
-                width,
-                height,
-            } => Self {
-                content: image.clone(),
-                kind: ItemKind::Image {
-                    file: format!("{image}.png"),
-                    width,
-                    height,
-                },
-                path: None,
-            },
-            PersistedItem::Text(content) => HistoryItem::text(content),
-        }
-    }
-}
-
-/// Which store the bezel is walking through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Store {
-    History,
-    Favorites,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct StoreView {
-    pub store: Store,
-    pub items: Vec<HistoryItem>,
-    pub selection: usize,
-    pub searching: bool,
-    pub query: String,
-}
-
-/// Serializable on-disk model.
-#[derive(Serialize, Deserialize, Default)]
-struct PersistedStores {
-    history: Vec<PersistedItem>,
-    favorites: Vec<PersistedItem>,
-}
-
-struct StoreState {
-    items: VecDeque<HistoryItem>,
-    selection: usize,
-    max_items: usize,
-}
-
-impl StoreState {
-    /// Truncate to `max`, returning image files of the dropped items.
-    fn truncate_and_evicted(items: &mut VecDeque<HistoryItem>, max: usize) -> Vec<String> {
-        let mut evicted = Vec::new();
-        while items.len() > max {
-            if let Some(item) = items.pop_back() {
-                if let ItemKind::Image { file, .. } = item.kind {
-                    evicted.push(file);
-                }
-            }
-        }
-        evicted
-    }
-
-    fn new(max_items: usize) -> Self {
-        Self {
-            items: VecDeque::new(),
-            selection: 0,
-            max_items,
-        }
-    }
-
-    fn push(&mut self, item: HistoryItem) -> (bool, Vec<String>) {
-        if self
-            .items
-            .front()
-            .map(|f| f.content == item.content)
-            .unwrap_or(false)
-        {
-            return (false, Vec::new());
-        }
-        self.reselect_on_move(&item.content);
-        let mut evicted = Vec::new();
-        if self.items.len() >= self.max_items {
-            evicted = Self::truncate_and_evicted(&mut self.items, self.max_items - 1);
-        }
-        self.items.push_front(item);
-        self.selection = 0;
-        (true, evicted)
-    }
-
-    /// When a moved item is the selected one, follow it to its new position;
-    /// otherwise clamp the selection back into range.
-    fn reselect_on_move(&mut self, content: &str) {
-        if let Some(found) = self.items.iter().position(|i| i.content == content) {
-            self.items.remove(found);
-            if found == self.selection {
-                self.selection = self.selection.min(self.items.len() - 1);
-            } else if found < self.selection {
-                self.selection -= 1;
-            }
-        }
-        self.selection = self.selection.min(self.items.len().saturating_sub(1));
-    }
-
-    fn step_back(&mut self) {
-        if self.items.is_empty() {
-            return;
-        }
-        self.selection = (self.selection + 1) % self.items.len();
-    }
-
-    fn step_forward(&mut self) {
-        if self.items.is_empty() {
-            return;
-        }
-        self.selection = (self.selection + self.items.len() - 1) % self.items.len();
-    }
-
-    /// Remove an item by content (needed while a search filter is active,
-    /// since the visible selection indexes the filtered list).
-    /// Move an item to the front (Flycut's "move used clip to top").
-    fn bring_to_front(&mut self, content: &str) -> Vec<String> {
-        if self
-            .items
-            .front()
-            .map(|i| i.content == content)
-            .unwrap_or(false)
-        {
-            self.selection = 0;
-            return Vec::new();
-        }
-        if let Some(found) = self.items.iter().position(|i| i.content == content) {
-            let moved = self.items.remove(found).unwrap();
-            let evicted = Self::truncate_and_evicted(&mut self.items, self.max_items - 1);
-            self.items.push_front(moved);
-            self.selection = 0;
-            return evicted;
-        }
-        Vec::new()
-    }
-
-    fn take_content(&mut self, content: &str) -> Option<HistoryItem> {
-        let found = self.items.iter().position(|i| i.content == content)?;
-        let item = self.items.remove(found)?;
-        self.selection = self.selection.min(self.items.len().saturating_sub(1));
-        Some(item)
-    }
-
-    fn jump(&mut self, position: usize) {
-        if position < self.items.len() {
-            self.selection = position;
-        }
-    }
-
-    fn prepend_favorite(&mut self, item: HistoryItem) -> Vec<String> {
-        let mut evicted = Vec::new();
-        if let Some(existing) = self.items.iter().position(|i| i.content == item.content) {
-            self.items.remove(existing);
-        }
-        evicted.extend(Self::truncate_and_evicted(
-            &mut self.items,
-            self.max_items - 1,
-        ));
-        self.items.push_front(item);
-        self.selection = 0;
-        evicted
-    }
-}
 
 #[derive(Debug, Default, Clone)]
 pub struct AppStatePaths {
@@ -327,19 +84,19 @@ pub mod testutil {
     }
 }
 
-pub struct AppState {
-    images: crate::imagestore::ImageCache,
-    history: Mutex<StoreState>,
-    favorites: Mutex<StoreState>,
-    active: Mutex<Store>,
-    search: Mutex<Search>,
-    self_paste: crate::selfpaste::Guard,
-    persist_path: Mutex<Option<PathBuf>>,
-    save_dir: Mutex<Option<PathBuf>>,
+pub(crate) struct AppState {
+    pub(crate) images: crate::imagestore::ImageCache,
+    pub(crate) history: Mutex<StoreState>,
+    pub(crate) favorites: Mutex<StoreState>,
+    pub(crate) active: Mutex<Store>,
+    pub(crate) search: Mutex<Search>,
+    pub(crate) self_paste: crate::selfpaste::Guard,
+    pub(crate) persist_path: Mutex<Option<PathBuf>>,
+    pub(crate) save_dir: Mutex<Option<PathBuf>>,
 }
 
 #[derive(Default)]
-struct Search {
+pub(crate) struct Search {
     active: bool,
     query: String,
     selection: usize,
@@ -404,27 +161,6 @@ impl AppState {
         self.persist();
     }
 
-    /// Directory holding the `<hash>.png` file for an image kind.
-    pub fn image_path(&self, file: &str) -> Option<PathBuf> {
-        self.images.path(file)
-    }
-
-    /// Capture a new image entry: raw RGBA bytes through the image cache,
-    /// hash-addressed on disk, idempotent on identical pixels.
-    pub fn capture_image(&self, rgba: Vec<u8>, width: u32, height: u32) -> Option<HistoryItem> {
-        let cached = self.images.capture(rgba, width, height)?;
-        let content = cached.file.trim_end_matches(".png").to_string();
-        Some(HistoryItem {
-            content,
-            kind: ItemKind::Image {
-                file: cached.file.clone(),
-                width: cached.width,
-                height: cached.height,
-            },
-            path: Some(cached.path.to_string_lossy().into_owned()),
-        })
-    }
-
     fn active(&self) -> Store {
         *lock(&self.active)
     }
@@ -484,45 +220,6 @@ impl AppState {
                 .push_front(self.hydrate_image_path(HistoryItem::from(persisted)));
         }
         self.prune_images();
-    }
-    fn delete_unreferenced_images(&self, candidates: Vec<String>) {
-        if candidates.is_empty() {
-            return;
-        }
-        let referenced = self.referenced_image_files();
-        self.images.release(&candidates, Some(&referenced));
-    }
-
-    /// The image files both stores name: the reference set the cache GCs against.
-    fn referenced_image_files(&self) -> HashSet<String> {
-        lock(&self.history)
-            .items
-            .iter()
-            .chain(lock(&self.favorites).items.iter())
-            .filter_map(|i| match &i.kind {
-                ItemKind::Image { file, .. } => Some(file.clone()),
-                ItemKind::Text => None,
-            })
-            .collect()
-    }
-
-    /// At startup, remove PNG (and leftover `.part`) files that no store
-    /// references — e.g. images whose entries were lost, or interrupted
-    /// captures. Content-hash addressing means a file is deleted only when
-    /// neither history nor favorites references it.
-    fn prune_images(&self) {
-        let referenced = self.referenced_image_files();
-        self.images.prune(&referenced);
-    }
-
-    /// Attach the absolute PNG path to an image item once images_dir is known.
-    fn hydrate_image_path(&self, mut item: HistoryItem) -> HistoryItem {
-        if let ItemKind::Image { file, .. } = &item.kind {
-            item.path = self
-                .image_path(file)
-                .map(|p| p.to_string_lossy().into_owned());
-        }
-        item
     }
 
     pub fn push_history(&self, content: String) -> bool {
@@ -758,23 +455,6 @@ impl AppState {
     pub fn view_items_of(&self, store: Store) -> Vec<HistoryItem> {
         self.store_of(store).items.iter().cloned().collect()
     }
-}
-
-type StoreGuard<'a> = std::sync::MutexGuard<'a, StoreState>;
-
-impl Store {
-    fn opposite(self) -> Store {
-        match self {
-            Store::History => Store::Favorites,
-            Store::Favorites => Store::History,
-        }
-    }
-}
-
-/// Current bezel view: active store, items, selection.
-#[tauri::command]
-pub fn get_view(state: tauri::State<AppState>) -> StoreView {
-    state.view()
 }
 
 // ── Flycut-style focused bezel: the WEBVIEW owns bezel keys while focused ──

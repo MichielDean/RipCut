@@ -15,6 +15,7 @@ mod capture;
 mod clippings;
 mod diag;
 mod imagestore;
+mod store;
 #[cfg(target_os = "windows")]
 #[path = "keyhook.rs"]
 mod keyhook;
@@ -626,7 +627,7 @@ pub fn run() {
         )
         .setup(move |app| Ok(setup_app(app, paste_tx, event_rx)?))
         .invoke_handler(tauri::generate_handler![
-            state::get_view,
+            executor::get_view,
             settings::suspend_global_hotkeys,
             settings::resume_global_hotkeys,
             executor::bezel_key,
