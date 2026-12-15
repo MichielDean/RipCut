@@ -18,18 +18,14 @@ mod imagestore;
 #[path = "keyhook.rs"]
 mod keyhook;
 #[cfg(target_os = "macos")]
-#[path = "keyhook_placeholder.rs"]
-pub mod keyhook_placeholder;
+#[path = "keyhook_macos.rs"]
+mod keyhook;
 
 #[cfg(target_os = "windows")]
 mod paste_win;
-#[cfg(target_os = "macos")]
-use keyhook_placeholder as keyhook;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 #[path = "keyhook_stub.rs"]
-pub mod keyhook_placeholder;
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
-use keyhook_placeholder as keyhook;
+mod keyhook;
 mod events;
 mod executor;
 mod keyrouter;

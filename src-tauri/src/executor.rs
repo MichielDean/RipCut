@@ -8,10 +8,7 @@
 
 use tauri::{AppHandle, Emitter, Manager};
 
-#[cfg(target_os = "windows")]
 use crate::keyhook::{self, KeyEvent};
-#[cfg(not(target_os = "windows"))]
-use crate::keyhook_placeholder::{self as keyhook, KeyEvent};
 use crate::keyrouter;
 use crate::state::AppState;
 

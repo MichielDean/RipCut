@@ -11,8 +11,4 @@ pub fn install() -> Result<std::sync::mpsc::Receiver<KeyEvent>, String> {
     Ok(rx)
 }
 
-pub fn install_forwards_to(out: &std::sync::mpsc::Sender<KeyEvent>) {
-    let _ = out; // no hook on Linux: the chord flow runs on Windows/macOS
-}
-
 pub(crate) use crate::vk;
