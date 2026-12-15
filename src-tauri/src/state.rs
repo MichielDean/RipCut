@@ -8,36 +8,13 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
 const DEFAULT_MAX_ITEMS: usize = 100;
-
-pub const DEBUG_LOG_FILE: &str = "ripcut-debug.log";
 
 /// Locks a mutex, recovering from poison: a panic while a lock is held must
 /// not kill the clipboard watcher or the hotkey dispatch threads. The
 /// poisoned-but-consistent store is used as-is.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-pub fn debug_file_log(app: &AppHandle, message: &str) {
-    use std::io::Write;
-
-    if let Ok(dir) = app.path().app_data_dir() {
-        let _ = std::fs::create_dir_all(&dir);
-        let line = format!(
-            "[{}] {}",
-            chrono::Local::now().format("%H:%M:%S%.3f"),
-            message
-        );
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(DEBUG_LOG_FILE))
-        {
-            let _ = writeln!(file, "{}", line);
-        }
-    }
 }
 
 /// Content kind. Text is unchanged behavior; images are PNG-serialized to

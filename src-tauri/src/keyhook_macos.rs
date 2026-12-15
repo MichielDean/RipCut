@@ -3,6 +3,8 @@
 
 use std::sync::mpsc;
 
+use crate::diag::tap_log as tap_diag;
+
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_graphics::event::{
     CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType, EventField,
@@ -25,29 +27,6 @@ pub fn accessibility_prompt() {
     let options = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value())]);
     unsafe {
         let _ = AXIsProcessTrustedWithOptions(&options as *const _ as *const std::ffi::c_void);
-    }
-}
-
-/// Writes a line to the tap diagnostic file. SSH sessions have no console
-/// and release builds log nothing per-event, so this file is the only event
-/// ground truth on the test Mac.
-pub fn tap_diag(line: &str) {
-    use std::io::Write;
-    let dir = std::env::var_os("HOME")
-        .map(|h| std::path::PathBuf::from(h).join("app.ripcut.desktop"))
-        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
-    std::fs::create_dir_all(&dir).ok();
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("ripcut-tap.log"))
-    {
-        let _ = writeln!(
-            f,
-            "[{}] {}",
-            chrono::Local::now().format("%H:%M:%S%.3f"),
-            line
-        );
     }
 }
 
