@@ -7,9 +7,14 @@
 use crate::store::{HistoryItem, ItemKind};
 use std::collections::HashSet;
 use std::path::PathBuf;
-
-/// Content hash of raw RGBA bytes; the cache's on-disk address.
 use std::sync::Mutex;
+
+/// Content hash of raw RGBA bytes; the cache's on-disk address. This is
+/// the one seam that mints an image entry's identity: the watcher and
+/// every consumer read the hash from here, never re-derive it.
+pub(crate) fn image_identity(rgba: &[u8]) -> String {
+    fnv1a_hex(rgba)
+}
 
 /// Content hash of raw RGBA bytes; the cache's on-disk address.
 pub(crate) fn fnv1a_hex(bytes: &[u8]) -> String {
@@ -21,9 +26,12 @@ pub(crate) fn fnv1a_hex(bytes: &[u8]) -> String {
     format!("{hash:016x}")
 }
 
-/// One captured image: the store-facing view. `file` is the hash-addressed
-/// name, `path` the absolute location for display.
+/// One captured image: the store-facing view. `content` is the entry's
+/// identity (the pixel hash — the same string the store dedupes on),
+/// `file` the hash-addressed name, `path` the absolute location for
+/// display.
 pub struct CachedImage {
+    pub content: String,
     pub file: String,
     pub path: PathBuf,
     pub width: u32,
@@ -90,6 +98,7 @@ impl ImageCache {
             std::fs::rename(&temp, &path).ok()?;
         }
         Some(CachedImage {
+            content: sig.clone(),
             file,
             path,
             width,
@@ -162,9 +171,8 @@ impl crate::state::AppState {
     /// hash-addressed on disk, idempotent on identical pixels.
     pub fn capture_image(&self, rgba: Vec<u8>, width: u32, height: u32) -> Option<HistoryItem> {
         let cached = self.images.capture(rgba, width, height)?;
-        let content = cached.file.trim_end_matches(".png").to_string();
         Some(HistoryItem {
-            content,
+            content: cached.content.clone(),
             kind: ItemKind::Image {
                 file: cached.file.clone(),
                 width: cached.width,
