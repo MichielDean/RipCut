@@ -13,6 +13,7 @@
 
 mod capture;
 mod clippings;
+mod diag;
 mod imagestore;
 #[cfg(target_os = "windows")]
 #[path = "keyhook.rs"]
@@ -122,29 +123,12 @@ pub fn resolve_role(
 /// Writes panics to a fixed file so background threads (rdev listener, paste
 /// bridge) surface crashes that would otherwise vanish with the process.
 fn install_panic_logging() {
-    let path = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(|base| {
-            std::path::PathBuf::from(base)
-                .join("app.ripcut.desktop")
-                .join("ripcut-panics.log")
-        });
+    let path = diag::panic_path();
     std::panic::set_hook(Box::new(move |info| {
-        let message = format!(
-            "[{}] PANIC: {}\n",
-            chrono::Local::now().format("%H:%M:%S%.3f"),
-            info
-        );
-        eprintln!("{}", message.trim());
+        let line = diag::timestamped(&format!("PANIC: {}", info));
+        eprintln!("{}", line.trim());
         if let Some(path) = &path {
-            use std::io::Write;
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-            {
-                let _ = writeln!(file, "{}", message.trim());
-            }
+            diag::append_path(path, line.trim());
         }
     }));
 }
@@ -266,7 +250,7 @@ fn e2e_watch_release(app: &tauri::App) {
         std::thread::spawn(move || loop {
             if trigger.exists() {
                 let _ = std::fs::remove_file(&trigger);
-                state::debug_file_log(&app_handle, "e2e release dispatch");
+                diag::app_log(&app_handle, "e2e release dispatch");
                 crate::executor::request_paste(&app_handle);
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -302,7 +286,7 @@ fn load_settings(app: &tauri::App) -> settings::Settings {
 #[cfg(target_os = "macos")]
 fn ensure_accessibility(app_handle: &tauri::AppHandle<tauri::Wry>) {
     let trusted = unsafe { AXIsProcessTrusted() };
-    state::debug_file_log(app_handle, &format!("setup: trusted={trusted}"));
+    diag::app_log(app_handle, &format!("setup: trusted={trusted}"));
     if !trusted {
         log::warn!("not Accessibility-trusted; keyboard events will be dropped until granted");
     }

@@ -25,7 +25,7 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
                 item.content.chars().take(40).collect::<String>(),
                 item.content.len()
             );
-            crate::state::debug_file_log(app, &format!("bridge: pasting item {:?}", item.content));
+            crate::diag::app_log(app, &format!("bridge: pasting item {:?}", item.content));
             // hide first so focus returns to the app the
             // user came from, then send Ctrl+V there
             hide_main_window(app, "bridge-hide");
@@ -46,13 +46,13 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
                 let result = rx
                     .recv()
                     .unwrap_or_else(|e| Err(format!("paste recv: {e}")));
-                crate::state::debug_file_log(
+                crate::diag::app_log(
                     app,
                     &format!("bridge: clipboard write done, pasting: {result:?}"),
                 );
             }
             #[cfg(target_os = "windows")]
-            crate::state::debug_file_log(
+            crate::diag::app_log(
                 app,
                 &format!(
                     "bridge: clipboard write done, pasting: {:?}",
