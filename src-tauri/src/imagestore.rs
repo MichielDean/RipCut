@@ -4,15 +4,20 @@
 //! it. Hash-addressed: identical pixels reuse the file. Walk-state owns the
 //! referenced set; the cache owns every disk decision behind its interface.
 
-use crate::store::{HistoryItem, ItemKind};
+use crate::store::{image_file, HistoryItem, ItemKind};
 use std::collections::HashSet;
 use std::path::PathBuf;
-
-/// Content hash of raw RGBA bytes; the cache's on-disk address.
 use std::sync::Mutex;
 
-/// Content hash of raw RGBA bytes; the cache's on-disk address.
-pub(crate) fn fnv1a_hex(bytes: &[u8]) -> String {
+/// Content hash of raw RGBA bytes: the seam that mints an image entry's
+/// identity. The cache names files from it, the watcher suppresses
+/// self-pastes against it, and the store dedupes on it — one fact, one
+/// producer.
+pub(crate) fn image_identity(rgba: &[u8]) -> String {
+    fnv1a_hex(rgba)
+}
+
+fn fnv1a_hex(bytes: &[u8]) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in bytes {
         hash ^= byte as u64;
@@ -21,9 +26,12 @@ pub(crate) fn fnv1a_hex(bytes: &[u8]) -> String {
     format!("{hash:016x}")
 }
 
-/// One captured image: the store-facing view. `file` is the hash-addressed
-/// name, `path` the absolute location for display.
+/// One captured image: the store-facing view. `content` is the entry's
+/// identity (the pixel hash — the same string the store dedupes on),
+/// `file` the hash-addressed name, `path` the absolute location for
+/// display.
 pub struct CachedImage {
+    pub content: String,
     pub file: String,
     pub path: PathBuf,
     pub width: u32,
@@ -68,8 +76,8 @@ impl ImageCache {
         if rgba.is_empty() || width == 0 || height == 0 {
             return None;
         }
-        let sig = fnv1a_hex(&rgba);
-        let file = format!("{sig}.png");
+        let content = image_identity(&rgba);
+        let file = image_file(&content);
         let dir = self.dir_of()?;
         let path = dir.join(&file);
         if !path.exists() {
@@ -85,11 +93,12 @@ impl ImageCache {
                 bytes
             };
             std::fs::create_dir_all(&dir).ok()?;
-            let temp = dir.join(format!("{sig}.part"));
+            let temp = dir.join(format!("{content}.part"));
             std::fs::write(&temp, encoded).ok()?;
             std::fs::rename(&temp, &path).ok()?;
         }
         Some(CachedImage {
+            content: content.clone(),
             file,
             path,
             width,
@@ -148,7 +157,6 @@ impl ImageCache {
     }
 }
 
-
 // These live beside the cache because they are the disk half of every
 // store mutation that can drop an image reference.
 
@@ -162,9 +170,8 @@ impl crate::state::AppState {
     /// hash-addressed on disk, idempotent on identical pixels.
     pub fn capture_image(&self, rgba: Vec<u8>, width: u32, height: u32) -> Option<HistoryItem> {
         let cached = self.images.capture(rgba, width, height)?;
-        let content = cached.file.trim_end_matches(".png").to_string();
         Some(HistoryItem {
-            content,
+            content: cached.content.clone(),
             kind: ItemKind::Image {
                 file: cached.file.clone(),
                 width: cached.width,

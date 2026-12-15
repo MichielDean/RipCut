@@ -280,12 +280,43 @@ pub mod linux {
         }
     }
 
-    /// Converts a settings hotkey description ("Ctrl+Shift+V") to the XDG
-    /// shortcuts-spec trigger format: uppercase modifier names (CTRL, ALT,
-    /// SHIFT, NUM, LOGO) plus the xkbcommon keysym name for the key ("v",
-    /// "Left", "Return"), joined by '+' per the XDG shortcuts spec. Anything
-    /// unparseable stays editable in the compositor's binding dialog.
     pub fn xdg_trigger(desc: &str) -> String {
+        // Preferred path: build from the one parsed hotkey grammar.
+        // Fallback path: descriptions the grammar refuses (a NUM-flavoured
+        // chord, stray empty tokens, anything else) convert token-by-token
+        // exactly like the pre-grammar converter, so no saved setting that
+        // used to produce a binding degrades to a raw invalid string; the
+        // compositor dialog stays the escape hatch for garbage.
+        if let Some(hotkey) = crate::settings::Hotkey::parse(desc) {
+            return hotkey
+                .modifiers
+                .iter()
+                .map(|modifier| match modifier {
+                    crate::settings::HotkeyModifier::Ctrl => "CTRL".to_string(),
+                    crate::settings::HotkeyModifier::Cmd => "LOGO".to_string(),
+                    crate::settings::HotkeyModifier::Shift => "SHIFT".to_string(),
+                    crate::settings::HotkeyModifier::Alt => "ALT".to_string(),
+                })
+                .chain(
+                    hotkey
+                        .key
+                        .iter()
+                        .map(|key| match key.to_lowercase().as_str() {
+                            "enter" | "return" => "Return".to_string(),
+                            "esc" | "escape" => "Escape".to_string(),
+                            "left" => "Left".to_string(),
+                            "right" => "Right".to_string(),
+                            "up" => "Up".to_string(),
+                            "down" => "Down".to_string(),
+                            "space" => "Space".to_string(),
+                            "tab" => "Tab".to_string(),
+                            other => other.to_string(),
+                        }),
+                )
+                .collect::<Vec<String>>()
+                .join("+");
+        }
+        log::warn!("xdg_trigger: {desc:?} outside the hotkey grammar; converting token-by-token");
         desc.split('+')
             .filter(|p| !p.trim().is_empty())
             .map(|p| {
@@ -314,6 +345,15 @@ pub mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn xdg_trigger_fallback_converts_grammar_refusals() {
+            // the fallback keeps the pre-grammar behavior for descriptions
+            // the grammar refuses: NUM chords, stray empty tokens, garbage
+            assert_eq!(xdg_trigger("Num+3"), "NUM+3");
+            assert_eq!(xdg_trigger("Ctrl++V"), "CTRL+v");
+            assert_eq!(xdg_trigger("Banana"), "banana"); // unknown keys lowercase, like the pre-grammar converter
+        }
 
         #[test]
         fn xdg_trigger_converts_settings_chords() {

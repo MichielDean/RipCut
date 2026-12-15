@@ -21,3 +21,7 @@
 - **Clipping save** — writing the selected entry out as a dated clipping file on disk. Text clips become text files; image clips become copies of their PNG.
 
 - **Paste-arm** — the armed state that permits exactly one paste. Armed is set when the bezel opens from the main chord and consumed by exactly one paste request; every paste trigger disarms it at the paste seam, so un-armed or already-fired requests are silently ignored.
+
+- **Mutation** — one committed change to either store. Every store mutation is committed through one step: the entries it evicted are released against both stores' reference set, and the serialized state lands on disk. A caller never hand-runs release or persistence.
+
+- **Hotkey** — the structured form of a configurable trigger description: its modifiers (a closed set: ctrl, cmd, shift, alt) plus its key. Descriptions are parsed once into the Hotkey; every consumer (chord-release policy, shortcut registration, compositor binding) reads the same parse.

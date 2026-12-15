@@ -14,6 +14,13 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// One entry identity, one naming rule: an image entry's cache file is its
+/// content hash plus `.png`. Every reconstruction of the file name from a
+/// content key goes through here, so identity and address can't diverge.
+pub(crate) fn image_file(content: &str) -> String {
+    format!("{content}.png")
+}
+
 /// Content kind. Text is unchanged behavior; images are PNG-serialized to
 /// disk (`<images_dir>/<hash>.png`) and referenced by hash, so the JSON
 /// store stays small and memory never holds big blobs.
@@ -90,7 +97,7 @@ impl From<PersistedItem> for HistoryItem {
             } => Self {
                 content: image.clone(),
                 kind: ItemKind::Image {
-                    file: format!("{image}.png"),
+                    file: crate::store::image_file(&image),
                     width,
                     height,
                 },
