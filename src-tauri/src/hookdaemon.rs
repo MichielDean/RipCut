@@ -57,9 +57,9 @@ mod win_impl {    use std::io::Write;
     }
 
     fn tcp_log(msg: &str) {
-        if let Some(dir) = diag::env_dir() {
+        if let Some(dir) = crate::diag::env_dir() {
             let _ = std::fs::create_dir_all(&dir);
-            diag::append(
+            crate::diag::append(
                 &dir,
                 "hook-daemon.log",
                 &format!(
