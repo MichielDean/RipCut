@@ -347,6 +347,15 @@ pub mod linux {
         use super::*;
 
         #[test]
+        fn xdg_trigger_fallback_converts_grammar_refusals() {
+            // the fallback keeps the pre-grammar behavior for descriptions
+            // the grammar refuses: NUM chords, stray empty tokens, garbage
+            assert_eq!(xdg_trigger("Num+3"), "NUM+3");
+            assert_eq!(xdg_trigger("Ctrl++V"), "CTRL+v");
+            assert_eq!(xdg_trigger("Banana"), "Banana");
+        }
+
+        #[test]
         fn xdg_trigger_converts_settings_chords() {
             assert_eq!(xdg_trigger("Ctrl+Shift+V"), "CTRL+SHIFT+v");
             assert_eq!(xdg_trigger("Ctrl+Shift+Left"), "CTRL+SHIFT+Left");

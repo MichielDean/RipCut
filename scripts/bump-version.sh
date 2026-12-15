@@ -46,7 +46,8 @@ if errors:
     sys.exit(1)
 # the v prefix is stripped at the top of the script, so files never carry it
 PY
-  scripts/bump-version.sh --verify "$ARG"
+  # the script may run from any cwd: call itself by absolute path
+  "$0" --verify "$ARG"
   ;;
 --verify)
   python3 - "$ARG" <<'PY'
