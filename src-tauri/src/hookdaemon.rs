@@ -7,9 +7,12 @@
 // a tauri-free standalone build). This binary is the proven form: install
 // + GetMessageW pump, exactly like hookstandalone.exe.
 
+#[path = "diag.rs"]
+#[allow(unused)]
+mod diag;
+
 #[cfg(target_os = "windows")]
-mod win_impl {
-    use std::io::Write;
+mod win_impl {    use std::io::Write;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -54,24 +57,20 @@ mod win_impl {
     }
 
     fn tcp_log(msg: &str) {
-        if let Some(base) = std::env::var_os("APPDATA") {
-            let dir = std::path::PathBuf::from(base).join("app.ripcut.desktop");
+        if let Some(dir) = diag::env_dir() {
             let _ = std::fs::create_dir_all(&dir);
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join("hook-daemon.log"))
-            {
-                let _ = writeln!(
-                    f,
+            diag::append(
+                &dir,
+                "hook-daemon.log",
+                &format!(
                     "{} {}",
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs() % 100000)
                         .unwrap_or(0),
                     msg
-                );
-            }
+                ),
+            );
         }
     }
 

@@ -29,18 +29,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     if std::env::var("RIPCT_INAPP_HOOK").as_deref() == Ok("1") {
         std::thread::spawn(move || {
             inapp::run(Box::new(move |is_press, vk| {
-                if let Some(base) = std::env::var_os("APPDATA") {
-                    use std::io::Write;
-                    let dir = std::path::PathBuf::from(base).join("app.ripcut.desktop");
-                    let _ = std::fs::create_dir_all(&dir);
-                    if let Ok(mut f) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(dir.join("ripcut-debug.log"))
-                    {
-                        let _ = writeln!(f, "inapp event: press={is_press} vk={vk:#06x}");
-                    }
-                }
+                crate::diag::env_log(&format!("inapp event: press={is_press} vk={vk:#06x}"));
                 let _ = tx.send(KeyEvent { is_press, vk });
             }));
         });
