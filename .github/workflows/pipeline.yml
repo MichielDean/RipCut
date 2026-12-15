@@ -53,20 +53,8 @@ jobs:
         if: steps.tag.outputs.should_release == 'true'
         run: |
           NEW="${{ steps.tag.outputs.next }}"
-          python3 - "$NEW" <<'PY'
-          import re, sys
-          NEW = sys.argv[1]
-          s = open('package.json').read()
-          open('package.json','w').write(re.sub(r'"version": "[^"]*"', '"version": "' + NEW + '"', s, count=1))
-          s = open('src-tauri/tauri.conf.json').read()
-          open('src-tauri/tauri.conf.json','w').write(re.sub(r'"version": "[^"]*"', '"version": "' + NEW + '"', s, count=1))
-          s = open('src-tauri/Cargo.toml').read()
-          s = re.sub(r'^(version = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>', s, count=1, flags=re.M)
-          open('src-tauri/Cargo.toml','w').write(s)
-          s = open('src-tauri/Cargo.lock').read()
-          s = re.sub(r'(name = "ripcut"\nversion = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>', s, count=1)
-          open('src-tauri/Cargo.lock','w').write(s)
-          PY
+          # one version module mints the fact; no inline regexes here
+          scripts/bump-version.sh --apply "$NEW"
           git config user.name "ripcut-release-bot"
           git config user.email "noreply@users.noreply.github.com"
           git remote set-url origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
@@ -319,10 +307,10 @@ jobs:
         run: |
           TAG="v${{ needs.release-init.outputs.next }}"
           [[ -n "$TAG" ]] || { echo "promote: no tag computed"; exit 1; }
-          # the lock version lives in the TAGED tree (release-init's bump
-          # commit), not in this job's checkout of the pre-bump run head
-          LOCKVER=$(git show "$TAG:src-tauri/Cargo.lock" | grep -m1 -A1 'name = "ripcut"' | grep '^version' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
-          [[ "$LOCKVER" == "${TAG#v}" ]] || { echo "promote: lock version $LOCKVER != tag $TAG"; exit 1; }
+          # the lock version lives in the TAGGED tree (release-init's bump
+          # commit), not in this job's checkout of the pre-bump run head —
+          # the verify module prints the version or fails the job
+          LOCKVER=$(scripts/bump-version.sh --verify-tag "${TAG#v}")
           SHIPPED=$(gh release view "$TAG" --repo "${{ github.repository }}" --json name -q .name 2>/dev/null || true)
           [[ -z "$SHIPPED" ]] || { echo "promote: $TAG already shipped"; exit 1; }
           echo "promote tag $TAG (lock $LOCKVER, tree clean)" | tee -a "$GITHUB_STEP_SUMMARY"
