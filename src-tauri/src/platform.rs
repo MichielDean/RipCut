@@ -283,30 +283,34 @@ pub mod linux {
     /// Converts a settings hotkey description ("Ctrl+Shift+V") to the XDG
     /// shortcuts-spec trigger format: uppercase modifier names (CTRL, ALT,
     /// SHIFT, NUM, LOGO) plus the xkbcommon keysym name for the key ("v",
-    /// "Left", "Return"), joined by '+' per the XDG shortcuts spec. Anything
-    /// unparseable stays editable in the compositor's binding dialog.
+    /// "Left", "Return"), joined by '+' per the XDG shortcuts spec. The
+    /// trigger is built from the one parsed hotkey grammar; a description
+    /// the grammar refuses (e.g. a NUM-flavoured chord) stays editable in
+    /// the compositor's binding dialog.
     pub fn xdg_trigger(desc: &str) -> String {
-        desc.split('+')
-            .filter(|p| !p.trim().is_empty())
-            .map(|p| {
-                let lowered = p.trim().to_lowercase();
-                match lowered.as_str() {
-                    "ctrl" | "control" => "CTRL".to_string(),
-                    "cmd" | "command" | "super" | "meta" | "win" => "LOGO".to_string(),
-                    "alt" | "opt" | "option" => "ALT".to_string(),
-                    "shift" => "SHIFT".to_string(),
-                    "num" => "NUM".to_string(),
-                    "enter" | "return" => "Return".to_string(),
-                    "esc" | "escape" => "Escape".to_string(),
-                    "left" => "Left".to_string(),
-                    "right" => "Right".to_string(),
-                    "up" => "Up".to_string(),
-                    "down" => "Down".to_string(),
-                    "space" => "Space".to_string(),
-                    "tab" => "Tab".to_string(),
-                    other => other.to_string(),
-                }
+        let Some(hotkey) = crate::settings::Hotkey::parse(desc) else {
+            return desc.to_string();
+        };
+        hotkey
+            .modifiers
+            .iter()
+            .map(|modifier| match modifier {
+                crate::settings::HotkeyModifier::Ctrl => "CTRL".to_string(),
+                crate::settings::HotkeyModifier::Cmd => "LOGO".to_string(),
+                crate::settings::HotkeyModifier::Shift => "SHIFT".to_string(),
+                crate::settings::HotkeyModifier::Alt => "ALT".to_string(),
             })
+            .chain(hotkey.key.iter().map(|key| match key.to_lowercase().as_str() {
+                "enter" | "return" => "Return".to_string(),
+                "esc" | "escape" => "Escape".to_string(),
+                "left" => "Left".to_string(),
+                "right" => "Right".to_string(),
+                "up" => "Up".to_string(),
+                "down" => "Down".to_string(),
+                "space" => "Space".to_string(),
+                "tab" => "Tab".to_string(),
+                other => other.to_string(),
+            }))
             .collect::<Vec<String>>()
             .join("+")
     }

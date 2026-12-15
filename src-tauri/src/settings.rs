@@ -12,6 +12,12 @@ use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 use crate::keyrouter::Role;
 
 impl Settings {
+    /// The main hotkey as a parsed Hotkey: the one structured read every
+    /// chord-policy consumer shares.
+    pub fn main_hotkey(&self) -> Option<Hotkey> {
+        Hotkey::parse(&self.hotkey)
+    }
+
     /// The hotkey description owning a role (main, prev, next). One accessor
     /// instead of the triple repeated at every role-driven site: adding a
     /// role touches this match and the caller loop only.
@@ -110,42 +116,107 @@ fn home_dir() -> Option<PathBuf> {
     }
 }
 
-/// Parse a hotkey description like "Cmd/Ctrl/Shift/Alt(+Super?) + <Key>".
-/// Returns None on garbage so callers fall back to the default.
-pub fn parse_hotkey(desc: &str) -> Option<Shortcut> {
-    let mut modifiers = Modifiers::empty();
-    let mut key: Option<Code> = None;
-    for token in desc.split('+') {
-        match token.trim().to_ascii_lowercase().as_str() {
-            "cmd" | "meta" | "super" => modifiers |= Modifiers::SUPER,
-            "ctrl" | "control" => modifiers |= Modifiers::CONTROL,
-            "shift" => modifiers |= Modifiers::SHIFT,
-            "alt" | "option" => modifiers |= Modifiers::ALT,
-            "left" => key = Some(Code::ArrowLeft),
-            "right" => key = Some(Code::ArrowRight),
-            "up" => key = Some(Code::ArrowUp),
-            "down" => key = Some(Code::ArrowDown),
-            "home" => key = Some(Code::Home),
-            "end" => key = Some(Code::End),
-            "space" => key = Some(Code::Space),
-            "enter" | "return" => key = Some(Code::Enter),
-            other => {
-                // any single letter a-z, or "key"+letter ("keyd" → D)
-                let letter = if other.len() == 1 && other.as_bytes()[0].is_ascii_alphabetic() {
-                    Some(other.to_uppercase())
-                } else {
-                    other
-                        .strip_prefix("key")
-                        .map(|k| k.to_uppercase())
-                        .filter(|k| k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic())
-                };
-                return letter
-                    .and_then(|l| letter_code(&l))
-                    .map(|code| Shortcut::new(Some(modifiers), code));
+/// A parsed hotkey description: modifiers in source order plus the key
+/// token (None for a modifiers-only chord like "Control"). One grammar,
+/// one parse: every consumer of a hotkey string reads this structure;
+/// no call site resplits on '+' with its own vocabulary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hotkey {
+    pub modifiers: Vec<HotkeyModifier>,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyModifier {
+    Ctrl,
+    Cmd,
+    Shift,
+    Alt,
+}
+
+impl Hotkey {
+    pub fn parse(desc: &str) -> Option<Hotkey> {
+        let desc = desc.trim();
+        if desc.is_empty() {
+            return None;
+        }
+        let mut modifiers = Vec::new();
+        let mut key: Option<String> = None;
+        for token in desc.split('+') {
+            let trimmed = token.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            match trimmed.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => modifiers.push(HotkeyModifier::Ctrl),
+                "cmd" | "command" | "meta" | "super" | "win" => {
+                    modifiers.push(HotkeyModifier::Cmd)
+                }
+                "shift" => modifiers.push(HotkeyModifier::Shift),
+                "alt" | "opt" | "option" => modifiers.push(HotkeyModifier::Alt),
+                _ => {
+                    if key.is_some() {
+                        return None;
+                    }
+                    key = Some(trimmed.to_string());
+                }
             }
         }
+        Some(Hotkey { modifiers, key })
     }
-    key.map(|code| Shortcut::new(Some(modifiers), code))
+
+    pub fn uses(&self, modifier: HotkeyModifier) -> bool {
+        self.modifiers.contains(&modifier)
+    }
+
+    /// The global-shortcut adapter's form: the parsed structure mapped onto
+    /// the plugin's Modifiers bitflags and Code enum.
+    pub fn to_shortcut(&self) -> Option<Shortcut> {
+        let mut flags = Modifiers::empty();
+        for modifier in &self.modifiers {
+            flags |= match modifier {
+                HotkeyModifier::Ctrl => Modifiers::CONTROL,
+                HotkeyModifier::Cmd => Modifiers::SUPER,
+                HotkeyModifier::Shift => Modifiers::SHIFT,
+                HotkeyModifier::Alt => Modifiers::ALT,
+            };
+        }
+        let token = self.key.as_deref()?;
+        Some(Shortcut::new(Some(flags), hotkey_code(token)?))
+    }
+}
+
+/// Key token to global-shortcut code: the named navigation keys, single
+/// letters, and "key"+letter spellings ("keyd" → D).
+fn hotkey_code(token: &str) -> Option<Code> {
+    match token.trim().to_ascii_lowercase().as_str() {
+        "left" => Some(Code::ArrowLeft),
+        "right" => Some(Code::ArrowRight),
+        "up" => Some(Code::ArrowUp),
+        "down" => Some(Code::ArrowDown),
+        "home" => Some(Code::Home),
+        "end" => Some(Code::End),
+        "space" => Some(Code::Space),
+        "enter" | "return" => Some(Code::Enter),
+        other => {
+            // any single letter a-z, or "key"+letter ("keyd" → D)
+            let letter = if other.len() == 1 && other.as_bytes()[0].is_ascii_alphabetic() {
+                Some(other.to_uppercase())
+            } else {
+                other
+                    .strip_prefix("key")
+                    .map(|k| k.to_uppercase())
+                    .filter(|k| k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic())
+            };
+            letter.and_then(|l| letter_code(&l))
+        }
+    }
+}
+
+/// Parse a hotkey description into the global-shortcut Shortcut form.
+/// Returns None on garbage so callers fall back to the default.
+pub fn parse_hotkey(desc: &str) -> Option<Shortcut> {
+    Hotkey::parse(desc)?.to_shortcut()
 }
 
 /// Field updates applied to the current settings. Missing fields keep their
