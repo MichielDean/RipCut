@@ -352,7 +352,7 @@ pub mod linux {
             // the grammar refuses: NUM chords, stray empty tokens, garbage
             assert_eq!(xdg_trigger("Num+3"), "NUM+3");
             assert_eq!(xdg_trigger("Ctrl++V"), "CTRL+v");
-            assert_eq!(xdg_trigger("Banana"), "Banana");
+            assert_eq!(xdg_trigger("Banana"), "banana"); // unknown keys lowercase, like the pre-grammar converter
         }
 
         #[test]
