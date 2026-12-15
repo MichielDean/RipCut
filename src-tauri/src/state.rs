@@ -4,8 +4,8 @@
 //! in store.rs; the image lifecycle lives beside the cache in imagestore.rs.
 
 pub(crate) use crate::store::lock;
-use crate::store::{PersistedItem, PersistedStores, StoreGuard, StoreState};
 pub use crate::store::{HistoryItem, ItemKind, Store, StoreView};
+use crate::store::{PersistedItem, PersistedStores, StoreGuard, StoreState};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -102,6 +102,59 @@ pub(crate) struct Search {
     selection: usize,
 }
 
+/// The bezel's search mode as a deep module: the filtered view, the
+/// selection that walks matches only, and the clamp-after-mutation rule
+/// all live behind one small interface. The store hands it items; the
+/// AppState face speaks view + selection, never the filter mechanics.
+impl Search {
+    /// The filtered projection: which items survive the query, and which
+    /// index the selection points at. Non-empty queries match text only;
+    /// an empty query passes every item, images included.
+    fn project(&self, items: &[HistoryItem]) -> (Vec<HistoryItem>, usize) {
+        let q = self.query.to_lowercase();
+        let filtered: Vec<HistoryItem> = items
+            .iter()
+            .filter(|i| q.is_empty() || Self::text_matches(i, &q))
+            .cloned()
+            .collect();
+        (filtered, self.selection)
+    }
+
+    /// Whether a lowercase query matches an item.
+    fn text_matches(item: &HistoryItem, lowercase_query: &str) -> bool {
+        item.is_text() && item.content.to_lowercase().contains(lowercase_query)
+    }
+
+    /// Move the selection by one within the filtered matches, wrapping
+    /// (a positive step reads older matches, like the bezel walk).
+    /// A no-op match set never moves the selection.
+    fn step(&mut self, delta: isize, items: &[HistoryItem]) {
+        let (filtered, _) = self.project(items);
+        let len = filtered.len();
+        if len == 0 {
+            return;
+        }
+        self.selection = (self.selection as isize + delta).rem_euclid(len as isize) as usize;
+    }
+
+    /// Set the selection, clamped into the filtered matches.
+    fn clamp(&mut self, position: usize, items: &[HistoryItem]) {
+        let (filtered, _) = self.project(items);
+        self.selection = position.min(filtered.len().saturating_sub(1));
+    }
+
+    /// After a mutation removed an item the selection may point past the
+    /// matches: pull it back into range against the (new) items. Safe to
+    /// run unconditionally: while inactive the query is always empty (the
+    /// only paths that deactivate also clear it), so the projection equals
+    /// the store and the clamp is a no-op overwritten by the next
+    /// toggle_search's reset anyway.
+    fn reclamp(&mut self, items: &[HistoryItem]) {
+        let selection = self.selection;
+        self.clamp(selection, items);
+    }
+}
+
 impl Default for AppState {
     fn default() -> Self {
         Self::with_limits(DEFAULT_MAX_ITEMS)
@@ -157,6 +210,16 @@ impl AppState {
             history.items.clear();
             history.selection = 0;
         }
+        self.commit_mutation(evicted);
+    }
+
+    /// One commit at the seam every eviction-bearing store mutation flows
+    /// through: the evicted files are released against both stores'
+    /// reference set, and the serialized state lands on disk. Callers
+    /// never hand-run the image-cache GC or persistence; the reference
+    /// rule gets one owner. (Pure selection steps persist without the
+    /// seam — nothing evicts.)
+    fn commit_mutation(&self, evicted: Vec<String>) {
         self.delete_unreferenced_images(evicted);
         self.persist();
     }
@@ -230,8 +293,7 @@ impl AppState {
     pub fn push_item(&self, item: HistoryItem) -> bool {
         let (pushed, evicted) = self.store_of(Store::History).push(item);
         if pushed {
-            self.delete_unreferenced_images(evicted);
-            self.persist();
+            self.commit_mutation(evicted);
         }
         pushed
     }
@@ -243,8 +305,7 @@ impl AppState {
         let active = self.active();
         if let Some(item) = self.search_selected_item() {
             let evicted = self.store_of(active).bring_to_front(&item.content);
-            self.delete_unreferenced_images(evicted);
-            self.persist();
+            self.commit_mutation(evicted);
             self.reclamp_selection();
         }
     }
@@ -296,21 +357,21 @@ impl AppState {
         lock(&self.search).active
     }
 
-    /// Move the search selection by one within the filtered matches,
-    /// wrapping (positive step reads older matches, like the bezel walk).
+    /// The active store's items as a snapshot: the input Search's methods read.
+    fn active_items(&self) -> Vec<HistoryItem> {
+        self.store_of(self.active()).items.iter().cloned().collect()
+    }
+
+    /// Move the search selection by one within the filtered matches.
     fn search_step(&self, delta: isize) {
-        let len = self.view().items.len();
-        if len == 0 {
-            return;
-        }
-        let mut search = lock(&self.search);
-        search.selection = (search.selection as isize + delta).rem_euclid(len as isize) as usize;
+        let items = self.active_items();
+        lock(&self.search).step(delta, &items);
     }
 
     /// Set the search selection, clamped into the filtered matches.
     fn search_clamp(&self, position: usize) {
-        let len = self.view().items.len();
-        lock(&self.search).selection = position.min(len.saturating_sub(1));
+        let items = self.active_items();
+        lock(&self.search).clamp(position, &items);
     }
 
     /// Toggle which store the bezel walks through; clears the search, since
@@ -328,8 +389,7 @@ impl AppState {
         if let Some(item) = selected {
             self.store_of(active).take_content(&item.content);
             let evicted = self.store_of(Store::Favorites).prepend_favorite(item);
-            self.delete_unreferenced_images(evicted);
-            self.persist();
+            self.commit_mutation(evicted);
             self.reclamp_selection();
         }
         self.view()
@@ -355,8 +415,7 @@ impl AppState {
                 ItemKind::Image { file, .. } => Some(file.clone()),
                 ItemKind::Text => None,
             };
-            self.delete_unreferenced_images(file.into_iter().collect());
-            self.persist();
+            self.commit_mutation(file.into_iter().collect());
             self.reclamp_selection();
         }
         path
@@ -367,12 +426,14 @@ impl AppState {
         self.search_selected_item()
     }
 
+    pub fn view(&self) -> StoreView {
+        self.view_for(self.active())
+    }
+
     /// Exit search mode and reset the query (called after a paste completes).
     pub fn clear_search(&self) {
         let mut search = lock(&self.search);
-        search.active = false;
-        search.query.clear();
-        search.selection = 0;
+        *search = Search::default();
     }
 
     /// Tab toggles search mode.
@@ -408,40 +469,21 @@ impl AppState {
     }
 
     fn reclamp_selection(&self) {
-        if self.is_searching() {
-            let selection = lock(&self.search).selection;
-            self.search_clamp(selection);
-        }
-    }
-
-    /// Whether a lowercase query matches an item. Non-empty queries match
-    /// text only; an empty query passes every item, images included.
-    fn text_matches(item: &HistoryItem, lowercase_query: &str) -> bool {
-        item.is_text() && item.content.to_lowercase().contains(lowercase_query)
-    }
-
-    pub fn view(&self) -> StoreView {
-        self.view_for(self.active())
+        let items = self.active_items();
+        lock(&self.search).reclamp(&items);
     }
 
     fn view_for(&self, active: Store) -> StoreView {
         let search = lock(&self.search);
         let store = self.store_of(active);
-        // Searching clamps the search selection; idle browsing clamps the
-        // store selection. The view struct is otherwise identical.
+        // Searching projects the filtered list through the Search module;
+        // idle browsing shows the full list at the store's selection. The
+        // view struct is otherwise identical.
+        let all: Vec<HistoryItem> = store.items.iter().cloned().collect();
         let (items, selection): (Vec<HistoryItem>, usize) = if search.active {
-            let q = search.query.to_lowercase();
-            (
-                store
-                    .items
-                    .iter()
-                    .filter(|i| q.is_empty() || Self::text_matches(i, &q))
-                    .cloned()
-                    .collect(),
-                search.selection,
-            )
+            search.project(&all)
         } else {
-            (store.items.iter().cloned().collect(), store.selection)
+            (all, store.selection)
         };
         StoreView {
             store: active,

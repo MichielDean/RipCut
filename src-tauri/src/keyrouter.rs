@@ -110,6 +110,28 @@ pub enum Action {
     ToggleStore,
 }
 
+/// The executor's emit rule asks this instead of restating the list, so a
+/// new view-mutating action is born with its publish behaviour (the
+/// router's "touch once" rule from ADR 0001).
+impl Action {
+    pub fn mutates_view(&self) -> bool {
+        matches!(
+            self,
+            Action::Cycle
+                | Action::ToggleSearch
+                | Action::ClearSearch
+                | Action::PushSearch(_)
+                | Action::PopSearch
+                | Action::StepBack
+                | Action::StepForward
+                | Action::Jump(_)
+                | Action::Favorite
+                | Action::Save { .. }
+                | Action::ToggleStore
+        )
+    }
+}
+
 /// The pure core. Owns chord-modifier tracking and the paste-arm (the
 /// exactly-one-paste invariant); everything else is an input fact or an
 /// emitted action.

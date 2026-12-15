@@ -283,7 +283,7 @@ impl<C: ClipSource> Watcher<C> {
             height,
             rgba,
         } = image;
-        let sig = crate::imagestore::fnv1a_hex(&rgba);
+        let sig = crate::imagestore::image_identity(&rgba);
         self.last = Some(sig.clone());
         if rgba.is_empty() || state.is_recent_self_paste(&sig) {
             return Tick::Immediate;

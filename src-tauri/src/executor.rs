@@ -76,13 +76,16 @@ pub(crate) fn dispatch_key(app: &AppHandle<tauri::Wry>, event: KeyEvent) {
 }
 
 /// Whether the configured chord is a ctrl-flavoured chord: the ctrl keyup
-/// falls through as the chord release only then.
+/// falls through as the chord release only then. Cmd-flavoured chords
+/// release the same way — the daemon maps the chord-modifier stream
+/// through the ctrl vk — so every spelling the grammar accepts
+/// (cmd, command, meta, super, win) participates; the structure, not a
+/// second hand-parsed string, decides.
 fn chord_uses_ctrl(settings: &crate::settings::Settings) -> bool {
+    use crate::settings::HotkeyModifier;
     settings
-        .hotkey
-        .to_lowercase()
-        .split('+')
-        .any(|t| matches!(t.trim(), "ctrl" | "control" | "cmd" | "command"))
+        .main_hotkey()
+        .is_some_and(|h| h.uses(HotkeyModifier::Ctrl) || h.uses(HotkeyModifier::Cmd))
 }
 
 /// Adapter: daemon/hook stream event → router input. The vk modules are
@@ -163,30 +166,9 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     }
 }
 
-/// Does this action change the store view? The executor's one emit rule:
-/// any view-mutating action publishes a fresh snapshot, so callers never
-/// append an explicit emit (the `persist()` precedent in state.rs).
-/// Non-mutating actions decide nothing for the bezel's pixels.
-pub(crate) fn action_mutates_view(action: &keyrouter::Action) -> bool {
-    use keyrouter::Action as A;
-    matches!(
-        action,
-        A::Cycle
-            | A::ToggleSearch
-            | A::ClearSearch
-            | A::PushSearch(_)
-            | A::PopSearch
-            | A::StepBack
-            | A::StepForward
-            | A::Jump(_)
-            | A::Favorite
-            | A::Save { .. }
-            | A::ToggleStore
-    )
-}
-
 /// What happens for each action. Deliberately thin: all state
-/// decisions live in the router core.
+/// decisions live in the router core; which actions publish a view
+/// snapshot lives on the Action type itself.
 pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[keyrouter::Action]) {
     if actions.is_empty() {
         return;
@@ -233,14 +215,49 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
         }
     }
     // The one emit rule: mutation publishes its own snapshot.
-    if actions.iter().any(action_mutates_view) {
+    if actions.iter().any(keyrouter::Action::mutates_view) {
         emit_view(app, &state);
     }
 }
 
 #[cfg(test)]
+mod chord_tests {
+    use super::chord_uses_ctrl;
+    use crate::settings::settings_with;
+
+    #[test]
+    fn every_accepted_cmd_spelling_releases_the_chord() {
+        // the grammar accepts these; the chord-release policy must read the
+        // same parse or a registered hotkey silently never fires
+        for spelling in [
+            "Cmd+Shift+V",
+            "Meta+Shift+V",
+            "Super+Shift+V",
+            "Command+Shift+V",
+        ] {
+            assert!(
+                chord_uses_ctrl(&settings_with(
+                    spelling,
+                    "Ctrl+Shift+Left",
+                    "Ctrl+Shift+Right"
+                )),
+                "{spelling} must count as ctrl-flavoured"
+            );
+        }
+    }
+
+    #[test]
+    fn alt_only_chords_do_not_release_on_ctrl() {
+        assert!(!chord_uses_ctrl(&settings_with(
+            "Alt+Shift+V",
+            "Ctrl+Shift+Left",
+            "Ctrl+Shift+Right"
+        )));
+    }
+}
+
+#[cfg(test)]
 mod emit_rule_tests {
-    use super::action_mutates_view as mutates;
     use crate::keyrouter::Action as A;
 
     #[test]
@@ -258,14 +275,14 @@ mod emit_rule_tests {
             A::Save { with_shift: false },
             A::ToggleStore,
         ] {
-            assert!(mutates(&a), "{a:?} must publish the view");
+            assert!(a.mutates_view(), "{a:?} must publish the view");
         }
     }
 
     #[test]
     fn non_mutating_actions_publish_nothing() {
         for a in [A::OpenBezel, A::HideBezel, A::RequestPaste] {
-            assert!(!mutates(&a), "{a:?} decides nothing for the bezel");
+            assert!(!a.mutates_view(), "{a:?} decides nothing for the bezel");
         }
     }
 }
