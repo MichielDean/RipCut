@@ -229,9 +229,18 @@ mod chord_tests {
     fn every_accepted_cmd_spelling_releases_the_chord() {
         // the grammar accepts these; the chord-release policy must read the
         // same parse or a registered hotkey silently never fires
-        for spelling in ["Cmd+Shift+V", "Meta+Shift+V", "Super+Shift+V", "Command+Shift+V"] {
+        for spelling in [
+            "Cmd+Shift+V",
+            "Meta+Shift+V",
+            "Super+Shift+V",
+            "Command+Shift+V",
+        ] {
             assert!(
-                chord_uses_ctrl(&settings_with(spelling, "Ctrl+Shift+Left", "Ctrl+Shift+Right")),
+                chord_uses_ctrl(&settings_with(
+                    spelling,
+                    "Ctrl+Shift+Left",
+                    "Ctrl+Shift+Right"
+                )),
                 "{spelling} must count as ctrl-flavoured"
             );
         }

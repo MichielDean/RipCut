@@ -22,20 +22,31 @@ ARG="${ARG#v}" # accept v-prefixed tags everywhere; versions are unprefixed
 
 case "$MODE" in
 --apply)
+  # The apply heredoc fails loudly when a file's version pattern doesn't
+  # match: a silent no-op would let release-init tag and publish a
+  # release whose files disagree with the tag.
   python3 - "$ARG" <<'PY'
 import re, sys
 NEW = sys.argv[1]
-s = open('package.json').read()
-open('package.json','w').write(re.sub(r'"version": "[^"]*"', '"version": "' + NEW + '"', s, count=1))
-s = open('src-tauri/tauri.conf.json').read()
-open('src-tauri/tauri.conf.json','w').write(re.sub(r'"version": "[^"]*"', '"version": "' + NEW + '"', s, count=1))
-s = open('src-tauri/Cargo.toml').read()
-s = re.sub(r'^(version = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>', s, count=1, flags=re.M)
-open('src-tauri/Cargo.toml','w').write(s)
-s = open('src-tauri/Cargo.lock').read()
-s = re.sub(r'(name = "ripcut"\nversion = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>', s, count=1)
-open('src-tauri/Cargo.lock','w').write(s)
+errors = []
+
+def apply(path, pattern, sub, flags=0):
+    s = open(path).read()
+    changed, n = re.subn(pattern, sub, s, count=1, flags=flags)
+    if n == 0:
+        errors.append(f"{path}: version pattern not found")
+    open(path, 'w').write(changed)
+
+apply('package.json', r'"version": "[^"]*"', '"version": "' + NEW + '"')
+apply('src-tauri/tauri.conf.json', r'"version": "[^"]*"', '"version": "' + NEW + '"')
+apply('src-tauri/Cargo.toml', r'^(version = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>', re.M)
+apply('src-tauri/Cargo.lock', r'(name = "ripcut"\nversion = ")[^"]*(")', r'\g<1>' + NEW + r'\g<2>')
+if errors:
+    print('\n'.join(f"version bump failed: {e}" for e in errors))
+    sys.exit(1)
+# the v prefix is stripped at the top of the script, so files never carry it
 PY
+  scripts/bump-version.sh --verify "$ARG"
   ;;
 --verify)
   python3 - "$ARG" <<'PY'

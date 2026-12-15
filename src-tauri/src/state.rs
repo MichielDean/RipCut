@@ -4,8 +4,8 @@
 //! in store.rs; the image lifecycle lives beside the cache in imagestore.rs.
 
 pub(crate) use crate::store::lock;
-use crate::store::{PersistedItem, PersistedStores, StoreGuard, StoreState};
 pub use crate::store::{HistoryItem, ItemKind, Store, StoreView};
+use crate::store::{PersistedItem, PersistedStores, StoreGuard, StoreState};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -134,8 +134,7 @@ impl Search {
         if len == 0 {
             return;
         }
-        self.selection =
-            (self.selection as isize + delta).rem_euclid(len as isize) as usize;
+        self.selection = (self.selection as isize + delta).rem_euclid(len as isize) as usize;
     }
 
     /// Set the selection, clamped into the filtered matches.
@@ -145,19 +144,16 @@ impl Search {
     }
 
     /// After a mutation removed an item the selection may point past the
-    /// matches: pull it back into range against the (new) items.
+    /// matches: pull it back into range against the (new) items. Safe to
+    /// run unconditionally: while inactive the query is always empty (the
+    /// only paths that deactivate also clear it), so the projection equals
+    /// the store and the clamp is a no-op overwritten by the next
+    /// toggle_search's reset anyway.
     fn reclamp(&mut self, items: &[HistoryItem]) {
         let selection = self.selection;
         self.clamp(selection, items);
     }
-
-    fn enter_or_edit(&mut self, query: String) {
-        self.active = true;
-        self.query = query;
-        self.selection = 0;
-    }
 }
-
 
 impl Default for AppState {
     fn default() -> Self {
@@ -217,15 +213,16 @@ impl AppState {
         self.commit_mutation(evicted);
     }
 
-    /// One commit at the seam every store mutation flows through: the
-    /// evicted files are released against both stores' reference set, and
-    /// the serialized state lands on disk. Callers never hand-run the
-    /// image-cache GC or persistence; the reference rule gets one owner.
+    /// One commit at the seam every eviction-bearing store mutation flows
+    /// through: the evicted files are released against both stores'
+    /// reference set, and the serialized state lands on disk. Callers
+    /// never hand-run the image-cache GC or persistence; the reference
+    /// rule gets one owner. (Pure selection steps persist without the
+    /// seam — nothing evicts.)
     fn commit_mutation(&self, evicted: Vec<String>) {
         self.delete_unreferenced_images(evicted);
         self.persist();
     }
-
 
     fn active(&self) -> Store {
         *lock(&self.active)
@@ -441,23 +438,27 @@ impl AppState {
 
     /// Tab toggles search mode.
     pub fn toggle_search(&self) -> StoreView {
-        let active = !lock(&self.search).active;
-        lock(&self.search).enter_or_edit(String::new());
-        lock(&self.search).active = active;
+        let mut search = lock(&self.search);
+        search.active = !search.active;
+        search.query.clear();
+        search.selection = 0;
+        drop(search);
         self.view()
     }
 
     pub fn push_search_char(&self, ch: char) -> StoreView {
-        let mut query = lock(&self.search).query.clone();
-        query.push(ch);
-        lock(&self.search).enter_or_edit(query);
+        let mut search = lock(&self.search);
+        search.query.push(ch);
+        search.selection = 0;
+        drop(search);
         self.view()
     }
 
     pub fn pop_search_char(&self) -> StoreView {
-        let mut query = lock(&self.search).query.clone();
-        query.pop();
-        lock(&self.search).enter_or_edit(query);
+        let mut search = lock(&self.search);
+        search.query.pop();
+        search.selection = 0;
+        drop(search);
         self.view()
     }
 

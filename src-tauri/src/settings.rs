@@ -148,10 +148,10 @@ impl Hotkey {
                 return None;
             }
             match trimmed.to_ascii_lowercase().as_str() {
+                // modifiers after the key are garbage, not an accepted tail
+                _ if key.is_some() => return None,
                 "ctrl" | "control" => modifiers.push(HotkeyModifier::Ctrl),
-                "cmd" | "command" | "meta" | "super" | "win" => {
-                    modifiers.push(HotkeyModifier::Cmd)
-                }
+                "cmd" | "command" | "meta" | "super" | "win" => modifiers.push(HotkeyModifier::Cmd),
                 "shift" => modifiers.push(HotkeyModifier::Shift),
                 "alt" | "opt" | "option" => modifiers.push(HotkeyModifier::Alt),
                 _ => {
@@ -410,6 +410,30 @@ mod tests {
     #[test]
     fn garbage_hotkey_returns_none() {
         assert!(parse_hotkey("Banana+Phone").is_none());
+    }
+
+    #[test]
+    fn every_cmd_spelling_is_the_same_modifier() {
+        // the vocabulary is a contract: a saved "Win+V" or "Meta+Shift+V"
+        // must register as one cmd-flavoured chord, and the chord-release
+        // policy reads the same parse
+        for spelling in ["Cmd", "Command", "Meta", "Super", "Win"] {
+            let hotkey = Hotkey::parse(&format!("{spelling}+Shift+V")).unwrap();
+            assert!(hotkey.uses(HotkeyModifier::Cmd), "{spelling} is not cmd");
+            assert_eq!(hotkey.modifiers.len(), 2);
+            assert!(
+                hotkey.to_shortcut().is_some(),
+                "{spelling}+Shift+V registers"
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_key_token_is_rejected() {
+        // the old parser silently ignored everything after the first key;
+        // descs that were once tolerated now fall back to the default
+        assert!(parse_hotkey("Ctrl+V+Ctrl").is_none());
+        assert!(parse_hotkey("Ctrl+Left+Right").is_none());
     }
 
     #[test]
