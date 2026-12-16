@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 concurrency:
   group: release-tag-${{ github.ref }}
@@ -36,7 +37,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.rc.outputs.new_version }}
+          TAG: ${{ steps.rc.outputs.new_tag }}
         run: |
+          # a tag created with GITHUB_TOKEN does not trigger other workflows;
+          # dispatch the release pipeline explicitly
+          gh workflow run pipeline.yml --ref "$TAG"
+
           python3 -c "
           import json
           for path in ('package.json', 'src-tauri/tauri.conf.json'):
@@ -47,6 +53,8 @@ jobs:
           "
           sed -i 's/^version = ".*"$/version = "'"$VERSION"'"/' src-tauri/Cargo.toml
           cd src-tauri && cargo update -p ripcut
+          git config user.name "ripcut-release-bot"
+          git config user.email "noreply@users.noreply.github.com"
           git add -A
-          git commit -m "chore: sync version modules to v$VERSION [skip release-tag]" --no-verify
+          git commit -m "chore: sync version modules to $TAG [skip release-tag]" --no-verify
           git push || echo "sync push rejected — builds still use the tag"
