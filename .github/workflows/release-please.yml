@@ -12,6 +12,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  deployments: write
 
 concurrency:
   group: release-please-${{ github.ref }}
@@ -28,11 +29,6 @@ jobs:
       - uses: googleapis/release-please-action@v4
         id: rp
         with:
-          # A PAT, not GITHUB_TOKEN: the repo's Actions setting forbids
-          # GITHUB_TOKEN from creating pull requests, and release-please's
-          # whole job is opening the Release PR. Patted for release-please
-          # only.
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           config-file: release-please-config.json
       - uses: actions/checkout@v7
         if: steps.rp.outputs.pr != ''
