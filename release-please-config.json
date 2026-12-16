@@ -3,6 +3,7 @@
   "packages": {
     "ripcut": {
       "release-type": "simple",
+      "path": ".",
       "include-component-in-tag": false,
       "skip-github-release": true,
       "extra-files": [
