@@ -27,14 +27,20 @@ while IFS= read -r subject; do
     *'!:'*)            bump=major ;;
     'feat'|'feat:'*|'feat('*)  [ "$bump" != major ]  && bump=${bump/none/}  && [ "$bump" != major ] && bump=minor || true ;;
     'fix'|'fix:'*|'fix('*)     [ "$bump" != major ] && [ "$bump" != minor ] && bump=patch || true ;;
-  esac
+esac
 done < <(git log $RANGE --format=%s)
+
+# No commits since the last v* tag: nothing to ship.
+if [ -z "$(git log $RANGE --format=%s | head -1)" ]; then
+  echo -e "$CURRENT\t$CURRENT\tfalse"
+  exit 0
+fi
 
 MAJOR=$(cut -d. -f1 <<<"$CURRENT")
 MINOR=$(cut -d. -f2 <<<"$CURRENT")
 PATCH=$(cut -d. -f3 <<<"$CURRENT")
 case "$bump" in
-  none)  echo -e "$CURRENT\t$CURRENT\tfalse" ;;
+  none)  echo -e "$CURRENT\t$MAJOR.$MINOR.$((PATCH+1))\ttrue" ;;
   major) echo -e "$CURRENT\t$((MAJOR+1)).0.0\ttrue" ;;
   minor) echo -e "$CURRENT\t$MAJOR.$((MINOR+1)).0\ttrue" ;;
   patch) echo -e "$CURRENT\t$MAJOR.$MINOR.$((PATCH+1))\ttrue" ;;
