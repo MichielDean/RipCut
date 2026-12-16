@@ -14,30 +14,25 @@ guidance there and version calculation in this file.
 
 ## How a version is decided
 
-On every push to main, the `release-tag` workflow reads the conventional
-commits since the last `v*` tag and, when the changelog is non-empty:
-
-1. bumps `package.json`, `src-tauri/tauri.conf.json`, and the
-   `version = "x"` line in `src-tauri/Cargo.toml` (string replacement,
-   comments preserved), and heals the `ripcut` entry in `src-tauri/Cargo.lock`
-   with `cargo update -p ripcut` via the pre-commit hook — all four stay
-   identical;
-2. writes the changelog, commits `chore(release): vX`, and tags `vX` on
-   main.
-
-There is no Release PR: pushing ordinary work to main IS the release
-decision, and manual tagging stays out of the flow.
+On every push to main, the `release-tag` workflow computes the next version
+from the conventional commits since the last `v*` tag and pushes the `vX`
+tag directly on main. There is no Release PR and no homegrown script:
+pushing ordinary work to main IS the release decision, and the tag is the
+single source of truth for the version. A follow-up commit keeps main's
+version files (`package.json`, `src-tauri/tauri.conf.json`,
+`src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`) in line with the tag when
+branch protection allows the push.
 
 ## The pipeline stages
 
 The tag push runs `pipeline.yml` on the tagged tree:
 
-1. Rust + frontend tests, one build+sign per OS, and e2e run on the tagged
-   tree across all three OSes.
-2. The approval-gated `promote` job verifies the tag tree's version files
-   match the tag, drafts the release, attaches every asset plus
-   `latest.json`, then publishes (immutable releases: assets attach to
-   drafts only).
+1. One build+sign per OS stamps the tag's version into the installers via
+   a tauri inline config override, then rust + frontend tests and e2e run
+   on the tagged tree across all three OSes.
+2. The approval-gated `promote` job drafts the release, attaches every
+   asset plus `latest.json`, then publishes (immutable releases: assets
+   attach to drafts only).
 
 Plain main pushes never build or promote here — only `v*` tags do.
 
