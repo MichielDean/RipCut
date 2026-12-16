@@ -25,8 +25,10 @@ bump=none
 while IFS= read -r subject; do
   case "$subject" in
     *'!:'*)            bump=major ;;
-    'feat'|'feat:'*|'feat('*)  [ "$bump" != major ]  && bump=${bump/none/}  && [ "$bump" != major ] && bump=minor || true ;;
-    'fix'|'fix:'*|'fix('*)     [ "$bump" != major ] && [ "$bump" != minor ] && bump=patch || true ;;
+    'feat'|'feat:'*|'feat('*)  [ "$bump" != major ] && bump=minor ;;
+    *)      [ "$bump" != major ] && [ "$bump" != minor ] && bump=patch ;;
+    'test'|'test:'*|'test('*)  [ "$bump" != major ] && [ "$bump" != minor ] && bump=patch || true ;;
+    'perf'|'perf:'*|'perf('*)  [ "$bump" != major ] && [ "$bump" != minor ] && bump=patch || true ;;
   esac
 done < <(git log $RANGE --format=%s)
 

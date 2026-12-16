@@ -277,7 +277,13 @@ jobs:
     needs: [release-init, e2e, build]
     timeout-minutes: 15
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Job-level gate: a push without a release must never request the
+    # release-approval environment at all — the reviewer request is created
+    # before any step runs, and a dead request blocks every later main push
+    # under the pipeline's concurrency group.
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.release-init.outputs.should_release == 'true'
     environment: release-approval
     steps:
       - name: skip when this push had no release
