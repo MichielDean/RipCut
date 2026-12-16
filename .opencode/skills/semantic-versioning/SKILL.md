@@ -1,43 +1,41 @@
 ---
-description: Semantic versioning and CI release flow for this repo. Use for any commit-message authoring, version bumping, or release question. Covers the version decision, the dry-run script, and how the approval gate publishes.
+description: Semantic versioning and CI release flow for this repo. Use for any commit-message authoring, version bumping, or release question. Covers the version decision, the release PR, and how the approval gate publishes.
 ---
 
 # Semantic versioning — RipCut
 
-Version decision is mechanical, from conventional commit subjects since the
-last `v*` tag (`scripts/next-version.sh` is the authority: subjects
-containing `!:` → major, `feat`-prefixed → minor, `fix`-prefixed → patch,
-anything else → patch where commits exist). Commit-message authoring rules
-live in `.opencode/skills/conventional-commits/SKILL.md`; keep authoring
-guidance there and version calculation in this file.
+Version calculation is off the shelf: **release-please** (Release PRs from
+conventional commits). No homegrown script participates in the decision.
+Subjects containing `!:` → major, `feat`-prefixed → minor, everything else →
+patch — the mechanical rules release-please implements and the repo follows.
+Commit-message authoring rules live in
+`.opencode/skills/conventional-commits/SKILL.md`; keep authoring guidance
+there and version calculation in this file.
 
-## Dry run
+## How a version is decided
 
-Always run the calculation before releasing or after a run's version comes
-into question:
+On every push to main, the `release-please` workflow updates a single
+Release PR (`release-please-config.json`): it bumps `package.json`,
+`src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, the `ripcut` entry in
+`src-tauri/Cargo.lock` — all four stay identical — and the changelog, and
+re-runs the lock resolver on the PR branch. Merging that PR is the release
+decision.
 
-```sh
-scripts/next-version.sh          # prints "<current>\t<next>\t<should_release>"
-scripts/next-version.sh --current
-```
+## The pipeline stages
 
-The CI pipeline runs the same script in its `semver` job, prints the result
-in the run Summary report, and gates the release on it: `should_release`
-false (no commits since the last tag) skips the approval gate and the
-release entirely.
+Merging the Release PR means main's version files already name the next
+version, so the pipeline does zero math:
 
-## The publish stage (after visual approval)
+1. `release-init` reads the version from `src-tauri/tauri.conf.json` and
+   tags it `vX.Y.Z` when the tag does not exist yet (tag-before-build).
+2. Build + e2e run on the tagged tree across all three OSes.
+3. The approval-gated `promote` job drafts the release, attaches every
+   asset plus `latest.json`, then publishes (immutable releases: assets
+   attach to drafts only).
 
-Approving the `release-approval` gate publishes. The pipeline then:
+A push without an untagged version (any ordinary merge) skips `release-init`
+tagging and `promote` never even requests the approval environment — the
+gate exists only for pushes that tag a release.
 
-1. Bumps the version in `package.json`, `src-tauri/tauri.conf.json`,
-   `src-tauri/Cargo.toml`, and the `ripcut` entry in `src-tauri/Cargo.lock`
-   — all four stay identical.
-2. Commits `chore(release): vX.Y.Z` and pushes the `vX.Y.Z` tag to main.
-3. Dispatches the tag-driven `release` workflow, which builds signed
-   installers for all three OSes and publishes the release (non-draft) via
-   `tauri-action`.
-
-Manual releases follow `.opencode/skills/ripcut-release/SKILL.md`; the
-version-bump step in that procedure is the same four-file edit, so the
-pipeline stage is the automation of that skill's release procedure.
+Manual releases follow `.opencode/skills/ripcut-release/SKILL.md`; keep the
+four-file edit identical when bumping by hand.
