@@ -44,7 +44,7 @@ jobs:
         # correction before CI ever evaluates `cargo test --locked`
         if: steps.rp.outputs.pr != ''
         run: |
-          BRANCH=$(jq -r '.[0].headBranchName' <<< '${{ steps.rp.outputs.prs }}')
+          BRANCH=$(jq -r '.[0].headBranchName' <<< "$PRS")
           [[ -n "$BRANCH" && "$BRANCH" != "null" ]] || { echo "no release PR branch"; exit 0; }
           gh pr checkout "$BRANCH"
           cd src-tauri
@@ -58,3 +58,4 @@ jobs:
           fi
         env:
           GH_TOKEN: ${{ github.token }}
+          PRS: ${{ steps.rp.outputs.prs }}
