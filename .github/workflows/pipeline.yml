@@ -110,14 +110,13 @@ jobs:
             VER=$(grep -o '"version": *"[^"]*"' src-tauri/tauri.conf.json | head -1 | grep -o '[0-9][0-9.]*')
           fi
           [[ -n "$VER" ]] || { echo "no version to stamp"; exit 1; }
-          printf '{"version": "%s"}\n' "$VER" > src-tauri/version-override.json
-          grep version src-tauri/version-override.json
+          printf '{"version": "%s"}\n' "$VER" > version-override.json
       - name: build + sign release bundles
         working-directory: src-tauri
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run tauri -- build --bundles ${{ matrix.bundles }} --config version-override.json
+        run: npm run tauri -- build --bundles ${{ matrix.bundles }} --config "$(cat ../version-override.json)"
       - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.name }}
