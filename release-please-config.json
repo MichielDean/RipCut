@@ -20,12 +20,12 @@
         {
           "type": "generic",
           "path": "src-tauri/Cargo.toml",
-          "regex": "^version = \"[0-9.]+\""
+          "regex": "^(version = \")[0-9.]+(\")"
         },
         {
           "type": "generic",
           "path": "src-tauri/Cargo.lock",
-          "regex": "name = \"ripcut\"\\nversion = \"[0-9.]+\""
+          "regex": "^(name = \"ripcut\"\\nversion = \")[0-9.]+(\")"
         }
       ]
     }
