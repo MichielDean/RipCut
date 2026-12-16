@@ -8,12 +8,12 @@
       "skip-github-release": true,
       "extra-files": [
         {
-          "type": "jsonpath",
+          "type": "json",
           "path": "src-tauri/tauri.conf.json",
           "jsonpath": "$.version"
         },
         {
-          "type": "jsonpath",
+          "type": "json",
           "path": "package.json",
           "jsonpath": "$.version"
         },
