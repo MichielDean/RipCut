@@ -30,12 +30,12 @@ any Rust clippy warning (`cargo clippy --all-targets -D warnings`) or
 TypeScript error (`tsc --noEmit`) in the staged files. Fix what it flags
 before committing; keep it green.
 
-Every commit subject is a release input: `scripts/next-version.sh` and the
-pipeline's `semver` job parse it for the version bump, so write it in
-conventional commit form. Squash merges take the PR title as the subject and
-the PR body as the message, so title the PR in conventional commit form and
-put the change summary in the PR body. Commit-message authoring, type selection, and the
-pre-push dry run live in `.opencode/skills/conventional-commits/SKILL.md`.
+Every commit subject is a release input: release-please reads it from main
+to decide the version bump, so write it in conventional commit form. Squash
+merges take the PR title as the subject and the PR body as the message, so
+title the PR in conventional commit form and put the change summary in the
+PR body. Commit-message authoring, type selection, and the pre-push dry run
+live in `.opencode/skills/conventional-commits/SKILL.md`.
 Load that skill whenever writing or reviewing a commit message in this repo.
 
 ## Releases
