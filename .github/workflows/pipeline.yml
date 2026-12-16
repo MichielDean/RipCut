@@ -1,9 +1,12 @@
 # RipCut pipeline — one run per push:
-#   1) release-init (main merges only): bumps versions, commits, tags - the
-#      release is pre-tagged before anything compiles, and the lock heals
-#   2) one build+sign per OS: signed, version-stamped installers (built once)
-#   3) test + e2e + shots run on the bumped tree via the release-tag artifact
-#   4) promote (gated): publishes the built artifacts. no rebuilds.
+#   1) release-please (own workflow) opens the Release PR; version math is
+#      off the shelf, never homegrown
+#   2) release-init (main merges only): tags the version already present in
+#      the version files (a release PR merge) — the release is pre-tagged
+#      before anything compiles
+#   3) one build+sign per OS: signed, version-stamped installers (built once)
+#   4) test + e2e + shots run on the tagged tree via the release-tag artifact
+#   5) promote (gated): publishes the built artifacts. no rebuilds.
 # PRs: release-init and promote skip; test, build + e2e run on the PR tree
 # across all three OSes, so the branch-protection required checks report
 # real results on every PR.
@@ -28,7 +31,7 @@ concurrency:
 # pushes; the plain tree on PRs and non-release pushes)
 jobs:
   release-init:
-    name: release init (bump + tag at first build)
+    name: release init (tag the release-please version, if untagged)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -40,29 +43,31 @@ jobs:
         with: { fetch-depth: 0, fetch-tags: true }
       - id: tag
         run: |
-          read -r CURRENT NEW SHOULD < <(scripts/next-version.sh | tr '\t' ' ') \
-            || { scripts/next-version.sh 2>&1 || true; exit 1; }
-          echo "computed: current=$CURRENT next=$NEW should=$SHOULD" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [[ -z "$CURRENT" || -z "$NEW" ]]; then
+          # release-please already bumped every version module in the release
+          # PR; the merged main head IS the release tree. No math here: read
+          # the version straight from the files and tag it once.
+          VERSION=$(grep -o '"version": *"[^"]*"' src-tauri/tauri.conf.json |
+            head -1 | grep -o '[0-9][0-9.]*')
+          if [[ -z "$VERSION" ]]; then
             echo "release-init: unusable version input - failing loudly"; exit 1
           fi
-          echo "version=v$NEW" >> "$GITHUB_OUTPUT"
-          echo "next=$NEW" >> "$GITHUB_OUTPUT"
-          echo "should_release=$SHOULD" >> "$GITHUB_OUTPUT"
-      - name: bump, commit and tag
+          if git rev-parse "v$VERSION" >/dev/null 2>&1; then
+            echo "release-init: v$VERSION already tagged - no release" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+            echo "next=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "release-init: tagging v$VERSION from the merged release tree" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "should_release=true" >> "$GITHUB_OUTPUT"
+          echo "next=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: tag the merged release tree
         if: steps.tag.outputs.should_release == 'true'
         run: |
-          NEW="${{ steps.tag.outputs.next }}"
-          # one version module mints the fact; no inline regexes here
-          scripts/bump-version.sh --apply "$NEW"
+          git tag -a "v${{ steps.tag.outputs.next }}" -m "v${{ steps.tag.outputs.next }}" HEAD
           git config user.name "ripcut-release-bot"
           git config user.email "noreply@users.noreply.github.com"
           git remote set-url origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
-          git commit -qm "chore(release): v$NEW"
-          git push -q origin "HEAD:refs/heads/main"
-          git tag -a "v$NEW" -m "v$NEW" HEAD
-          git push -q origin "refs/tags/v$NEW"
+          git push -q origin "refs/tags/v${{ steps.tag.outputs.next }}"
       - name: version artifact for downstream jobs
         if: steps.tag.outputs.should_release == 'true'
         run: echo "v${{ steps.tag.outputs.next }}" > release-tag.txt
@@ -271,13 +276,17 @@ jobs:
 
   promote:
     # gated by the release-approval environment: runs only after approval
-    # and only on main; promotes the built artifacts (no rebuilds). runs
-    # and no-ops itself when the push had no release.
+    # and only on main; promotes the built artifacts (no rebuilds). the
+    # job-level should_release guard keeps pushes without a release from
+    # even requesting the reviewer (the environment request happens before
+    # any step and a dead request blocks later main pushes via concurrency)
     name: promote release (approval gate)
     needs: [release-init, e2e, build]
     timeout-minutes: 15
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      needs.release-init.outputs.should_release == 'true'
     environment: release-approval
     steps:
       - name: skip when this push had no release
@@ -307,13 +316,14 @@ jobs:
         run: |
           TAG="v${{ needs.release-init.outputs.next }}"
           [[ -n "$TAG" ]] || { echo "promote: no tag computed"; exit 1; }
-          # the lock version lives in the TAGGED tree (release-init's bump
-          # commit), not in this job's checkout of the pre-bump run head —
-          # the verify module prints the version or fails the job
-          LOCKVER=$(scripts/bump-version.sh --verify-tag "${TAG#v}")
+          git checkout "$TAG"
+          # the tagged tree IS the release: its version files must name the tag
+          TREEVER=$(grep -o '"version": *"[^"]*"' src-tauri/tauri.conf.json |
+            head -1 | grep -o '[0-9][0-9.]*')
+          [[ "$TREEVER" == "${TAG#v}" ]] || { echo "promote: tag $TAG disagrees with tree version $TREEVER"; exit 1; }
           SHIPPED=$(gh release view "$TAG" --repo "${{ github.repository }}" --json name -q .name 2>/dev/null || true)
           [[ -z "$SHIPPED" ]] || { echo "promote: $TAG already shipped"; exit 1; }
-          echo "promote tag $TAG (lock $LOCKVER, tree clean)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "promote tag $TAG (tree version $TREEVER, clean)" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: create the draft, attach every asset, publish
         # immutable releases seal a release at publish time and reject
         # later asset uploads; the documented flow is draft, attach all

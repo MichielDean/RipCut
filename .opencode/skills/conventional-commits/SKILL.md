@@ -1,14 +1,13 @@
 ---
 description: Conventional commit authoring for this repo. Use whenever writing
   or reviewing a commit message here, formatting a release commit, deciding a
-  breaking-change marker, or verifying a push's version impact with
-  scripts/next-version.sh.
+  breaking-change marker, or checking a push's version impact with release-please.
 ---
 
 # Conventional commits — RipCut
 
-Every commit subject on main is machine-read by `scripts/next-version.sh`
-and the pipeline's `semver` job, so the subject is a release input, not prose.
+Every commit subject on main is machine-read by release-please (via the
+`release-please` workflow), so the subject is a release input, not prose.
 Write every subject as:
 
 ```
@@ -38,16 +37,10 @@ Rules:
 
 ## Verify a push before landing it
 
-Run the dry run before pushing to main so the version effect and the
-`should_release` decision are confirmed, matching what the `semver` job
-will print in the run Summary:
-
-```sh
-scripts/next-version.sh          # "<current>\t<next>\t<should_release>"
-```
-
-A surprise `next` value means some subject on the branch parses as a
-different type than intended — find and reword it before the push.
+A Release PR from release-please shows the pending version and changelog in
+the PR body — that is the dry run now. A surprise bump in it means some
+subject on the branch parses as a different type than intended — find and
+reword it before merging the Release PR.
 
 Version calculation rules, tag-driven release flow, and the publish
 stage live in `.opencode/skills/semantic-versioning/SKILL.md`; load that
