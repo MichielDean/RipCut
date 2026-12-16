@@ -1,20 +1,18 @@
-# RipCut pipeline — one run per push:
-#   1) release-please (own workflow) opens the Release PR; version math is
-#      off the shelf, never homegrown
-#   2) release-init (main merges only): tags the version already present in
-#      the version files (a release PR merge) — the release is pre-tagged
-#      before anything compiles
-#   3) one build+sign per OS: signed, version-stamped installers (built once)
-#   4) test + e2e + shots run on the tagged tree via the release-tag artifact
-#   5) promote (gated): publishes the built artifacts. no rebuilds.
-# PRs: release-init and promote skip; test, build + e2e run on the PR tree
-# across all three OSes, so the branch-protection required checks report
-# real results on every PR.
+# RipCut pipeline — one run per ref:
+#   1) release-tag (own workflow): conventional-changelog-action computes
+#      the next version from conventional commits, bumps the version
+#      modules, heals Cargo.lock, and tags vX on main — no Release PR
+#   2) the tag push runs one build+sign per OS: signed, version-stamped
+#      installers, then test + e2e on the tagged tree
+#   3) promote (approval-gated): publishes the built artifacts. no rebuilds.
+# PRs: test, build + e2e run on the PR tree across all three OSes, so the
+# branch-protection required checks report real results on every PR. plain
+# main pushes do nothing here; only tags build and promote.
 name: pipeline
 
 on:
   push:
-    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -30,73 +28,15 @@ concurrency:
 # shared steps: resolve which tree to check out (the bumped tag on release
 # pushes; the plain tree on PRs and non-release pushes)
 jobs:
-  release-init:
-    name: release init (tag the release-please version, if untagged)
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      next: ${{ steps.tag.outputs.next }}
-      should_release: ${{ steps.tag.outputs.should_release }}
-    steps:
-      - uses: actions/checkout@v7
-        with: { fetch-depth: 0, fetch-tags: true }
-      - id: tag
-        run: |
-          # release-please already bumped every version module in the release
-          # PR; the merged main head IS the release tree. No math here: read
-          # the version straight from the files and tag it once.
-          VERSION=$(grep -o '"version": *"[^"]*"' src-tauri/tauri.conf.json |
-            head -1 | grep -o '[0-9][0-9.]*')
-          if [[ -z "$VERSION" ]]; then
-            echo "release-init: unusable version input - failing loudly"; exit 1
-          fi
-          if git rev-parse "v$VERSION" >/dev/null 2>&1; then
-            echo "release-init: v$VERSION already tagged - no release" | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "should_release=false" >> "$GITHUB_OUTPUT"
-            echo "next=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "release-init: tagging v$VERSION from the merged release tree" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "should_release=true" >> "$GITHUB_OUTPUT"
-          echo "next=$VERSION" >> "$GITHUB_OUTPUT"
-      - name: tag the merged release tree
-        if: steps.tag.outputs.should_release == 'true'
-        run: |
-          git tag -a "v${{ steps.tag.outputs.next }}" -m "v${{ steps.tag.outputs.next }}" HEAD
-          git config user.name "ripcut-release-bot"
-          git config user.email "noreply@users.noreply.github.com"
-          git remote set-url origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
-          git push -q origin "refs/tags/v${{ steps.tag.outputs.next }}"
-      - name: version artifact for downstream jobs
-        if: steps.tag.outputs.should_release == 'true'
-        run: echo "v${{ steps.tag.outputs.next }}" > release-tag.txt
-      - uses: actions/upload-artifact@v7
-        if: steps.tag.outputs.should_release == 'true'
-        with:
-          name: release-tag
-          path: release-tag.txt
-
   test:
     name: rust tests + selftest
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v8
-        if: needs.release-init.outputs.should_release == 'true'
-        with:
-          name: release-tag
-          path: release-tag
-      - name: resolve checkout ref
-        id: ref
-        shell: bash
-        run: |
-          [[ -f release-tag/release-tag.txt ]] && echo "ref=$(cat release-tag/release-tag.txt)" >> "$GITHUB_OUTPUT" || echo "ref=" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
-          ref: ${{ steps.ref.outputs.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: install linux deps
@@ -139,19 +79,8 @@ jobs:
             name: windows
             bundles: msi,nsis
     steps:
-      - uses: actions/download-artifact@v8
-        if: needs.release-init.outputs.should_release == 'true'
-        with:
-          name: release-tag
-          path: release-tag
-      - name: resolve checkout ref
-        id: ref
-        shell: bash
-        run: |
-          [[ -f release-tag/release-tag.txt ]] && echo "ref=$(cat release-tag/release-tag.txt)" >> "$GITHUB_OUTPUT" || echo "ref=" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ steps.ref.outputs.ref }}
           fetch-depth: 0
           fetch-tags: true
       - uses: actions/setup-node@v7
@@ -213,19 +142,7 @@ jobs:
           - os: macos-15-intel
             name: macos
     steps:
-      - uses: actions/download-artifact@v8
-        if: needs.release-init.outputs.should_release == 'true'
-        with:
-          name: release-tag
-          path: release-tag
-      - name: resolve checkout ref
-        id: ref
-        shell: bash
-        run: |
-          [[ -f release-tag/release-tag.txt ]] && echo "ref=$(cat release-tag/release-tag.txt)" >> "$GITHUB_OUTPUT" || echo "ref=" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
-        with:
-          ref: ${{ steps.ref.outputs.ref }}
       - uses: actions/download-artifact@v8
         with:
           name: bin-${{ matrix.name }}
@@ -275,47 +192,27 @@ jobs:
           if-no-files-found: error
 
   promote:
-    # gated by the release-approval environment: runs only after approval
-    # and only on main; promotes the built artifacts (no rebuilds). the
-    # job-level should_release guard keeps pushes without a release from
-    # even requesting the reviewer (the environment request happens before
-    # any step and a dead request blocks later main pushes via concurrency)
+    # gated by the release-approval environment: runs only on a release tag,
+    # after approval; promotes the built artifacts (no rebuilds)
     name: promote release (approval gate)
-    needs: [release-init, e2e, build]
+    needs: [e2e, build]
     timeout-minutes: 15
     runs-on: ubuntu-latest
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      needs.release-init.outputs.should_release == 'true'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     environment: release-approval
     steps:
-      - name: skip when this push had no release
-        id: gate
-        env:
-          SHOULD: ${{ needs.release-init.outputs.should_release }}
-        run: |
-          if [[ "$SHOULD" != "true" ]]; then
-            echo "promote: no release for this push (should_release != true)" | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "promoted=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "promoted=true" >> "$GITHUB_OUTPUT"
-          fi
       - uses: actions/checkout@v7
-        if: needs.release-init.outputs.should_release == 'true'
         with: { fetch-depth: 0, fetch-tags: true }
       - uses: actions/download-artifact@v8
-        if: steps.gate.outputs.promoted == 'true'
         with:
           pattern: bundles-*
           path: bundles
-      - name: verify the release tag has no existing release and is clean
-        if: steps.gate.outputs.promoted == 'true'
+      - name: verify the tag tree matches the tag and has no existing release
         id: rel
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v${{ needs.release-init.outputs.next }}"
-          [[ -n "$TAG" ]] || { echo "promote: no tag computed"; exit 1; }
+          TAG="${GITHUB_REF#refs/tags/}"
           git checkout "$TAG"
           # the tagged tree IS the release: its version files must name the tag
           TREEVER=$(grep -o '"version": *"[^"]*"' src-tauri/tauri.conf.json |
@@ -328,14 +225,14 @@ jobs:
         # immutable releases seal a release at publish time and reject
         # later asset uploads; the documented flow is draft, attach all
         # assets, then publish
-        if: steps.rel.outcome == 'success' && steps.gate.outputs.promoted == 'true'
+        if: steps.rel.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release-init.outputs.next }}
+          TAG: ${{ github.ref_name }}
         run: |
-          gh release create "v$TAG" --repo "${{ github.repository }}" \
+          gh release create "$TAG" --repo "${{ github.repository }}" \
             --draft --verify-tag \
-            --title "RipCut v$TAG" \
+            --title "RipCut $TAG" \
             --notes "Installers for Linux, macOS and Windows. Signed for the in-app updater."
           ASSETS=()
           for f in bundles/*/*; do
@@ -345,7 +242,7 @@ jobs:
             ASSETS+=("$f")
           done
           [[ ${#ASSETS[@]} -gt 0 ]] || { echo "promote: no bundle artifacts"; exit 1; }
-          python3 scripts/make-latest-json.py "v$TAG" bundles
-          gh release upload "v$TAG" "${ASSETS[@]}" latest.json --repo "${{ github.repository }}" --clobber
-          gh release edit "v$TAG" --repo "${{ github.repository }}" --draft=false --latest
-          gh release view "v$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 scripts/make-latest-json.py "$TAG" bundles
+          gh release upload "$TAG" "${ASSETS[@]}" latest.json --repo "${{ github.repository }}" --clobber
+          gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false --latest
+          gh release view "$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
