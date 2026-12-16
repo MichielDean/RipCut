@@ -1,0 +1,42 @@
+# Release calculus, off the shelf. conventional-changelog-action reads the
+# conventional commits since the last tag, bumps every version module, runs
+# the lock healer as its pre-commit hook, commits, and tags vX directly on
+# main. No Release PR: the merge of ordinary work is the release decision,
+# and the tag push is what the pipeline builds.
+name: release-tag
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-tag-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            .release-cache
+      - uses: TriPSs/conventional-changelog-action@v6.5.0
+        id: rc
+        with:
+          github-token: ${{ github.token }}
+          git-commit-message: 'chore(release): {version}'
+          # three version modules; the lock is healed by the pre-commit hook
+          version-file: 'package.json,src-tauri/tauri.conf.json,src-tauri/Cargo.toml'
+          version-path: 'version,version,package.version'
+          pre-commit: './scripts/release-pre-commit.cjs'
+          skip-on-empty: 'true'
