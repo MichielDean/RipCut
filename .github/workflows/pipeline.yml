@@ -101,12 +101,23 @@ jobs:
         run: npm ci
       - name: build frontend
         run: npm run build
+      - name: stamp the version (tag pushes stamp from the tag; PR builds use the tree)
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF#refs/tags/v}"
+          else
+            VER=$(grep -o '"version": *"[^"]*"' src-tauri/tauri.conf.json | head -1 | grep -o '[0-9][0-9.]*')
+          fi
+          [[ -n "$VER" ]] || { echo "no version to stamp"; exit 1; }
+          printf '{"version": "%s"}\n' "$VER" > version-override.json
+          grep version version-override.json
       - name: build + sign release bundles
         working-directory: src-tauri
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run tauri -- build --bundles ${{ matrix.bundles }}
+        run: npm run tauri -- build --bundles ${{ matrix.bundles }} --config ../version-override.json
       - uses: actions/upload-artifact@v7
         with:
           name: bin-${{ matrix.name }}
@@ -207,20 +218,15 @@ jobs:
         with:
           pattern: bundles-*
           path: bundles
-      - name: verify the tag tree matches the tag and has no existing release
+      - name: verify the tag has no existing release
         id: rel
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${GITHUB_REF#refs/tags/}"
-          git checkout "$TAG"
-          # the tagged tree IS the release: its version files must name the tag
-          TREEVER=$(grep -o '"version": *"[^"]*"' src-tauri/tauri.conf.json |
-            head -1 | grep -o '[0-9][0-9.]*')
-          [[ "$TREEVER" == "${TAG#v}" ]] || { echo "promote: tag $TAG disagrees with tree version $TREEVER"; exit 1; }
           SHIPPED=$(gh release view "$TAG" --repo "${{ github.repository }}" --json name -q .name 2>/dev/null || true)
           [[ -z "$SHIPPED" ]] || { echo "promote: $TAG already shipped"; exit 1; }
-          echo "promote tag $TAG (tree version $TREEVER, clean)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "promote tag $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: create the draft, attach every asset, publish
         # immutable releases seal a release at publish time and reject
         # later asset uploads; the documented flow is draft, attach all
