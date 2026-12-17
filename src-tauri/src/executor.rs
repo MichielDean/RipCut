@@ -158,7 +158,7 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
         window.show().ok();
         #[cfg(target_os = "macos")]
         window.set_focus().ok();
-        // Linux bezel keys live in the webview (Flycut model):
+        // Linux bezel keys live in the webview (focused-bezel model):
         // the bezel must take focus so the webview's key
         // handlers drive digits/arrows/Enter — there is no
         // global hook on Linux.
@@ -292,7 +292,7 @@ mod emit_rule_tests {
     }
 }
 
-// ── Flycut-style focused bezel: the webview owns bezel keys while focused ──
+// ── Focused bezel: the webview owns bezel keys while focused ──
 // The frontend is a dumb transport: it forwards the raw key identity plus
 // modifier facts to `bezel_key`, which consults the router core — the one
 // interpreter — so the webview path and the key-stream path stay identical

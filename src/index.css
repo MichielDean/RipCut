@@ -38,7 +38,7 @@ body.win {
   flex-direction: column;
 }
 
-/* ── 3. bezel (paste history, flycut-style) ──────────────────────── */
+/* ── 3. bezel (paste history) ────────────────────────────────────── */
 .bezel {
   height: 100%;
   display: flex;

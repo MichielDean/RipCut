@@ -524,7 +524,7 @@ fn hide_on_close(window: &tauri::WebviewWindow<tauri::Wry>) {
 }
 
 /// Window behavior: the bezel is always re-centered (fixed overlay like
-/// Flycut's, not a movable window), close means hide (the app lives in the
+/// classic managers, not a movable window), close means hide (the app lives in the
 /// tray), and the user's start-minimized preference decides initial
 /// visibility.
 fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
