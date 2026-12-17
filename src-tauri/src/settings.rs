@@ -40,6 +40,19 @@ pub(crate) fn settings_with(hotkey: &str, prev: &str, next: &str) -> Settings {
     }
 }
 
+/// One exclusion rule: a content regex, optionally scoped to a source
+/// process name. An empty pattern with a process scope excludes every
+/// capture from that process; a pattern without a scope excludes the
+/// content wherever it appears. Serialized rules live in settings.json.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(default)]
+pub struct ExclusionRule {
+    #[serde(default)]
+    pub pattern: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
@@ -54,6 +67,11 @@ pub struct Settings {
     pub start_minimized: bool,
     /// After a paste, move the used clip to the top of its store (Flycut).
     pub move_pasted_to_top: bool,
+    /// Password/exclusion rules: skip capture on a content-regex match
+    /// (optionally process-scoped), an excluded source process, or a
+    /// do-not-monitor marker convention. Default: the major password
+    /// managers (crate::exclusions::default_rules).
+    pub exclusions: Vec<ExclusionRule>,
 }
 
 impl Default for Settings {
@@ -69,6 +87,7 @@ impl Default for Settings {
             hotkey_next: "Ctrl+Shift+Right".to_string(),
             start_minimized: true,
             move_pasted_to_top: true,
+            exclusions: crate::exclusions::default_rules(),
         }
     }
 }
@@ -230,6 +249,7 @@ pub struct SettingsPatch {
     pub history_limit: Option<usize>,
     pub start_minimized: Option<bool>,
     pub move_pasted_to_top: Option<bool>,
+    pub exclusions: Option<Vec<ExclusionRule>>,
 }
 
 impl Settings {
@@ -311,6 +331,18 @@ pub fn update_settings(
     }
     if let Some(move_pasted_to_top) = patch.move_pasted_to_top {
         updated.move_pasted_to_top = move_pasted_to_top;
+    }
+    if let Some(exclusions) = patch.exclusions {
+        // Validate every content regex before saving so a typo in one
+        // entry cannot quietly disable the rules (compilation degrades
+        // to a literal match, but the editor tells the user up front).
+        for rule in &exclusions {
+            if !rule.pattern.is_empty() {
+                regex::Regex::new(&rule.pattern)
+                    .map_err(|e| format!("invalid exclusion pattern {:?}: {}", rule.pattern, e))?;
+            }
+        }
+        updated.exclusions = exclusions;
     }
     if let Some(path) = settings_path(&app) {
         updated.save(&path);
@@ -448,11 +480,18 @@ mod tests {
             history_limit: 42,
             start_minimized: true,
             move_pasted_to_top: true,
+            exclusions: vec![crate::settings::ExclusionRule {
+                pattern: "secret-[0-9]+".into(),
+                process: Some("Vault".into()),
+            }],
         };
         settings.save(&path);
         let loaded = Settings::load(&path);
         assert_eq!(loaded.history_limit, 42);
         assert_eq!(loaded.hotkey, "Ctrl+Alt+B");
+        assert_eq!(loaded.exclusions.len(), 1);
+        assert_eq!(loaded.exclusions[0].pattern, "secret-[0-9]+");
+        assert_eq!(loaded.exclusions[0].process.as_deref(), Some("Vault"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

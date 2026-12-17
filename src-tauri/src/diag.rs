@@ -13,7 +13,6 @@ pub const DEBUG_LOG_FILE: &str = "ripcut-debug.log";
 /// surface crashes that would otherwise vanish with the process.
 pub const PANIC_LOG_FILE: &str = "ripcut-panics.log";
 
-
 fn timestamp() -> String {
     chrono::Local::now().format("%H:%M:%S%.3f").to_string()
 }

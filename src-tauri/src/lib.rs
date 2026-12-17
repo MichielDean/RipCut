@@ -15,23 +15,24 @@ mod capture;
 mod clippings;
 mod diag;
 mod imagestore;
-mod store;
 #[cfg(target_os = "windows")]
 #[path = "keyhook.rs"]
 mod keyhook;
 #[cfg(target_os = "macos")]
 #[path = "keyhook_macos.rs"]
 mod keyhook;
+mod store;
 
-#[cfg(target_os = "windows")]
-mod paste_win;
+mod events;
+mod exclusions;
+mod executor;
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 #[path = "keyhook_stub.rs"]
 mod keyhook;
-mod events;
-mod executor;
 mod keyrouter;
 mod paste;
+#[cfg(target_os = "windows")]
+mod paste_win;
 mod platform;
 mod selfpaste;
 mod selftest;

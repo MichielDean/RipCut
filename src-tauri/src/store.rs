@@ -330,9 +330,15 @@ mod tests {
     fn plain_dedupe_behavior_is_unchanged() {
         let mut store = state();
         assert!(store.push(HistoryItem::text("a".into())).0);
-        assert!(!store.push(HistoryItem::text("a".into())).0, "front re-copy is a no-op");
+        assert!(
+            !store.push(HistoryItem::text("a".into())).0,
+            "front re-copy is a no-op"
+        );
         assert!(store.push(HistoryItem::text("b".into())).0);
-        assert!(store.push(HistoryItem::text("a".into())).0, "re-copy moves to front");
+        assert!(
+            store.push(HistoryItem::text("a".into())).0,
+            "re-copy moves to front"
+        );
         assert_eq!(store.items.len(), 2);
         assert_eq!(store.items.front().unwrap().content, "a");
     }
@@ -345,11 +351,7 @@ mod tests {
         let (pushed, _) = store.push(HistoryItem::rich("a".into(), Some("<b>a</b>".into())));
         assert!(pushed, "richer flavor captures over the plain entry");
         assert_eq!(store.items.len(), 2, "no duplicate entry");
-        let rich = store
-            .items
-            .iter()
-            .find(|i| i.content == "a")
-            .unwrap();
+        let rich = store.items.iter().find(|i| i.content == "a").unwrap();
         assert_eq!(rich.html.as_deref(), Some("<b>a</b>"));
     }
 
@@ -368,9 +370,15 @@ mod tests {
         let mut store = state();
         store.push(HistoryItem::rich("a".into(), Some("<b>a</b>".into())));
         let (pushed, _) = store.push(HistoryItem::text("a".into()));
-        assert!(!pushed, "plain re-copy of the richest entry captures nothing");
+        assert!(
+            !pushed,
+            "plain re-copy of the richest entry captures nothing"
+        );
         assert_eq!(store.items.len(), 1);
-        assert_eq!(store.items.front().unwrap().html.as_deref(), Some("<b>a</b>"));
+        assert_eq!(
+            store.items.front().unwrap().html.as_deref(),
+            Some("<b>a</b>")
+        );
     }
 
     #[test]

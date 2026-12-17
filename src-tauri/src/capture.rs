@@ -104,6 +104,15 @@ pub trait ClipSource {
     fn read_raw_image(&mut self) -> Option<RawImage> {
         None
     }
+    /// The name of the process the clipboard content came from (the
+    /// frontmost/focused app at read time), best-effort per platform.
+    /// None when the platform cannot tell.
+    /// The name of the process the clipboard content came from (the
+    /// frontmost/focused app at read time), best-effort per platform.
+    /// None when the platform cannot tell.
+    fn source_process(&mut self) -> Option<String> {
+        None
+    }
     /// Log macOS pasteboard-gate transitions once and report whether the
     /// watcher should keep attempting reads. Always allows on platforms
     /// without the gate.
@@ -204,6 +213,10 @@ impl ClipSource for TauriClip {
     fn gate_image_attempts(&mut self, gate: &mut Option<PasteboardAccess>) -> bool {
         gate_note(gate, pasteboard_access())
     }
+
+    fn source_process(&mut self) -> Option<String> {
+        frontmost_process()
+    }
 }
 
 /// What the caller should do after one poll: the normal cadence sleeps,
@@ -257,10 +270,19 @@ impl<C: ClipSource> Watcher<C> {
 
     /// Poll the clipboard once and capture a changed entry, deduplicating
     /// by content (text by itself, images by their pixel hash). Self-paste
-    /// of this app's own clips is skipped for both kinds. `on_capture`
+    /// of this app's own clips is skipped for both kinds. Exclusion rules
+    /// (password managers, content regexes, do-not-monitor markers) skip
+    /// the capture while still recording the clipboard signature, so an
+    /// excluded copy dedupes the next read of the same content. `on_capture`
     /// runs once per newly captured clip (the production callback emits
     /// the view).
-    pub fn poll_one(&mut self, state: &AppState, on_capture: &mut dyn FnMut()) -> Tick {
+    pub fn poll_one(
+        &mut self,
+        state: &AppState,
+        rules: &crate::exclusions::ExclusionRules,
+        on_capture: &mut dyn FnMut(),
+    ) -> Tick {
+        let process = self.clip.source_process();
         match self.clip.read_text() {
             Ok(current) => {
                 let text = current.trim().to_string();
@@ -268,14 +290,31 @@ impl<C: ClipSource> Watcher<C> {
                 let changed = self.last.as_ref() != Some(&Self::signature(&text, &html));
                 if changed {
                     log::debug!("watcher read: {} bytes", text.len());
-                    if !state.is_recent_self_paste(&text)
+                    // The exclusion gate covers both flavors: the plain
+                    // text, the html markup beside it, and the source
+                    // process — an excluded copy carries neither flavor.
+                    let excluded_html = html
+                        .as_deref()
+                        .map(|html| rules.matches(html, process.as_deref()))
+                        .unwrap_or(false);
+                    if excluded_html || rules.matches(&text, process.as_deref()) {
+                        log::info!(
+                            "clipboard content excluded by rules (process={:?}, {} bytes)",
+                            process,
+                            text.len()
+                        );
+                    } else if !state.is_recent_self_paste(&text)
                         && !text.trim().is_empty()
                         && state.push_item(HistoryItem::rich(text.clone(), html.clone()))
                     {
                         log::info!(
                             "captured clip ({} bytes){}",
                             text.len(),
-                            if html.is_some() { " with html flavor" } else { "" }
+                            if html.is_some() {
+                                " with html flavor"
+                            } else {
+                                ""
+                            }
                         );
                         on_capture();
                     }
@@ -288,7 +327,7 @@ impl<C: ClipSource> Watcher<C> {
                 // so the gate decides whether image attempts are worth it.
                 let attempt_image = self.clip.gate_image_attempts(&mut self.gate);
                 match self.clip.read_image() {
-                    Ok(image) => self.image_tick(state, image, on_capture),
+                    Ok(image) => self.image_tick(state, rules, image, on_capture),
                     Err(image_error) => {
                         // arboard looks up a single flavor (public.tiff).
                         // GUI launch sessions can serve images under other
@@ -296,7 +335,7 @@ impl<C: ClipSource> Watcher<C> {
                         // arboard lookup comes up empty — fall back to a
                         // raw pasteboard read across all of them.
                         if let Some(image) = self.clip.read_raw_image() {
-                            self.image_tick(state, image, on_capture);
+                            self.image_tick(state, rules, image, on_capture);
                             return Tick::Immediate;
                         }
                         if !attempt_image {
@@ -319,6 +358,7 @@ impl<C: ClipSource> Watcher<C> {
     fn image_tick(
         &mut self,
         state: &AppState,
+        rules: &crate::exclusions::ExclusionRules,
         image: RawImage,
         on_capture: &mut dyn FnMut(),
     ) -> Tick {
@@ -331,6 +371,10 @@ impl<C: ClipSource> Watcher<C> {
         self.last = Some(sig.clone());
         if rgba.is_empty() || state.is_recent_self_paste(&sig) {
             return Tick::Immediate;
+        }
+        if rules.matches_process(self.clip.source_process().as_deref()) {
+            log::info!("clipboard image excluded by process rules");
+            return Tick::Sleep;
         }
         match state.capture_image(rgba, width, height) {
             Some(item) => {
@@ -346,21 +390,127 @@ impl<C: ClipSource> Watcher<C> {
 }
 
 /// The production watcher thread: forever, poll every 400 ms against the
-/// tauri clipboard, emitting the view on every capture.
+/// tauri clipboard, emitting the view on every capture. Exclusion rules
+/// live-reload: each cycle compares the serialized rules against the
+/// compiled set and recompiles when settings changed.
 pub fn run(app: AppHandle, event_name: &str) {
     log::info!("clipboard watcher online");
     let mut watcher = Watcher::new(TauriClip::new(app.clone()));
     watcher.probe_gate();
+    let mut compiled: crate::exclusions::ExclusionRules = crate::exclusions::ExclusionRules::none();
+    let mut rules_sig = String::new();
     loop {
+        let exclusions = {
+            let settings = app.state::<crate::settings::Settings>();
+            settings.exclusions.clone()
+        };
+        let sig = serde_json::to_string(&exclusions).unwrap_or_default();
+        if sig != rules_sig {
+            rules_sig = sig;
+            compiled = crate::exclusions::ExclusionRules::compile(&exclusions);
+        }
         let state = app.state::<AppState>();
         let mut on_capture = || {
             let _ = app.emit(event_name, state.view());
         };
-        let tick = watcher.poll_one(&state, &mut on_capture);
+        let tick = watcher.poll_one(&state, &compiled, &mut on_capture);
         if tick == Tick::Sleep {
             std::thread::sleep(POLL_INTERVAL);
         }
     }
+}
+
+/// The name of the frontmost/focused process, best-effort per platform:
+/// macOS NSWorkspace, Windows GetForegroundWindow, Linux/X11 xprop. None
+/// when the platform cannot tell (e.g. bare Wayland).
+pub fn frontmost_process() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSWorkspace;
+        let app = unsafe { NSWorkspace::sharedWorkspace().frontmostApplication() }?;
+        let name = unsafe { app.localizedName() }?;
+        Some(name.to_string())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::path::Path;
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        let hwnd = unsafe { GetForegroundWindow() };
+        let mut pid: u32 = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == 0 {
+            return None;
+        }
+        let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+        else {
+            return None;
+        };
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let name = unsafe {
+            QueryFullProcessImageNameW(handle, 0, windows::core::PWSTR(buf.as_mut_ptr()), &mut len)
+        }
+        .ok()
+        .then(|| {
+            let path = String::from_utf16_lossy(&buf[..len as usize]);
+            Path::new(&path)
+                .file_stem()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or(path)
+        });
+        unsafe {
+            let _ = windows::Win32::Foundation::CloseHandle(handle);
+        }
+        name
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let active = std::process::Command::new("xprop")
+            .args(["-root", "_NET_ACTIVE_WINDOW"])
+            .output()
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .and_then(|ref line| parse_active_window_id(line))?;
+        let class = std::process::Command::new("xprop")
+            .args(["-id", &active, "WM_CLASS"])
+            .output()
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
+            .and_then(|ref line| parse_wm_class(line))?;
+        Some(class)
+    }
+}
+
+/// The first 0x... window id from an xprop -root _NET_ACTIVE_WINDOW line
+/// (multi-ScreenX lines carry one id per screen).
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn parse_active_window_id(line: &str) -> Option<String> {
+    let id = line
+        .split_whitespace()
+        .find(|token| token.starts_with("0x"))?
+        .trim_end_matches(',')
+        .to_string();
+    // 0x/0x0 means no active window.
+    (id != "0x0" && id != "0x").then_some(id)
+}
+
+/// The window class (last quoted token) from an xprop WM_CLASS line:
+/// `WM_CLASS(STRING) = "kitty", "kitty"`.
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+fn parse_wm_class(line: &str) -> Option<String> {
+    line.split('=')
+        .nth(1)?
+        .split(',')
+        .filter_map(|part| {
+            let quoted = part.trim().trim_matches('"');
+            (!quoted.is_empty()).then(|| quoted.to_string())
+        })
+        .next_back()
 }
 
 #[cfg(test)]
@@ -379,6 +529,7 @@ mod tests {
         image_reads: usize,
         raw_reads: usize,
         gate_denied: bool,
+        process: Option<String>,
     }
 
     /// HTML flavors to hand back per poll; None after the queue runs dry
@@ -396,7 +547,13 @@ mod tests {
                 image_reads: 0,
                 raw_reads: 0,
                 gate_denied: false,
+                process: None,
             }
+        }
+
+        fn with_process(mut self, process: &str) -> Self {
+            self.process = Some(process.into());
+            self
         }
 
         fn with_raw(mut self, raw: Option<RawImage>) -> Self {
@@ -449,10 +606,124 @@ mod tests {
         fn gate_image_attempts(&mut self, _gate: &mut Option<PasteboardAccess>) -> bool {
             !self.gate_denied
         }
+
+        fn source_process(&mut self) -> Option<String> {
+            self.process.clone()
+        }
     }
 
     fn state() -> AppState {
         AppState::with_limits(5)
+    }
+
+    fn no_rules() -> crate::exclusions::ExclusionRules {
+        crate::exclusions::ExclusionRules::none()
+    }
+
+    fn rules_with(rules: Vec<crate::settings::ExclusionRule>) -> crate::exclusions::ExclusionRules {
+        crate::exclusions::ExclusionRules::compile(&rules)
+    }
+
+    fn rule(pattern: &str, process: Option<&str>) -> crate::settings::ExclusionRule {
+        crate::settings::ExclusionRule {
+            pattern: pattern.into(),
+            process: process.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn excluded_content_skips_capture_and_dedupes_next_read() {
+        // A 1Password copy under the default rules is never pushed, and
+        // re-reading the same content stays excluded (no duplicates).
+        let state = state();
+        let rules = rules_with(crate::exclusions::default_rules());
+        let mut watcher = Watcher::new(
+            MockClip::text(vec![Ok("hunter2".into()), Ok("hunter2".into())])
+                .with_process("1Password"),
+        );
+        let captured = std::cell::Cell::new(0);
+        let mut cb = || captured.set(captured.get() + 1);
+
+        watcher.poll_one(&state, &rules, &mut cb);
+        watcher.poll_one(&state, &rules, &mut cb);
+
+        assert_eq!(captured.get(), 0);
+        assert!(state.view_items_of(Store::History).is_empty());
+    }
+
+    #[test]
+    fn content_regex_rule_skips_capture_anywhere_process_scoping_applies() {
+        let state = state();
+        let rules = rules_with(vec![rule("BEGIN [A-Z ]*PRIVATE KEY", None)]);
+        let mut watcher = Watcher::new(MockClip::text(vec![Ok(
+            "-----BEGIN OPENSSH PRIVATE KEY-----".to_string(),
+        )]));
+        let captured = std::cell::Cell::new(0);
+        let mut cb = || captured.set(captured.get() + 1);
+        watcher.poll_one(&state, &rules, &mut cb);
+        assert_eq!(captured.get(), 0);
+        assert!(state.view_items_of(Store::History).is_empty());
+
+        // A process-scoped rule only fires for that process: the same
+        // content captured from another process goes through, while the
+        // scoped process's copy is skipped.
+        let scoped = rules_with(vec![rule("hunter2", Some("SecretServer"))]);
+        let captured_from = |process: &str| {
+            let mut watcher =
+                Watcher::new(MockClip::text(vec![Ok("hunter2".into())]).with_process(process));
+            let captured = std::cell::Cell::new(0);
+            {
+                let mut cb = || captured.set(captured.get() + 1);
+                let fresh = AppState::with_limits(5);
+                watcher.poll_one(&fresh, &scoped, &mut cb);
+            }
+            captured.get()
+        };
+        assert_eq!(captured_from("SecretServer"), 0, "scoped process excluded");
+        assert_eq!(captured_from("1Password"), 1, "other process captured");
+    }
+
+    #[test]
+    fn marker_conventions_skip_capture() {
+        let state = state();
+        let rules = no_rules();
+        let mut watcher = Watcher::new(MockClip::text(vec![Ok(
+            "Clipboard Viewer Ignore\r\ns3cret".to_string(),
+        )]));
+        let captured = std::cell::Cell::new(0);
+        let mut cb = || captured.set(captured.get() + 1);
+        watcher.poll_one(&state, &rules, &mut cb);
+        assert_eq!(captured.get(), 0);
+
+        let mut watcher = Watcher::new(MockClip::text(vec![Ok(
+            "topsecret ExcludeClipboardContentFromMonitorProcessing tail".to_string(),
+        )]));
+        watcher.poll_one(&state, &rules, &mut cb);
+        assert_eq!(captured.get(), 0);
+        assert!(state.view_items_of(Store::History).is_empty());
+    }
+
+    #[test]
+    fn excluded_process_skips_image_capture() {
+        let dir = std::env::temp_dir().join(format!("ripcut-capture-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = state();
+        state.configure(crate::state::testutil::images(&dir));
+        let rules = rules_with(crate::exclusions::default_rules());
+        let mut watcher =
+            Watcher::new(MockClip::text(vec![Err("image only".into())]).with_process("KeePassXC"));
+        watcher
+            .clip
+            .images
+            .push_back(Ok(MockClip::ok_image(testutil::fake_rgba())));
+        let captured = std::cell::Cell::new(0);
+        let _tick = {
+            let mut cb = || captured.set(captured.get() + 1);
+            watcher.poll_one(&state, &rules, &mut cb)
+        };
+        assert_eq!(captured.get(), 0, "image from an excluded process skipped");
+        assert!(state.view_items_of(Store::History).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -466,9 +737,9 @@ mod tests {
         let captured = std::cell::Cell::new(0);
         let mut cb = || captured.set(captured.get() + 1);
 
-        watcher.poll_one(&state, &mut cb);
-        watcher.poll_one(&state, &mut cb);
-        watcher.poll_one(&state, &mut cb);
+        watcher.poll_one(&state, &no_rules(), &mut cb);
+        watcher.poll_one(&state, &no_rules(), &mut cb);
+        watcher.poll_one(&state, &no_rules(), &mut cb);
 
         let items = state.view_items_of(Store::History);
         let contents: Vec<&str> = items.iter().map(|i| i.content.as_str()).collect();
@@ -479,17 +750,20 @@ mod tests {
     #[test]
     fn html_flavor_is_captured_alongside_the_plain_text() {
         let state = state();
-        let mut watcher = Watcher::new(
-            MockClip::text(vec![Ok("a".into())]).with_html(Some("<b>a</b>")),
-        );
+        let mut watcher =
+            Watcher::new(MockClip::text(vec![Ok("a".into())]).with_html(Some("<b>a</b>")));
         let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
 
         let items = state.view_items_of(Store::History);
         assert_eq!(captured.get(), 1);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].content, "a");
-        assert_eq!(items[0].html.as_deref(), Some("<b>a</b>"), "rich flavor kept");
+        assert_eq!(
+            items[0].html.as_deref(),
+            Some("<b>a</b>"),
+            "rich flavor kept"
+        );
     }
 
     #[test]
@@ -503,8 +777,8 @@ mod tests {
                 .with_html(Some("<b>a</b>")),
         );
         let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
-        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
 
         let items = state.view_items_of(Store::History);
         assert_eq!(items.len(), 1, "richer flavor upgraded, not duplicated");
@@ -522,13 +796,21 @@ mod tests {
                 .with_html(None),
         );
         let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
-        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
 
         let items = state.view_items_of(Store::History);
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].html.as_deref(), Some("<b>a</b>"), "rich flavor survives");
-        assert_eq!(captured.get(), 1, "plain re-copy of the richest entry is a no-op");
+        assert_eq!(
+            items[0].html.as_deref(),
+            Some("<b>a</b>"),
+            "rich flavor survives"
+        );
+        assert_eq!(
+            captured.get(),
+            1,
+            "plain re-copy of the richest entry is a no-op"
+        );
     }
 
     #[test]
@@ -542,8 +824,8 @@ mod tests {
                 .with_html(Some("<b>a</b>")),
         );
         let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
-        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
 
         assert_eq!(captured.get(), 2, "html landing captured");
         let items = state.view_items_of(Store::History);
@@ -557,14 +839,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let state = state();
         state.configure(crate::state::testutil::images(&dir));
-        let mut watcher = Watcher::new(MockClip::text(vec![Err("image only".into())]).with_raw(None));
+        let mut watcher =
+            Watcher::new(MockClip::text(vec![Err("image only".into())]).with_raw(None));
         watcher
             .clip
             .images
             .push_back(Ok(MockClip::ok_image(crate::state::testutil::fake_rgba())));
 
         let captured = std::cell::Cell::new(0);
-        let tick = watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+        let tick = watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
 
         assert_eq!(tick, Tick::Sleep);
         assert_eq!(captured.get(), 1);
@@ -584,7 +867,7 @@ mod tests {
         let captured = std::cell::Cell::new(0);
         let tick = {
             let mut cb = || captured.set(captured.get() + 1);
-            watcher.poll_one(&state, &mut cb)
+            watcher.poll_one(&state, &no_rules(), &mut cb)
         };
 
         let items = state.view_items_of(Store::History);
@@ -605,7 +888,7 @@ mod tests {
         let captured = std::cell::Cell::new(0);
         let mut cb = || captured.set(captured.get() + 1);
 
-        let tick = watcher.poll_one(&state, &mut cb);
+        let tick = watcher.poll_one(&state, &no_rules(), &mut cb);
 
         assert_eq!(tick, Tick::Immediate, "denied gate re-polls immediately");
         assert_eq!(captured.get(), 0);
@@ -614,7 +897,7 @@ mod tests {
         // With the gate granted the same failed reads log the error and
         // return to the normal sleep cadence.
         let mut watcher = Watcher::new(MockClip::text(vec![Err("text".into())]));
-        let tick = watcher.poll_one(&state, &mut cb);
+        let tick = watcher.poll_one(&state, &no_rules(), &mut cb);
         assert_eq!(tick, Tick::Sleep);
     }
 
@@ -634,7 +917,7 @@ mod tests {
         let captured = std::cell::Cell::new(0);
         let tick = {
             let mut cb = || captured.set(captured.get() + 1);
-            watcher.poll_one(&state, &mut cb)
+            watcher.poll_one(&state, &no_rules(), &mut cb)
         };
 
         assert_eq!(tick, Tick::Sleep, "captured image returns to sleep cadence");
@@ -669,7 +952,7 @@ mod tests {
         let captured = std::cell::Cell::new(0);
         let tick = {
             let mut cb = || captured.set(captured.get() + 1);
-            watcher.poll_one(&state, &mut cb)
+            watcher.poll_one(&state, &no_rules(), &mut cb)
         };
         assert_eq!(tick, Tick::Immediate, "empty pixels re-poll immediately");
         assert_eq!(captured.get(), 0);
@@ -701,5 +984,33 @@ mod tests {
         assert!(!gate_note(&mut gate, PasteboardAccess::Denied));
         // Access re-granted resumes capture.
         assert!(gate_note(&mut gate, PasteboardAccess::Granted));
+    }
+
+    /// Linux/X11 xprop parsing for the frontmost-process probe.
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    #[test]
+    fn xprop_parsing_extracts_the_frontmost_window_class() {
+        assert_eq!(
+            parse_active_window_id("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x3c00007"),
+            Some("0x3c00007".to_string())
+        );
+        assert_eq!(
+            parse_active_window_id("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x3c00007, 0x2a00004"),
+            Some("0x3c00007".to_string())
+        );
+        assert_eq!(
+            parse_active_window_id("_NET_ACTIVE_WINDOW(WINDOW): window id # 0x0"),
+            None,
+            "no active window (0x0) is not an id"
+        );
+        assert_eq!(
+            parse_wm_class("WM_CLASS(STRING) = \"kitty\", \"kitty\""),
+            Some("kitty".to_string())
+        );
+        assert_eq!(
+            parse_wm_class("WM_CLASS(STRING) = \"PasswordDlg\", \"1Password\""),
+            Some("1Password".to_string())
+        );
+        assert_eq!(parse_wm_class("no value"), None);
     }
 }
