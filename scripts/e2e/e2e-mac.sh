@@ -214,11 +214,15 @@ true
 # Hold Cmd+Shift, tap V: the bezel opens (armed). The harness decides
 # how the chord ends: chord_release (release-to-paste) or Enter via
 # `key code 36` while the webview holds focus.
-chord_hold() { # bezel opens (armed): chord + first beat in ONE round-trip
-  fast 'key down command
+chord_hold() { # bezel opens (armed): chord + first beat in ONE round-trip.
+  # the target's own assertion rides inside this same AppleScript so no
+  # window-server beat can steal focus between "target frontmost" and
+  # "hotkey pressed" (the Terminal re-activation race).
+  fast "set frontmost of (first application process whose unix id is $PY_TARGET_PID) to true
+key down command
 key down shift
 keystroke "v"
-delay 0.7'
+delay 0.7"
 }
 
 chord_release() { # release-to-paste is the app's own flow (tap-translated
