@@ -22,7 +22,8 @@ Scenarios run in a fixed order (same on every OS):
 | 8 | image-capture (PNG in clipboard → persisted) | `stores.json` image entry + `images/<hash>.png` |
 
 CI runs one driver per runner (`pipeline.yml` job `e2e`, matrix
-ubuntu/windows/macos), uploads `e2e-<os>` with `e2e-result.json` plus
+ubuntu/windows/macos; windows runs its complete chain, linux and macos
+the core gate by default), uploads `e2e-<os>` with `e2e-result.json` plus
 screenshots, and the `report` job renders a per-scenario table in the run
 summary.
 
@@ -134,9 +135,12 @@ so a fallback use is visible in the e2e table.
 
 ## Modes
 
-- `E2E_MODE=core` (default in CI on pushes/PRs): a fast, deterministic
-  gate — real clipboard capture, bezel-open on the real hotkey, and the
-  paste-back round trip. The target is under five minutes per runner.
+- windows: the windows driver always runs the complete chain (all eight
+  scenarios) — it has no core/full split.
+- `E2E_MODE=core` (default in CI on pushes/PRs for linux and macos): a
+  fast, deterministic gate — real clipboard capture, bezel-open on the
+  real hotkey, and the paste-back round trip. The target is under five
+  minutes per runner.
 - `E2E_MODE=full`: the complete chain (walk, search-then-paste,
-  dedupe/cap, image capture, self-paste guard) — run on demand via
-  workflow_dispatch with e2e_mode=full.
+  dedupe/cap, image capture, self-paste guard) — for linux and macos on
+  demand via workflow_dispatch with e2e_mode=full.
