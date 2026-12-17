@@ -310,7 +310,20 @@ start_target() {
   focus_target
 }
 
-focus_target() { osascript -e 'tell application "System Events" to (first process whose name contains "ython")' >/dev/null 2>&1 && { osascript -e 'tell application "System Events" to set frontmost of (first process whose name contains "ython") to true' >/dev/null 2>&1; true; } || true; sleep 0.3; }
+focus_target() {
+  # verify-and-retry: a silent `set frontmost` failure pasted a full
+  # scenario into the wrong app (run 50168347711: focus after paste was
+  # "Terminal"). The target is only settled when System Events names it
+  # frontmost.
+  local fn=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    osascript -e 'tell application "System Events" to set frontmost of (first process whose name contains "ython") to true' >/dev/null 2>&1 || true
+    fn="$(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>/dev/null || true)"
+    [[ "$fn" == *"ython"* ]] && return 0
+    sleep 0.3
+  done
+  echo "e2e-mac: warn: mirror target never became frontmost (last: $fn)" >&2
+}
 reset_target() {
   focus_target
   fast 'keystroke "a" using {command down}
