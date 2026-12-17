@@ -198,52 +198,33 @@ wait_front_text() {
 # ── key injection (OS-native: osascript System Events) ───────────────
 ae() { osascript -e 'tell application "System Events"' "$@" -e 'end tell'; }
 
-# fast() — a SINGLE osascript invocation runs a whole beat sequence:
-# every AppleScript statement is one System Events round-trip otherwise
-# (several seconds each on CI runners), so batching is what keeps the
-# mac leg minutes instead of an hour. `delay`s inside the script set the
-# beat pacing.
-fast() { osascript >/dev/null 2>>"$WORK/osascript-err.log" <<ASEOF
-tell application "System Events"
-$1
-end tell
-ASEOF
-true
+# fast() — one cgevent.py invocation posts the whole beat sequence as raw
+# HID CGEvents (the Flycut fakeCommandV recipe): hardware-equivalent events
+# that activate nothing, so the mirror target stays the active app for the
+# entire run and the app's CGEventTap sees every beat the way it would see
+# hardware. Grammar (one argument per token):
+#   chord / release     hold+release Cmd (+Shift per shifted/unshift)
+#   shifted / unshift   Shift-hold toggles inside a chord
+#   down/up/tap <key>   one key (ANSI name); flags ride held modifiers
+#   pause <s>           settle beat
+fast() {
+  python3 "$SCRIPT_DIR/cgevent.py" "$@"
 }
 
 # Hold Cmd+Shift, tap V: the bezel opens (armed). The harness decides
 # how the chord ends: chord_release (release-to-paste) or Enter via
 # `key code 36` while the webview holds focus.
-chord_hold() { # bezel opens (armed): chord + first beat in ONE round-trip.
-  # the target's own assertion rides inside this same AppleScript so no
-  # window-server beat can steal focus between "target frontmost" and
-  # "hotkey pressed" (the Terminal re-activation race).
-  fast "set frontmost of (first application process whose unix id is $PY_TARGET_PID) to true
-key down command
-key down shift
-keystroke "v"
-delay 0.7"
+chord_hold() { # bezel opens (armed): chord + first beat in one delivery
+  fast chord tap v pause 0.7
 }
 
-chord_release() { # release-to-paste is the app's own flow (tap-translated
-  # Cmd keyup now routes through the core: Modifier release on an armed
-  # chord = RequestPaste)
-  fast 'key up command
-key up shift'
-  sleep 0.5
-}
-step_prev() { # the registered prev hotkey: plugin-delivered, proven channel
-  fast 'key code 123 using {control down, shift down}
-delay 0.6'
-}
 
-tap_arrows() { # tap LEFT n times in the focused bezel
+tap_arrows() { # tap LEFT n times: hardware-equivalent CGEvent per beat
   local n="$1"
-  for ((i=0; i<n; i++)); do ae -e 'key code 123' >/dev/null; sleep 0.3; done
+  for ((i=0; i<n; i++)); do fast tap left; done
 }
 
-tap_digit() { ae -e "keystroke \"$1\"" >/dev/null; sleep 0.3; }
-tap_enter() { ae -e 'key code 36' >/dev/null; sleep 0.5; }
+tap_enter() { fast tap enter; }
 
 # ── paste target (real foreground app: a Tk window that mirrors its own
 #    buffer to disk — TextEdit ignores AppleEvents on CI runners
@@ -335,8 +316,7 @@ focus_target() {
 }
 reset_target() {
   focus_target || return 1
-  fast 'keystroke "a" using {command down}
-key code 51' || echo "e2e-mac: warn: target reset keystrokes failed: $?"
+  fast chord tap a release tap backspace || echo "e2e-mac: warn: target reset keystrokes failed"
   sleep 0.3
 }
 readback_target() { cat "$WORK/tkbuffer.txt" 2>/dev/null || true; }
@@ -360,9 +340,11 @@ _target_is() { # _target_is <wanted> [alternative]
   local got; got="$(readback_target)"
   [[ "$got" == "$1" ]] || { [[ -n "${2+x}" ]] && [[ "$got" == "$2" ]]; }
 }
-front_is_ripcut() {
-  local f; f="$(bezel_frontmost)" || return 1
-  [[ "$f" == *ripcut* || "$f" == *RipCut* ]]
+bezel_visible() {
+  # the app never activates (CGEvent injection activates nothing), so the
+  # bezel shows up as a visible window of the ripcut process while
+  # frontmost stays on the paste target
+  osascript -e 'tell application "System Events" to (name of windows of (first application process whose name contains "ipcut")) contains "RipCut"' 2>/dev/null
 }
 
 shot() { screencapture -x "$OUT/$1" 2>/dev/null; }
@@ -457,16 +439,13 @@ scenario_bezel_open() {
   # the bezel window takes frontmost whenever it actually opens — poll for
   # it instead of a fixed delay; on timeout the check below still reports
   # the observed frontmost
-  wait_for 5 front_is_ripcut || true
-  local front
-  front="$(bezel_frontmost)" || true
   shot "bezel-open.png"
-  if [[ "${front:-}" == *ripcut* || "${front:-}" == *RipCut* ]]; then
-    record "bezel-open" pass "frontmost process after the chord: $front" "bezel-open.png"
+  if wait_for 8 bezel_visible; then
+    record "bezel-open" pass "a visible RipCut bezel window was confirmed after the chord (registered hotkey opened it)" "bezel-open.png"
   else
-    record "bezel-open" fail "frontmost after chord was '$front' (wanted the app); check the CGEventTap saw the chord (ripcut-tap.log)" "bezel-open.png"
+    record "bezel-open" fail "no visible RipCut bezel window after the chord (see ripcut-tap.log)" "bezel-open.png"
   fi
-  ae -e 'key code 53' >/dev/null 2>&1; sleep 0.3   # close the bezel; no paste claimed
+  fast tap esc; sleep 0.3   # close the bezel; no paste claimed
 }
 
 scenario_walk() {
@@ -482,16 +461,7 @@ if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
   if [[ -z "$expected1" ]]; then
     record "walk-prev-paste" fail "store lacks a second text item to step to"; return 0
   fi
-  fast 'key down command
-key down shift
-keystroke "v"
-delay 0.7
-key code 123
-delay 0.4
-key code 36
-delay 0.4
-key up command
-key up shift'  # chord, one prev step, Enter-paste (the webview flow)
+  fast chord tap left pause 0.4 tap enter pause 0.4 release  # step once, Enter-paste
   # the paste lands on the chord release: poll for the exact expected item
   if [[ -n "$expected1" ]]; then
     wait_for 10 _target_is "$expected1" || true
@@ -503,7 +473,7 @@ key up shift'  # chord, one prev step, Enter-paste (the webview flow)
   else
     record "walk-prev-paste" fail "readback '${got:0:80}', expected item 2 '$expected1'" "bezel-open.png"
   fi
-  ae -e 'key code 53' >/dev/null 2>&1; sleep 0.3
+  fast tap esc; sleep 0.3
 }
 
 # The search seed contains "ab" exactly once: the query typed into the
@@ -523,31 +493,24 @@ for item in reversed(h):
         print(s); break' 2>/dev/null)"
   if [[ -z "$expected_text" ]]; then
     record "search-paste" fail 'no unambiguous "ab"-seeded item in the store'
-    ae -e 'key code 53' >/dev/null 2>&1; return 0
+    fast tap esc; return 0
   fi
   # open + arm, toggle search (clears the paste arm; the tab goes to the
   # webview chord-dressed and is a named command), then a SAFE release —
   # the chord release must fire while no paste is armed
-  fast 'key down command
-key down shift
-keystroke "v"
-delay 0.5
-key code 48
-delay 0.4
-key up command
-key up shift'
+  fast chord tap tab pause 0.4 release
   wait_for 5 _target_is "" || true  # target reset stays settled while search opens
   shot "bezel-search.png"  # bezel still open with the filtered view
   # type the query bare: the chord is up, so characters reach the webview
   # undressed and land in the search field
-  fast 'keystroke "ab"'
+  fast tap a tap b
   tap_enter
   if wait_target_text "$expected_text" 8; then
     record "search-paste" pass "query filtered and pasted '$expected_text'" "bezel-search.png"
   else
     record "search-paste" fail "readback '$(printf '%.80s' "$(readback_target)")', expected the filtered match '$expected_text'" "bezel-search.png"
   fi
-  ae -e 'key code 53' >/dev/null 2>&1; sleep 0.3
+  fast tap esc; sleep 0.3
 }
 
 scenario_round_trip() {
@@ -569,12 +532,12 @@ h = json.load(sys.stdin)
 if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
   if [[ -z "$expected_text" ]]; then
     record "paste-back-roundtrip" fail "store lacks a text item at position 2"
-    ae -e 'key code 53' >/dev/null 2>&1; return 0
+    fast tap esc; return 0
   fi
   chord_hold
-  wait_for 5 front_is_ripcut || true
+  wait_for 8 bezel_visible || true
   tap_arrows 1   # step to position 1: the pre-trip copy is now front
-  tap_enter      # paste the selection (webview flow; the release cannot route synthetically)
+  tap_enter      # paste the selection (core grammar: Return pastes)
   # poll for the paste effect; a settled readback is the verdict input —
   # there is no fallback paste: if the app's own paste never lands, the
   # scenario fails below with what it actually observed
@@ -587,7 +550,7 @@ if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
   else
     record "paste-back-roundtrip" fail "pasteboard '$(printf '%.60s' "$clip")' / TextEdit '${got:0:60}', wanted '$expected_text'"
   fi
-  ae -e 'key code 53' >/dev/null 2>&1; sleep 0.3
+  fast tap esc; sleep 0.3
 }
 
 scenario_dedupe_cap() {
@@ -679,21 +642,10 @@ scenario_self_paste_guard() {
   wait_front_text "e2e-selfp-d" 30 || { record "self-paste-guard" fail "setup: d never captured (front=$(store_front_text))"; return 0; }
   require_target "self-paste-guard" || return 0
   reset_target || return 0   # fresh, empty buffer
-  # one chord round-trip: open (arm), step back twice (webview-owned Left,
-  # chord-dressed named command), Enter pastes + disarms + hides, releases
-  # land on a disarmed core (no paste)
-  fast 'key down command
-key down shift
-keystroke "v"
-delay 0.7
-key code 123
-delay 0.4
-key code 123
-delay 0.4
-key code 36
-delay 0.4
-key up command
-key up shift'
+  # one cgevent round-trip: open (arm), step back twice (the CGEventTap
+  # sees the hardware-equivalent Left and the core steps), Enter pastes +
+  # disarms + hides; the trailing releases land on a disarmed core
+  fast chord tap left pause 0.4 tap left pause 0.4 tap enter pause 0.4 release
   # compute the expected item from the store, then poll for the paste
   local dup expected_text
   expected_text="$(store_items_json | python3 -c '
@@ -719,7 +671,7 @@ if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
   else
     record "self-paste-guard" fail "pasteboard '$clip', TextEdit '$got', front='$front', occurrences=$dup"
   fi
-  ae -e 'key code 53' >/dev/null 2>&1 || true
+  fast tap esc || true
 }
 
 # ── main ─────────────────────────────────────────────────────────────

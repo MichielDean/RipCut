@@ -61,20 +61,6 @@ pub(crate) fn dispatch_key(app: &AppHandle<tauri::Wry>, event: KeyEvent) {
         return;
     };
     let bezel_visible = bezel_visible(app);
-    // macOS single-owner key rule (mirrors the Windows daemon rule): the
-    // bezel takes focus when it opens, so its webview owns bezel keys while
-    // it is visible; the tap stream keeps the modifier chord (press arms
-    // nothing here — the registered main hotkey does — and the modifier
-    // release is the chord release) but stops re-delivering pressed keys
-    // the focused webview already dispatched. Without this, one hardware
-    // Left arrives from both the tap and the webview.
-    #[cfg(target_os = "macos")]
-    if bezel_visible
-        && is_press
-        && !matches!(code, keyrouter::Key::Modifier(_))
-    {
-        return;
-    }
     let searching = bezel_visible && app.state::<AppState>().view().searching;
     run_locked(app, |core| {
         // The chord uses-ctrl fact is a run-time settings value; refresh it
