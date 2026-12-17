@@ -1,0 +1,37 @@
+# Auto-update stale PR branches: after every main push, rebase/merge-base
+# update any open PR branch that is behind main but has no conflicts, so
+# auto-merge PRs stay current instead of sitting stale until manual updates.
+# Conflicted branches are left alone (GitHub still reports the conflict).
+name: auto-update-branches
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: auto-update-branches
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: update outdated PR branches
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # each updated PR branch triggers a pipeline run via its push event,
+      # so required checks re-run on the current tree
+      - run: |
+          gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number,headRefName,mergeStateStatus --limit 100 \
+            | jq -c '.[]
+                | select(.mergeStateStatus == "BEHIND" or .mergeStateStatus == "BLOCKED")' \
+              | while read -r pr; do
+                  echo "updating PR $(echo "$pr" | jq .number)"
+                  gh pr update-branch --repo "$GITHUB_REPOSITORY" "$(echo "$pr" | jq .number)" \
+                    || echo "skip: update failed for $(echo "$pr" | jq .number)"
+                done
+        env:
+          GH_TOKEN: ${{ github.token }}
