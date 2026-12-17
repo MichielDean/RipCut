@@ -47,6 +47,7 @@ pub enum Key {
     Tab,
     Return,
     Backspace,
+    Delete,
     Space,
     Up,
     Down,
@@ -108,6 +109,9 @@ pub enum Action {
         with_shift: bool,
     },
     ToggleStore,
+    /// Delete/Backspace in the bezel: delete the selected item from the
+    /// active store only.
+    DeleteSelected,
 }
 
 /// The executor's emit rule asks this instead of restating the list, so a
@@ -128,6 +132,7 @@ impl Action {
                 | Action::Favorite
                 | Action::Save { .. }
                 | Action::ToggleStore
+                | Action::DeleteSelected
         )
     }
 }
@@ -242,9 +247,12 @@ impl Core {
                 if ev.searching {
                     vec![Action::PopSearch]
                 } else {
-                    Vec::new()
+                    // Flycut parity: backspace outside search deletes the
+                    // selected entry.
+                    vec![Action::DeleteSelected]
                 }
             }
+            Key::Delete => vec![Action::DeleteSelected],
             Key::Space => {
                 if self.ctrl_held && self.shift_held {
                     // Chord abort: Ctrl+Shift+Space closes the bezel.
@@ -545,9 +553,17 @@ mod tests {
     }
 
     #[test]
-    fn backspace_only_edits_search() {
+    fn backspace_edits_search_and_deletes_browsing() {
         let mut c = core();
         assert_eq!(c.key(press(Key::Backspace, true, true)), vec![A::PopSearch]);
-        assert!(c.key(press(Key::Backspace, true, false)).is_empty());
+        assert_eq!(c.key(press(Key::Backspace, true, false)), vec![A::DeleteSelected]);
+        assert_eq!(c.key(press(Key::Delete, true, false)), vec![A::DeleteSelected]);
+        // Delete works in search mode too: the query edits stay on backspace.
+        assert_eq!(c.key(press(Key::Delete, true, true)), vec![A::DeleteSelected]);
+        // While hidden nothing fires (the visibility gate owns this).
+        assert!(c.key(press(Key::Delete, false, false)).is_empty());
+        assert!(c
+            .key(press(Key::Backspace, false, false))
+            .is_empty());
     }
 }

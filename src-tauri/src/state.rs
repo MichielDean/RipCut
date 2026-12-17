@@ -395,6 +395,26 @@ impl AppState {
         self.view()
     }
 
+    /// Delete the selected item from the active store only (the bezel's
+    /// Delete and Backspace keys outside search). Image-backed entries
+    /// release their PNG through the reference-counted GC in
+    /// commit_mutation; an empty selection is a clean no-op; the search
+    /// query survives and the selection reclamps onto the remaining
+    /// matches.
+    pub fn delete_selected(&self) -> StoreView {
+        let active = self.active();
+        if let Some(item) = self.search_selected_item() {
+            self.store_of(active).take_content(&item.content);
+            let file = match &item.kind {
+                ItemKind::Image { file, .. } => Some(file.clone()),
+                ItemKind::Text => None,
+            };
+            self.commit_mutation(file.into_iter().collect());
+            self.reclamp_selection();
+        }
+        self.view()
+    }
+
     /// Save the selected item to a Desktop clipping file, like Flycut's S key.
     /// Shift+S (delete flag) removes it from its store afterwards.
     /// Text clips become .txt; image clips are copied as .png.
@@ -1009,6 +1029,90 @@ mod tests {
         s.pop_search_char();
         assert_eq!(s.view().selection, 0);
         assert_eq!(s.view().query, "alp");
+    }
+
+    #[test]
+    fn deleting_removes_the_selected_item_and_clamps() {
+        let s = state();
+        s.push_history("a".into());
+        s.push_history("b".into());
+        s.push_history("c".into());
+        s.step_back(); // selection on "b"
+        let after = s.delete_selected();
+        let names: Vec<&str> = after.items.iter().map(|i| i.content.as_str()).collect();
+        assert_eq!(names, vec!["c", "a"], "only the selected item is removed");
+        assert_eq!(after.selection, 1, "selection clamps onto the next item");
+        assert_eq!(s.selected_item().unwrap().content, "a");
+    }
+
+    #[test]
+    fn deleting_only_touches_the_active_store() {
+        let s = state();
+        s.push_history("a".into());
+        s.push_history("b".into());
+        let _ = s.favorite_selected(); // favorite "b" (removes it from history)
+        s.toggle_store(); // now on favorites
+        let after = s.delete_selected();
+        assert_eq!(after.items.len(), 0, "the favorites item is deleted");
+        let items = s.view_items_of(Store::History);
+        let history: Vec<&str> = items
+            .iter()
+            .map(|i| i.content.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(history, vec!["a"], "the other store is untouched");
+    }
+
+    #[test]
+    fn deleting_while_searching_keeps_the_query_and_clamps() {
+        let s = state();
+        s.push_history("alpha".into());
+        s.push_history("beta".into());
+        s.push_history("alphabet".into());
+        let _ = s.toggle_search();
+        s.push_search_char('a');
+        s.push_search_char('l');
+        s.push_search_char('p');
+        let after = s.delete_selected(); // deletes "alphabet" (selection 0)
+        let names: Vec<&str> = after.items.iter().map(|i| i.content.as_str()).collect();
+        assert_eq!(names, vec!["alpha"]);
+        assert_eq!(after.query, "alp", "the query survives");
+        assert!(after.searching);
+        assert_eq!(after.selection, 0, "selection clamped onto remaining match");
+        assert_eq!(s.selected_item().unwrap().content, "alpha");
+    }
+
+    #[test]
+    fn deleting_from_an_empty_selection_is_a_noop() {
+        let s = state();
+        let after = s.delete_selected();
+        assert!(after.items.is_empty());
+        assert_eq!(after.selection, 0);
+    }
+
+    #[test]
+    fn deleted_image_clip_releases_its_png_file() {
+        let dir = testutil::temp_dir("delimg");
+        let images = dir.join("images");
+        let s = state();
+        s.configure(testutil::images(&images));
+        let a = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
+        let file = match &a.kind {
+            ItemKind::Image { file, .. } => file.clone(),
+            _ => unreachable!(),
+        };
+        s.push_item(a);
+        // a favorited copy in the other store keeps its reference count:
+        let _ = s.favorite_selected(); // moves it to favorites and out of history — GC keeps the file
+        assert!(exists_in(&images, &file), "favorited copy keeps its png");
+
+        // toggle to favorites and delete the only referencing entry:
+        s.toggle_store();
+        s.delete_selected();
+        assert!(
+            !exists_in(&images, &file),
+            "png pruned when the last reference is deleted"
+        );
+        testutil::clean(&dir);
     }
 
     #[test]
