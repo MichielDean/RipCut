@@ -30,27 +30,33 @@ jobs:
       - name: update PR branches behind main
         run: |
           set -euo pipefail
-          gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number \
-            --limit 100 --jq '.[].number' \
-            | while read -r num; do
-                # mergeStateStatus is computed lazily by GitHub and can be
-                # reported as UNKNOWN right after the triggering push; poll
-                # briefly until a real status lands
-                status=""
-                for _ in 1 2 3 4 5; do
-                  status=$(gh pr view "$num" --repo "$GITHUB_REPOSITORY" --json mergeStateStatus --jq .mergeStateStatus)
-                  [ "$status" != "UNKNOWN" ] && break
-                  sleep 3
-                done
-                if [ "$status" != "BEHIND" ]; then echo "PR $num: $status, skipping"; continue; fi
-                echo "updating PR $num (behind main)"
-                if gh pr update-branch --repo "$GITHUB_REPOSITORY" "$num"; then
-                  echo "ok: PR $num updated"
-                else
-                  # expected races: PR merged/closed or conflicted between
-                  # listing and the update call; log and carry on
-                  echo "skip: update-branch failed for PR $num"
-                fi
-              done
+          for num in $(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number --limit 25 --jq '.[].number' < /dev/null); do
+            # mergeStateStatus is computed lazily by GitHub and can be
+            # reported as UNKNOWN right after the triggering push; poll
+            # briefly until a real status lands
+            status=""
+            for _ in 1 2 3 4 5; do
+              status=$(gh pr view "$num" --repo "$GITHUB_REPOSITORY" --json mergeStateStatus --jq .mergeStateStatus < /dev/null)
+              if [ "$status" != "UNKNOWN" ]; then break; fi
+              sleep 3
+            done
+            if [ "$status" = "UNKNOWN" ]; then
+              echo "PR $num: status still UNKNOWN after polling, skipping"
+              continue
+            fi
+            if [ "$status" != "BEHIND" ]; then echo "PR $num: $status, skipping"; continue; fi
+            echo "updating PR $num (behind main)"
+            if out=$(gh pr update-branch --repo "$GITHUB_REPOSITORY" "$num" < /dev/null 2>&1); then
+              echo "ok: PR $num updated"
+            elif out=$(gh pr update-branch --repo "$GITHUB_REPOSITORY" "$num" < /dev/null 2>&1); then
+              echo "ok: PR $num updated on retry"
+            else
+              # expected races land here: PR merged/closed or conflicted
+              # between listing and the update call; the real error text is
+              # printed so systematic failures (PAT expiry, scope loss) are
+              # diagnosable instead of a bare "skip" on every run
+              echo "skip: PR $num update failed: $out"
+            fi
+          done
         env:
           GH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
