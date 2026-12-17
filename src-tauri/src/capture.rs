@@ -107,9 +107,6 @@ pub trait ClipSource {
     /// The name of the process the clipboard content came from (the
     /// frontmost/focused app at read time), best-effort per platform.
     /// None when the platform cannot tell.
-    /// The name of the process the clipboard content came from (the
-    /// frontmost/focused app at read time), best-effort per platform.
-    /// None when the platform cannot tell.
     fn source_process(&mut self) -> Option<String> {
         None
     }
@@ -435,14 +432,15 @@ pub fn frontmost_process() -> Option<String> {
     {
         use std::path::Path;
         use windows::Win32::System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
             GetForegroundWindow, GetWindowThreadProcessId,
         };
         let hwnd = unsafe { GetForegroundWindow() };
         let mut pid: u32 = 0;
-        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
         if pid == 0 {
             return None;
         }
@@ -453,10 +451,15 @@ pub fn frontmost_process() -> Option<String> {
         let mut buf = [0u16; 512];
         let mut len = buf.len() as u32;
         let name = unsafe {
-            QueryFullProcessImageNameW(handle, 0, windows::core::PWSTR(buf.as_mut_ptr()), &mut len)
+            QueryFullProcessImageNameW(
+                handle,
+                PROCESS_NAME_WIN32,
+                windows::core::PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
         }
         .ok()
-        .then(|| {
+        .map(|()| {
             let path = String::from_utf16_lossy(&buf[..len as usize]);
             Path::new(&path)
                 .file_stem()
@@ -753,7 +756,9 @@ mod tests {
         let mut watcher =
             Watcher::new(MockClip::text(vec![Ok("a".into())]).with_html(Some("<b>a</b>")));
         let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &no_rules(), &mut || {
+            captured.set(captured.get() + 1)
+        });
 
         let items = state.view_items_of(Store::History);
         assert_eq!(captured.get(), 1);
@@ -777,8 +782,12 @@ mod tests {
                 .with_html(Some("<b>a</b>")),
         );
         let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
-        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &no_rules(), &mut || {
+            captured.set(captured.get() + 1)
+        });
+        watcher.poll_one(&state, &no_rules(), &mut || {
+            captured.set(captured.get() + 1)
+        });
 
         let items = state.view_items_of(Store::History);
         assert_eq!(items.len(), 1, "richer flavor upgraded, not duplicated");
@@ -796,8 +805,12 @@ mod tests {
                 .with_html(None),
         );
         let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
-        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &no_rules(), &mut || {
+            captured.set(captured.get() + 1)
+        });
+        watcher.poll_one(&state, &no_rules(), &mut || {
+            captured.set(captured.get() + 1)
+        });
 
         let items = state.view_items_of(Store::History);
         assert_eq!(items.len(), 1);
@@ -824,8 +837,12 @@ mod tests {
                 .with_html(Some("<b>a</b>")),
         );
         let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
-        watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &no_rules(), &mut || {
+            captured.set(captured.get() + 1)
+        });
+        watcher.poll_one(&state, &no_rules(), &mut || {
+            captured.set(captured.get() + 1)
+        });
 
         assert_eq!(captured.get(), 2, "html landing captured");
         let items = state.view_items_of(Store::History);
@@ -847,7 +864,9 @@ mod tests {
             .push_back(Ok(MockClip::ok_image(crate::state::testutil::fake_rgba())));
 
         let captured = std::cell::Cell::new(0);
-        let tick = watcher.poll_one(&state, &no_rules(), &mut || captured.set(captured.get() + 1));
+        let tick = watcher.poll_one(&state, &no_rules(), &mut || {
+            captured.set(captured.get() + 1)
+        });
 
         assert_eq!(tick, Tick::Sleep);
         assert_eq!(captured.get(), 1);
