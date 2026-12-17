@@ -708,8 +708,7 @@ mod tests {
 
     #[test]
     fn excluded_process_skips_image_capture() {
-        let dir = std::env::temp_dir().join(format!("ripcut-capture-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = testutil::temp_dir("exclimg");
         let state = state();
         state.configure(crate::state::testutil::images(&dir));
         let rules = rules_with(crate::exclusions::default_rules());
@@ -922,8 +921,7 @@ mod tests {
 
     #[test]
     fn image_capture_then_push_writes_the_png_into_history() {
-        let dir = std::env::temp_dir().join(format!("ripcut-capture-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = testutil::temp_dir("imghist");
         let state = state();
         state.configure(crate::state::testutil::images(&dir));
         let mut watcher =
