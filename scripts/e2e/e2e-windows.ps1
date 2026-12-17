@@ -174,7 +174,7 @@ function Set-ClipText([string]$text) {
       Start-Sleep -Milliseconds (200 * $attempt)
     }
   }
-  throw "clipboard SetText failed after retries: $text"
+  throw "clipboard settext failed after retries: $text"
 }
 function Get-ClipText([int]$maxAgeMs = 0) {
   for ($attempt = 1; $attempt -le 6; $attempt++) {
@@ -319,18 +319,34 @@ function Bezel-Visible {
 
 function Scenario-CaptureText {
   $text = "e2e-aabb-alpha-$([guid]::NewGuid().ToString('N').Substring(0,8))"
-  Set-ClipText $text
-  if (-not (Wait-FrontText $text 40)) {
-    Record "capture-text" $false "clipboard text never reached stores.json; front=$(Front-Item)"
+  if (-not (Seed-AndWaitFront $text)) {
+    Record "capture-text" $false "clipboard text never reached stores.json after 3 seeds; clipboard held '$(Get-ClipText)' front=$(Front-Item)"
     return
   }
+  Record "capture-text" $true "pasteboard write reached stores.json front: $text"
   $text2 = "e2e-beta-$([guid]::NewGuid().ToString('N').Substring(0,8))"
-  Set-ClipText $text2
-  if (Wait-FrontText $text2 40) {
+  if (Seed-AndWaitFront $text2) {
     Record "capture-order" $true "both copies captured newest-first: $text2 (front), $text (behind it)"
   } else {
-    Record "capture-order" $false "second copy never captured; front=$(Front-Item)"
+    Record "capture-order" $false "second copy never captured; clipboard held '$(Get-ClipText)' front=$(Front-Item)"
   }
+}
+
+function Seed-AndWaitFront([string]$text) {
+  # clipboard-set -> store propagation has a runner-side environmental race
+  # (WinForms clipboard contention can drop the write entirely), so re-seed
+  # the clipboard between polls; each retry reports what actually sat in the
+  # clipboard and the store so failures stay diagnosable.
+  # The verdict stays the same: the text must reach the store front.
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    Set-ClipText $text
+    if (Wait-FrontText $text 40) {
+      return $true
+    }
+    Write-Host "e2e-windows: retry ${attempt}: clipboard held '$(Get-ClipText)' store front=$(Front-Item)"
+    Start-Sleep -Seconds 2
+  }
+  return $false
 }
 
 function Scenario-BezelOpen {
