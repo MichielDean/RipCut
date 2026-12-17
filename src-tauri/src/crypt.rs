@@ -40,12 +40,15 @@ enum KeySource {
 
 static KEY_CACHE: Mutex<Option<KeySource>> = Mutex::new(None);
 
-#[cfg(any(test, debug_assertions))]
+/// Test/selftest hook: pin a known key (deterministic selftest and test
+/// runs; never touched by production code paths). Present on every target
+/// so the selftest module compiles in release builds on all platforms.
+#[allow(dead_code)]
 pub(crate) fn force_key(key: [u8; KEY_BYTES]) {
     *lock().lock().unwrap_or_else(|e| e.into_inner()) = Some(KeySource::Available(key));
 }
 
-#[cfg(any(test, debug_assertions))]
+/// Test/selftest hook: forget the cached key resolution entirely.
 #[allow(dead_code)]
 pub(crate) fn reset_key_state() {
     *lock().lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -53,7 +56,6 @@ pub(crate) fn reset_key_state() {
 
 /// Test/selftest hook: pretend no OS keychain exists (exercises the
 /// plaintext fallback and the locked-store paths deterministically).
-#[cfg(any(test, debug_assertions))]
 #[allow(dead_code)]
 pub(crate) fn force_unavailable() {
     *lock().lock().unwrap_or_else(|e| e.into_inner()) = Some(KeySource::Unavailable);
