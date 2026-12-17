@@ -375,6 +375,8 @@ start_app() {
     cp -f "$APP_DATA/ripcut-debug.log" "$OUT/logs/debug-$(date +%H%M%S%N)" 2>/dev/null || true
   fi
   rm -f "$STORE"
+  # preserve the previous phase's tap ground truth before the fresh app
+  [[ -f "$APP_DATA/ripcut-tap.log" ]] && cp -f "$APP_DATA/ripcut-tap.log"     "$OUT/logs/tap-$(date +%H%M%S%N)" 2>/dev/null || true
   rm -f "$APP_DATA/ripcut-tap.log"
   rm -f "$WORK/app-stdout.log"
   # harness reads stores.json directly: keep it plaintext for this run.

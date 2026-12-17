@@ -48,6 +48,38 @@ pub fn enigo_paste(modifier: enigo::Key, init_error_prefix: &str) -> Result<(), 
     Ok(())
 }
 
+/// Warm up the app's own AppleEvents grant for System Events with a
+/// harmless probe, retrying (bounded) until tccd accepts it -- a fresh
+/// kTCCServiceAppleEvents insert is denied for tens of seconds on macOS
+/// (documented tccd warm-up), and a paste that races that window sends
+/// its keystroke through the raw-CGEvent fallback, which verified dead
+/// in the mac e2e artifacts. Runs in the background at startup.
+#[cfg(target_os = "macos")]
+pub fn mac_warm_apple_events() {
+    std::thread::spawn(|| {
+        let probe = r#"tell application "System Events" to get name of first application process"#;
+        let attempt_wait = std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            let ok = std::process::Command::new("osascript")
+                .arg("-e")
+                .arg(probe)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if ok {
+                crate::diag::tap_log("mac: appleevents grant live (system events probe ok)");
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                crate::diag::tap_log("mac: appleevents probe never succeeded within 120s");
+                return;
+            }
+            std::thread::sleep(attempt_wait);
+        }
+    });
+}
+
 /// One keystroke into one process, through System Events (the mechanism
 /// every passing mac paste has used). Requires the app's AppleEvents
 /// grant for System Events (kTCCServiceAppleEvents) -- granted alongside
