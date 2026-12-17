@@ -83,7 +83,7 @@ recipe (see the run summary for the CI-confirmed status per OS).
 
 ## Linux notes
 
-- The bezel takes focus after the chord (Flycut model), so bezel keys
+- The bezel takes focus after the chord (focused-bezel model), so bezel keys
   (Left, Tab, digits, Enter) go exactly once through the webview's own
   handlers. Walking with Ctrl+Shift still held would double-step (both
   the global-shortcut plugin and the webview dispatch) — the driver sends
