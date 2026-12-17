@@ -49,10 +49,12 @@ pub(crate) fn dispatch_role(app: &AppHandle<tauri::Wry>, role: keyrouter::Role) 
 /// the real window/search state, run the core, execute.
 pub(crate) fn dispatch_key(app: &AppHandle<tauri::Wry>, event: KeyEvent) {
     let keyhook::KeyEvent { is_press, vk } = event;
-    #[cfg(debug_assertions)]
+    // always-on (release builds included): the mac e2e diagnosis depends
+    // on seeing which key events the tap stream actually delivers
+    #[cfg(target_os = "macos")]
     crate::diag::app_log(
         app,
-        &format!("keypress event: press={} vk={vk:#06x}", is_press),
+        &format!("dispatch_key: press={} vk={vk:#06x}", is_press),
     );
 
     let Some(code) = key_from_vk(vk) else {
