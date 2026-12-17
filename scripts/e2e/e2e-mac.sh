@@ -290,11 +290,25 @@ start_target() {
   "$PYX" "$REPO_ROOT/scripts/e2e/mirror-target.py" >>"$WORK/target.log" 2>&1 &
   PY_TARGET_PID=$!
   # primary readiness signal is the target's own startup mirror: the script
-  # writes its buffer file before entering mainloop, no System Events needed
+  # writes its buffer file before entering mainloop, no System Events needed.
+  # Cold Tk startup on runner images can take near a minute, so the deadline
+  # is generous; a dead interpreter fails fast via the process-state check.
   local buffer="$E2E_TARGET_OUT"
-  if ! wait_for 30 [[ -s "$buffer" ]]; then
+  local waited=0
+  while (( waited < 120 )); do
+    if wait_for 40 [[ -s "$buffer" ]]; then break; fi
+    waited=$((waited + 40))
+    if ! kill -0 "$PY_TARGET_PID" 2>/dev/null; then
+      echo "e2e-mac: mirror target process exited (interpreter: $PYX, pid: $PY_TARGET_PID)"
+      tail -30 "$WORK/target.log" >&2
+      return 1
+    fi
+    echo "e2e-mac: waiting for RipCutTarget buffer (${waited}s elapsed, pid $PY_TARGET_PID alive)" >&2
+  done
+  if [[ ! -s "$buffer" ]]; then
     echo "e2e-mac: RipCutTarget never mirrored its initial buffer (interpreter: $PYX, pid: $PY_TARGET_PID)"
-    tail -20 "$WORK/target.log" >&2
+    ps -p "$PY_TARGET_PID" -o pid,stat,etime,command 2>/dev/null | head -3 >&2
+    tail -30 "$WORK/target.log" >&2
     return 1
   fi
   # the window-existence check rides on System Events, whose accessibility
