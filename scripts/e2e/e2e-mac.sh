@@ -129,6 +129,10 @@ provision_tcc() {
   tcc_grant "$sysdb" kTCCServiceScreenCapture /usr/sbin/screencapture
   tcc_grant "$userdb" kTCCServiceAppleEvents /usr/bin/osascript "com.apple.systemevents"
   tcc_grant "$userdb" kTCCServiceAppleEvents /usr/bin/osascript "com.apple.textedit"
+  # the app's own paste speak: osascript (run by the app) -> System Events
+  # -> keystroke into the target process; without this row the paste falls
+  # back to raw CGEvents, which verified dead in the e2e artifacts
+  tcc_grant "$userdb" kTCCServiceAppleEvents "$APP" "com.apple.systemevents"
   # The macOS pasteboard privacy gate ("Paste from Other Apps"): best-effort
   # grant; if the service name differs on newer images, capture will fail
   # later with a precise scenario failure rather than a silent hang.

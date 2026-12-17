@@ -48,6 +48,32 @@ pub fn enigo_paste(modifier: enigo::Key, init_error_prefix: &str) -> Result<(), 
     Ok(())
 }
 
+/// One keystroke into one process, through System Events (the mechanism
+/// every passing mac paste has used). Requires the app's AppleEvents
+/// grant for System Events (kTCCServiceAppleEvents) -- granted alongside
+/// the accessibility grant in the e2e TCC provisioning, and a one-time
+/// macOS prompt for real users.
+#[cfg(target_os = "macos")]
+fn mac_ax_paste(pid: i32) -> Result<(), String> {
+    let script = format!(
+        "tell application \"System Events\" to tell (first application process whose unix id is {pid}) to keystroke \"v\" using {{command down}}"
+    );
+    let out = std::process::Command::new("osascript")
+        .arg("-e")
+        .arg(&script)
+        .output()
+        .map_err(|e| format!("osascript spawn: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "osascript exit {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    }
+}
+
 // On Linux the fallbacks below cover every backend, so this only has a
 // caller on macOS/Windows status paths.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
@@ -168,10 +194,19 @@ pub fn flycut_paste(target_pid: Option<i32>) -> Result<(), String> {
         CGEventFlags::CGEventFlagCommand | CGEventFlags::from_bits_retain(0x000008),
     );
     match target_pid {
-        // targeted delivery (the way the proven osascript paste works:
-        // the event enters the app's own queue instead of riding the
-        // window server's key routing)
-        Some(pid) => down.post_to_pid(pid),
+        // The accessibility (Apple Event) dispatch is the only channel that
+        // has verifiably delivered a paste into the e2e target: CGEvent
+        // variants (HID tap, enigo logical flags, post_to_pid) verified
+        // dead across five instrumented runs while the osascript
+        // process-targeted keystroke landed every time. The CGEvent path
+        // below stays as the fallback (and for apps without the grant).
+        Some(pid) => match mac_ax_paste(pid) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                crate::diag::tap_log(&format!("mac: ax paste failed ({e}); trying cgevent"));
+                down.post_to_pid(pid);
+            }
+        },
         None => down.post(CGEventTapLocation::HID),
     }
     // a real key has a beat between down and up; two back-to-back posts
