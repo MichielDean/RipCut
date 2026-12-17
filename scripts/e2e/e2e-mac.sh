@@ -113,6 +113,12 @@ tcc_grant() { # tcc_grant <db-path> <service> <client> [indirect-bundle]
     | sed "s/^/tcc: /" >&2
 }
 
+# ax probe: a System Events round-trip only succeeds once the
+# kTCCServiceAccessibility grant for /usr/bin/osascript is live in tccd;
+# a fresh insert can take tens of seconds to take effect on runner images
+# (seen in CI: every osascript returned -25211 for ~50s after the insert)
+ax_ready() { osascript -e 'tell application "System Events" to get name of first application process' >/dev/null 2>&1; }
+
 provision_tcc() {
   local sysdb='/Library/Application Support/com.apple.TCC/TCC.db'
   local userdb="$HOME/Library/Application Support/com.apple.TCC/TCC.db"
@@ -128,7 +134,21 @@ provision_tcc() {
   # later with a precise scenario failure rather than a silent hang.
   tcc_grant "$userdb" kTCCServicePasteboard "$APP"
   sudo killall tccd 2>/dev/null || true
-  sleep 2
+  # wait for the grant to actually take effect: re-insert + restart tccd
+  # between attempts; the timing of the grant going live is the
+  # environmental race (an osascript poll that races it fails as -25211)
+  local attempt wait
+  wait=5
+  for attempt in 1 2 3 4 5 6; do
+    ax_ready && { echo "e2e-mac: system events usable after osascript grant (attempt $attempt)"; return 0; }
+    echo "e2e-mac: warn: osascript probe attempt $attempt still denied; re-granting accessibility and restarting tccd" 2>&1
+    tcc_grant "$sysdb" kTCCServiceAccessibility /usr/bin/osascript
+    sudo killall tccd 2>/dev/null || true
+    sleep "$wait"
+    wait=$((wait + 5))
+  done
+  echo "e2e-mac: warn: system events probe never satisfied; continuing — window checks become best-effort file-based polling" 2>&1
+  return 0
 }
 
 # ── clipboard helpers (real pasteboard) ──────────────────────────────
@@ -268,19 +288,29 @@ start_target() {
   fi
   E2E_TARGET_OUT="$WORK/tkbuffer.txt" "$PYX" "$REPO_ROOT/scripts/e2e/mirror-target.py" >>"$WORK/target.log" 2>&1 &
   PY_TARGET_PID=$!
-  # the window itself is the readiness signal — search it across every
-  # process (the interpreter's process name varies: Python/python3/3.13)
-  local ok="" i
-  for i in {1..30}; do
-    sleep 0.5
-    ok="$(osascript -e 'tell application "System Events" to exists (windows of (every process whose name contains "ython") whose name is "RipCutTarget")' 2>>"$WORK/target.log")" || true
-    [[ "$ok" == "true" ]] && break
-  done
-  if [[ "$ok" != "true" ]]; then
-    echo "e2e-mac: RipCutTarget window never appeared (interpreter: $PYX, pid: $PY_TARGET_PID)"
-    ps aux | grep -iE "ipython3?" | grep -v grep | head -3 >&2
+  # primary readiness signal is the target's own startup mirror: the script
+  # writes its buffer file before entering mainloop, no System Events needed
+  local buffer="$E2E_TARGET_OUT"
+  if ! wait_for 30 [[ -s "$buffer" ]]; then
+    echo "e2e-mac: RipCutTarget never mirrored its initial buffer (interpreter: $PYX, pid: $PY_TARGET_PID)"
     tail -20 "$WORK/target.log" >&2
     return 1
+  fi
+  # the window-existence check rides on System Events, whose accessibility
+  # grant comes live on its own clock on runner images (CI log: every
+  # osascript returned -25211 for ~50s) — poll it with a generous deadline
+  # and keep going on buffer readiness when it stays unavailable
+  local ok="" i
+  for i in {1..120}; do
+    ok="$(osascript -e 'tell application "System Events" to exists (windows of (every process whose name contains "ython") whose name is "RipCutTarget")' 2>>"$WORK/target.log")" || ok=""
+    [[ "$ok" == "true" ]] && break
+    sleep 0.5
+  done
+  if [[ "$ok" == "true" ]]; then
+    echo "e2e-mac: RipCutTarget window confirmed via system events" >&2
+  else
+    echo "e2e-mac: warn: RipCutTarget window unconfirmed via system events (interpreter: $PYX, pid: $PY_TARGET_PID); continuing on buffer readiness" 2>>"$WORK/target.log"
+    tail -5 "$WORK/target.log" >&2 || true
   fi
   focus_target
 }
