@@ -269,7 +269,7 @@ impl StoreState {
 
     /// Remove an item by content (needed while a search filter is active,
     /// since the visible selection indexes the filtered list).
-    /// Move an item to the front (Flycut's "move used clip to top").
+    /// Move an item to the front ("move used clip to top").
     pub(crate) fn bring_to_front(&mut self, content: &str) -> Vec<String> {
         if self
             .items

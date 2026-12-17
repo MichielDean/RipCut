@@ -1,17 +1,18 @@
 # Version 1.0 Checklist
 
 Scope decision (2026-12-16): 1.0 ships the four core gaps that close the bar against
-Flycut and Ditto, on all three platforms (macOS, Windows, Linux). Sync, scripting,
-tabs, inline editing, and file/RTF capture are explicitly out of scope for 1.0.
+the established desktop clipboard managers, on all three platforms (macOS, Windows,
+Linux). Sync, scripting, tabs, inline editing, and file/RTF capture are explicitly
+out of scope for 1.0.
 
-Competitive baseline: Flycut (favorites, delete key, save-to-Desktop — we have all but
-delete), Ditto (persistent searchable history incl. images — our differentiator is
-three-platform paste-back plus signed auto-update).
+Competitive baseline: the established bezel-style managers ship favorites,
+save-to-Desktop, delete and persistent searchable history incl. images — our
+differentiators are three-platform paste-back plus signed auto-update.
 
 ## In scope
 
 ### 1. Per-item delete shortcut
-- Bind Delete/Backspace in the bezel to the selected item (Flycut parity).
+- Bind Delete/Backspace in the bezel to the selected item (established-manager parity).
 - Deletes from the active store only; image-backed items GC their PNG file.
 - Guard: no-op on empty selection; works in search mode after matches re-clamp.
 
@@ -24,7 +25,7 @@ three-platform paste-back plus signed auto-update).
 
 ### 3. Password / exclusion rules
 - Skip capture when the source app/process matches a configurable exclusion list
-  (Ditto parity: regex on content, optionally scoped to process name).
+  (established-manager parity: regex on content, optionally scoped to process name).
 - Ship defaults covering the major password managers (1Password, Bitwarden, KeePassXC,
   Apple Passwords) and honor the `ExcludeClipboardContentFromMonitorProcessing` /
   Clipboard Viewer Ignore conventions where present.

@@ -247,7 +247,7 @@ impl Core {
                 if ev.searching {
                     vec![Action::PopSearch]
                 } else {
-                    // Flycut parity: backspace outside search deletes the
+                    // Bezel-manager parity: backspace outside search deletes the
                     // selected entry.
                     vec![Action::DeleteSelected]
                 }
