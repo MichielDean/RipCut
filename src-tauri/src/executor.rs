@@ -97,6 +97,7 @@ fn key_from_vk(vk: u32) -> Option<keyrouter::Key> {
         vk::TAB => keyrouter::Key::Tab,
         vk::RETURN => keyrouter::Key::Return,
         vk::BACKSPACE => keyrouter::Key::Backspace,
+        vk::DELETE => keyrouter::Key::Delete,
         vk::SPACE => keyrouter::Key::Space,
         vk::LEFT => keyrouter::Key::Left,
         vk::UP => keyrouter::Key::Up,
@@ -212,6 +213,9 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
             keyrouter::Action::ToggleStore => {
                 let _ = state.toggle_store();
             }
+            keyrouter::Action::DeleteSelected => {
+                state.delete_selected();
+            }
         }
     }
     // The one emit rule: mutation publishes its own snapshot.
@@ -274,6 +278,7 @@ mod emit_rule_tests {
             A::Favorite,
             A::Save { with_shift: false },
             A::ToggleStore,
+            A::DeleteSelected,
         ] {
             assert!(a.mutates_view(), "{a:?} must publish the view");
         }
@@ -328,6 +333,7 @@ fn key_from_webview(input: &BezelKeyInput) -> Option<keyrouter::Key> {
         "Tab" => Key::Tab,
         "Enter" => Key::Return,
         "Backspace" => Key::Backspace,
+        "Delete" => Key::Delete,
         " " => Key::Space,
         "ArrowUp" => Key::Up,
         "ArrowDown" => Key::Down,

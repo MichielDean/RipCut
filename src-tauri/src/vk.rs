@@ -14,6 +14,7 @@ pub const ESC: u32 = 0x1B;
 pub const TAB: u32 = 0x09;
 pub const RETURN: u32 = 0x0D;
 pub const BACKSPACE: u32 = 0x08;
+pub const DELETE: u32 = 0x2E;
 pub const SPACE: u32 = 0x20;
 pub const LEFT: u32 = 0x25;
 pub const UP: u32 = 0x26;
