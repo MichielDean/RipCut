@@ -175,5 +175,29 @@ fn write_rich_clipboard(text: &str, html: &str) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn simulate_paste() -> Result<(), String> {
+    // Deterministic focus handoff first: the bridge hides the bezel just
+    // before this runs, but macOS returns keyboard focus to the previous
+    // app asynchronously — a paste raced against that handoff lands in the
+    // vanishing bezel and vanishes with it. Wait (bounded) until this
+    // process is no longer the frontmost application, then send Cmd+V;
+    // it lands wherever focus has actually settled.
+    use objc2_app_kit::NSWorkspace;
+    let me = std::process::id() as i32;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let front_pid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            NSWorkspace::sharedWorkspace().frontmostApplication()
+        }))
+        .ok()
+        .flatten()
+        .map(|a| unsafe { a.processIdentifier() });
+        if !matches!(front_pid, Some(pid) if pid == me) {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     crate::platform::enigo_paste(enigo::Key::Meta, "")
 }
