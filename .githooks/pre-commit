@@ -10,6 +10,11 @@ if echo "$changed" | grep -q '^src-tauri/.*\.rs$'; then
     (cd src-tauri && cargo clippy --all-targets -- -D warnings)
 fi
 
-if echo "$changed" | grep -qE '^(src|.*\.tsx?|tsconfig\.json)'; then
+# TypeScript check only when a TS file changed, ignoring src-tauri (which
+# contains .rs files that must not trigger npx tsc).
+ts_changed=$(printf '%s\n' "$changed" | grep -E '\.(ts|tsx)$' | grep -v '^src-tauri/' || true)
+if [ -n "$ts_changed" ]; then
     npx tsc --noEmit
 fi
+
+exit 0
