@@ -118,12 +118,13 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                 ],
                 move |_proxy, event_type, event| {
                     let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
-                    // macOS ANSI/keycode space → the shared Windows-vk space
-                    // every platform dispatch reads (vk::LEFT is 0x25, not
-                    // kVK_LeftArrow 123): without this map the tap stream
-                    // cannot arm the chord or deliver any bezel key.
+                    // No file I/O here: the tap is a ListenOnly tap, and
+                    // macOS auto-disables taps whose callback slows the
+                    // event stream (logged "tap enabled" then silence —
+                    // five e2e artifacts lost the whole stream to this).
+                    // The translated event is logged by the router worker
+                    // (dispatch_key) instead.
                     let vk = ansi_to_vkey(keycode as u32, matches!(event_type, CGEventType::FlagsChanged));
-                    tap_diag(&format!("tap recv: {event_type:?} kc={keycode} vk={vk:#06x}"));
                     let _ = tx.send(KeyEvent {
                         is_press: matches!(event_type, CGEventType::KeyDown),
                         vk,
