@@ -1,0 +1,9 @@
+# One shared build directory for every worktree of this repo.
+#
+# Why: Rust compiles everything into target/ inside each worktree, so every
+# branch costs ~5 GB before the first edit. With a single target-dir all
+# worktrees share one cache (fingerprinted per source hash — worktrees with
+# divergent branches still build correctly, cargo's flock makes concurrent
+# builds queue instead of corrupting). Override per-worktree with
+# CARGO_TARGET_DIR if a build ever needs isolation.
+build.target-dir = "/home/lobsterdog/.cache/ripcut-target"
