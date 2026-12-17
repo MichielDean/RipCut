@@ -3281,6 +3281,7 @@ dependencies = [
 name = "ripcut"
 version = "0.4.0"
 dependencies = [
+ "arboard",
  "ashpd",
  "chrono",
  "core-foundation 0.10.1",
