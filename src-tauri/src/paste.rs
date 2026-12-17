@@ -234,5 +234,5 @@ fn simulate_paste() -> Result<(), String> {
             }
         }
     }
-    crate::platform::enigo_paste(enigo::Key::Meta, "")
+    crate::platform::flycut_paste()
 }

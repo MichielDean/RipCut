@@ -51,14 +51,42 @@ pub fn enigo_paste(modifier: enigo::Key, init_error_prefix: &str) -> Result<(), 
 // On Linux the fallbacks below cover every backend, so this only has a
 // caller on macOS/Windows status paths.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
-pub fn current_platform() -> &'static str {
-    if cfg!(target_os = "macos") {
+pub fn current_platform() -> &'static str {    if cfg!(target_os = "macos") {
         "macos"
     } else if cfg!(target_os = "windows") {
         "windows"
     } else {
         "linux"
     }
+}
+
+/// The mac paste-back injection, lifted from the Flycut/Jumpcut recipe that
+/// has delivered Cmd+V into real apps for 15 years (AppController.m
+/// fakeCommandV): a raw CGEvent from the combined-session state, posted at
+/// the HID tap with the logical command flag AND the device-level
+/// left-command bit (0x08) some apps require to treat a synthetic chord as
+/// real hardware. enigo posts the logical flag only, and its paste
+/// verified dead in every mac e2e run (pasting Ok(()) yet no delivery).
+#[cfg(target_os = "macos")]
+pub fn flycut_paste() -> Result<(), String> {
+    use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+    const KVK_ANSI_V: u16 = 9; // keyboard-layout-independent on US ANSI
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+        .map_err(|_| "cg event source unavailable".to_string())?;
+    let down = CGEvent::new_keyboard_event(source, KVK_ANSI_V, true)
+        .map_err(|_| "cmd+v keydown event failed".to_string())?;
+    // kCGEventFlagMaskCommand | NX_DEVICELCMDKEYMASK: some apps want the
+    // device bit set for one of the command keys (Flycut fakeKey comment)
+    down.set_flags(
+        CGEventFlags::CGEventFlagCommand | CGEventFlags::from_bits_retain(0x000008),
+    );
+    down.post(CGEventTapLocation::HID);
+    let up = CGEvent::new_keyboard_event(source, KVK_ANSI_V, false)
+        .map_err(|_| "cmd+v keyup event failed".to_string())?;
+    up.post(CGEventTapLocation::HID);
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
