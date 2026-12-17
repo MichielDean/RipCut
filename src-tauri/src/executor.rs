@@ -155,12 +155,7 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
         // The bezel is a fixed overlay: always centered before showing.
         let _ = window.center();
         #[cfg(target_os = "windows")]
-        crate::capture_foreground();
-        // mac: snapshot the frontmost app before the bezel steals focus —
-        // the paste bridge re-activates it (see platform::mac_reactivate)
-        #[cfg(target_os = "macos")]
-        crate::platform::mac_remember_frontmost();
-        emit_view(app, state);
+        crate::capture_foreground();        emit_view(app, state);
         window.show().ok();
         #[cfg(target_os = "macos")]
         window.set_focus().ok();
