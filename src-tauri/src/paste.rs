@@ -188,12 +188,17 @@ fn write_rich_clipboard(text: &str, html: &str) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn simulate_paste() -> Result<(), String> {
-    // Deterministic focus handoff first: the bridge hides the bezel just
-    // before this runs, but macOS returns keyboard focus to the previous
-    // app asynchronously — a paste raced against that handoff lands in the
-    // vanishing bezel and vanishes with it. Wait (bounded) until this
-    // process is no longer the frontmost application, then send Cmd+V;
-    // it lands wherever focus has actually settled.
+    // Hide the whole application, not just the bezel window: window.hide()
+    // only orders out the window, macOS keeps the app active (proven: runs
+    // 50133346494/50136575726 sat frontmost=ripcut through the whole paste
+    // and the Cmd+V went nowhere). An app-level hide restores keyboard
+    // focus to the previous app, and the Cmd+V lands there.
+    unsafe {
+        objc2_app_kit::NSApplication::sharedApplication().hide(None);
+    }
+    // Deterministic focus handoff: wait (bounded) until this process is no
+    // longer the frontmost application, then send Cmd+V; it lands wherever
+    // focus has actually settled.
     use objc2_app_kit::NSWorkspace;
     let me = std::process::id() as i32;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
