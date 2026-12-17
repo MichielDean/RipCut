@@ -48,7 +48,7 @@ regex = "1"
 # OS keychain (Keychain on macOS, Credential Manager on Windows,
 # Secret Service / GNOME Keyring on Linux via the keyring crate).
 aes-gcm = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 getrandom = "0.2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 
