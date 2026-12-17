@@ -196,6 +196,19 @@ body.win {
   outline: none;
 }
 
+.settings textarea {
+  background: var(--card);
+  color: var(--ink-strong);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-weight: 400;
+  font-family: ui-monospace, monospace;
+  resize: vertical;
+  outline: none;
+}
+
 /* press-to-record hotkey rows (Discord/VS Code style pill) */
 .hotkey-row {
   display: flex;

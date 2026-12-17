@@ -177,7 +177,49 @@ pub fn run_selftest() -> i32 {
         "plain recapture keeps the rich flavor"
     );
 
-    let checks = 13usize;
+    // 7. exclusion rules: regex matching, process scoping, marker conventions
+    let rule = |pattern: &str, process: Option<&str>| crate::settings::ExclusionRule {
+        pattern: pattern.into(),
+        process: process.map(Into::into),
+    };
+    let rules = crate::exclusions::ExclusionRules::compile(&[rule("^b[0-9]{4}", None)]);
+    check!(
+        "content regex rule matches",
+        rules.matches("b1234", None),
+        "regex ^b[0-9]{4} on b1234"
+    );
+    check!(
+        "content regex rule non-match passes capture",
+        !rules.matches("hello", None),
+        "regex ^b[0-9]{4} on hello"
+    );
+    let scoped = crate::exclusions::ExclusionRules::compile(&[rule("secret", Some("KeePassXC"))]);
+    check!(
+        "process-scoped rule excludes its process",
+        !scoped.matches("secret", None)
+            && scoped.matches("secret", Some("KeePassXC"))
+            && scoped.matches_process(Some("KeePassXC")),
+        "scoped secret rule"
+    );
+    check!(
+        "marker conventions exclude capture",
+        crate::exclusions::ExclusionRules::carries_marker("Clipboard Viewer Ignore\r\npassword")
+            && crate::exclusions::ExclusionRules::carries_marker(
+                "ExcludeClipboardContentFromMonitorProcessing"
+            )
+            && !crate::exclusions::ExclusionRules::carries_marker("password"),
+        "marker detection"
+    );
+    check!(
+        "default rules cover the password managers",
+        crate::exclusions::ExclusionRules::compile(&crate::exclusions::default_rules())
+            .matches_process(Some("1Password"))
+            && crate::exclusions::ExclusionRules::compile(&crate::exclusions::default_rules())
+                .matches_process(Some("Bitwarden")),
+        "default manager coverage"
+    );
+
+    let checks = 18usize;
     println!("selftest: {} checks, {} failures", checks, failures);
     if failures == 0 {
         0
