@@ -9,6 +9,7 @@ export const commands = {
   getView: "get_view",
   bezelKey: "bezel_key",
   platformStatus: "platform_status",
+  encryptionNotice: "encryption_notice",
   getSettings: "get_settings",
   updateSettings: "update_settings",
   suspendGlobalHotkeys: "suspend_global_hotkeys",

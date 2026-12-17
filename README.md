@@ -16,6 +16,10 @@ A cross-platform clipboard manager in [Flycut](https://github.com/Termit/Flycut)
 
 ---
 
+Clipboard history is encrypted at rest (AES-256-GCM, key in the OS
+keychain) — see [docs/encryption.md](docs/encryption.md) for the details,
+the Linux keychain fallback and the corruption behavior.
+
 ## Install
 
 Download the installer for your platform from the

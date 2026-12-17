@@ -13,6 +13,7 @@
 
 mod capture;
 mod clippings;
+mod crypt;
 mod diag;
 mod imagestore;
 #[cfg(target_os = "windows")]
@@ -632,6 +633,7 @@ pub fn run() {
             settings::suspend_global_hotkeys,
             settings::resume_global_hotkeys,
             executor::bezel_key,
+            state::encryption_notice,
             platform::platform_status,
             settings::get_settings,
             settings::update_settings,

@@ -254,6 +254,8 @@ function Start-App {
   Remove-Item $store -Force -ErrorAction SilentlyContinue
   $stdoutFile = Join-Path $work "app-stdout.log"
   $stderrFile = Join-Path $work "app-stderr.log"
+  # harness reads stores.json directly: keep it plaintext for this run
+  $env:RIPCUT_DISABLE_ENCRYPTION = "1"
   $appProc = Start-Process -FilePath $app -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
   $script:appProc = $appProc
   if (-not $appProc) { throw "app process failed to start" }

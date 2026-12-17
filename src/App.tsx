@@ -29,6 +29,7 @@ export interface PlatformStatus {
 export default function App() {
   const [view, setView] = useState<StoreView | null>(null);
   const [platform, setPlatform] = useState<PlatformStatus | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   if (getCurrentWebviewWindow().label === "settings") {
     return <SettingsPage />;
@@ -73,6 +74,10 @@ export default function App() {
       setView(initial);
       await invoke<PlatformStatus>(commands.platformStatus)
         .then(setPlatform)
+        .catch(() => {});
+      // one-shot store notice (corrupted/locked persistence): show, dismiss
+      await invoke<string | null>(commands.encryptionNotice)
+        .then((n) => n && setNotice(n))
         .catch(() => {});
     };
     wire();
@@ -127,6 +132,7 @@ export default function App() {
       ) : (
         <div className="bezel-page">{selected?.content}</div>
       )}
+      {notice ? <div className="bezel-notice" title={notice}>{notice}</div> : null}
     </div>
   );
 }
