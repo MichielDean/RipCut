@@ -188,52 +188,52 @@ fn write_rich_clipboard(text: &str, html: &str) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn simulate_paste() -> Result<(), String> {
-    // Hide the whole application, not just the bezel window: window.hide()
-    // only orders out the window, macOS keeps the app active (proven: runs
-    // 50133346494/50136575726 sat frontmost=ripcut through the whole paste
-    // and the Cmd+V went nowhere). An app-level hide restores keyboard
-    // focus to the previous app, and the Cmd+V lands there.
-    unsafe {
-        use objc2::MainThreadMarker;
-        // the paste hop is already on the main thread (paste.rs bridge)
-        objc2_app_kit::NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
-            .hide(None);
-    }
-    // Deterministic focus handoff: wait (bounded) until this process is no
-    // longer the frontmost application, then send Cmd+V; it lands wherever
-    // focus has actually settled.
-    use objc2_app_kit::NSWorkspace;
-    let me = std::process::id() as i32;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let mut waited = false;
-    loop {
-        let front_pid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            NSWorkspace::sharedWorkspace().frontmostApplication()
-        }))
-        .ok()
-        .flatten()
-        .map(|a| unsafe { a.processIdentifier() });
-        match front_pid {
-            // still us: keep waiting for the handoff
-            Some(pid) if pid == me => {
-                if std::time::Instant::now() >= deadline {
-                    crate::diag::tap_log("paste: focus handoff timed out (still frontmost)");
+    // Flycut-model focus restoration first: re-activate the app that was
+    // frontmost at bezel-open (snapshotted there) and wait until it holds
+    // frontmost. Hiding the window never returned focus — frontmost sat on
+    // ripcut through every paste in the artifacts.
+    if !crate::platform::mac_reactivate_frontmost() {
+        // no snapshot or reactivation failed: fall back to the app-level
+        // hide (window.hide only orders the window out; macOS keeps the
+        // app active) and wait for whatever the window server hands focus
+        unsafe {
+            use objc2::MainThreadMarker;
+            // the paste hop is already on the main thread (paste.rs bridge)
+            objc2_app_kit::NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
+                .hide(None);
+        }
+        // Deterministic focus handoff: wait (bounded) until this process is
+        // no longer the frontmost application, then send Cmd+V; it lands
+        // wherever focus has actually settled.
+        use objc2_app_kit::NSWorkspace;
+        let me = std::process::id() as i32;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let front_pid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                NSWorkspace::sharedWorkspace().frontmostApplication()
+            }))
+            .ok()
+            .flatten()
+            .map(|a| unsafe { a.processIdentifier() });
+            match front_pid {
+                // still us: keep waiting for the handoff
+                Some(pid) if pid == me => {
+                    if std::time::Instant::now() >= deadline {
+                        crate::diag::tap_log("paste: focus handoff timed out (still frontmost)");
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                // unreadable frontmost (None on bare runners) or handed off:
+                // paste now — but record which, it decides the next diagnosis
+                other => {
+                    if other.is_none() {
+                        crate::diag::tap_log("paste: frontmost unreadable, pasting into unknown focus");
+                    } else {
+                        crate::diag::tap_log("paste: focus handed off, pasting");
+                    }
                     break;
                 }
-                waited = true;
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            // unreadable frontmost (None on bare runners) or handed off:
-            // paste now — but record which, it decides the next diagnosis
-            other => {
-                if other.is_none() {
-                    crate::diag::tap_log("paste: frontmost unreadable, pasting into unknown focus");
-                } else if waited {
-                    crate::diag::tap_log("paste: focus handed off, pasting");
-                } else {
-                    crate::diag::tap_log("paste: focus already elsewhere before first wait");
-                }
-                break;
             }
         }
     }

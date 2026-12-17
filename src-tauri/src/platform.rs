@@ -51,12 +51,94 @@ pub fn enigo_paste(modifier: enigo::Key, init_error_prefix: &str) -> Result<(), 
 // On Linux the fallbacks below cover every backend, so this only has a
 // caller on macOS/Windows status paths.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
-pub fn current_platform() -> &'static str {    if cfg!(target_os = "macos") {
+pub fn current_platform() -> &'static str {
+    if cfg!(target_os = "macos") {
         "macos"
     } else if cfg!(target_os = "windows") {
         "windows"
     } else {
         "linux"
+    }
+}
+
+// ── mac: explicit focus restoration (Flycut model) ─────────────────────
+// The bezel takes focus when it opens (unlike Flycut, which never
+// activates its app), so hiding alone does not return keyboard focus —
+// proven in every mac e2e artifact (frontmost sat on ripcut through the
+// paste). The app therefore snapshots the frontmost process at bezel-open
+// and re-activates it explicitly at paste time, the same
+// reactivate-current-running-application move Flycut uses for its menu
+// search path.
+
+#[cfg(target_os = "macos")]
+static LAST_FRONT_PID: std::sync::Mutex<Option<libc::pid_t>> = std::sync::Mutex::new(None);
+
+/// Snapshot the current frontmost application's pid (bezel-open, before
+/// the bezel takes focus).
+#[cfg(target_os = "macos")]
+pub fn mac_remember_frontmost() {
+    let pid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        objc2_app_kit::NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .map(|a| a.processIdentifier())
+    }))
+    .ok()
+    .flatten();
+    if let Ok(mut slot) = LAST_FRONT_PID.lock() {
+        *slot = pid;
+    }
+    crate::diag::tap_log(&format!("mac: bezel-open frontmost snapshot: {pid:?}"));
+}
+
+/// Re-activate the snapshotted frontmost application and wait (bounded)
+/// until it actually holds frontmost; returns true when it does. The
+/// snapshot is consumed.
+#[cfg(target_os = "macos")]
+pub fn mac_reactivate_frontmost() -> bool {
+    let pid = LAST_FRONT_PID
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take())
+        .flatten();
+    let Some(pid) = pid else {
+        crate::diag::tap_log("mac: no frontmost snapshot to reactivate");
+        return false;
+    };
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .map(|app| {
+                app.activateWithOptions(
+                    objc2_app_kit::NSApplicationActivationOptions::NSApplicationActivateIgnoringOtherApps,
+                )
+            })
+            .unwrap_or(false)
+    }))
+    .unwrap_or(false);
+    crate::diag::tap_log(&format!("mac: reactivate pid={pid}: {ok}"));
+    if !ok {
+        return false;
+    }
+    // wait for the activation to land: NSWorkspace frontmost == pid
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let front = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            objc2_app_kit::NSWorkspace::sharedWorkspace()
+                .frontmostApplication()
+                .map(|a| a.processIdentifier())
+        }))
+        .ok()
+        .flatten();
+        if front == Some(pid) {
+            crate::diag::tap_log(&format!("mac: frontmost handed to pid {pid}"));
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            crate::diag::tap_log(&format!(
+                "mac: reactivation wait timed out (frontmost {front:?})"
+            ));
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
 
