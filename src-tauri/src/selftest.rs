@@ -33,15 +33,19 @@ use crate::settings::settings_with;
 
 pub fn run_selftest() -> i32 {
     let mut failures = 0usize;
+    // the printed total derives from the invocations themselves, so the
+    // "checks" figure never drifts when a new section lands
+    let mut checks = 0usize;
     macro_rules! check {
-        ($name:expr, $condition:expr, $detail:expr) => {
+        ($name:expr, $condition:expr, $detail:expr) => {{
+            checks += 1;
             if $condition {
                 pass($name);
             } else {
                 fail($name, $detail);
                 failures += 1;
             }
-        };
+        }};
     }
 
     // 1. every letter parses
@@ -219,7 +223,81 @@ pub fn run_selftest() -> i32 {
         "default manager coverage"
     );
 
-    let checks = 18usize;
+    // 6. encryption at rest: a persisted store round trips through the
+    // encrypted envelope and the plaintext never touches the disk
+    // (deterministic because the key is forced, never read from a real
+    // keychain here).
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "ripcut-selftest-crypt-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("stores.json");
+        let mut key = [0u8; 32];
+        getrandom::getrandom(&mut key).unwrap();
+        crate::crypt::force_key(key);
+
+        let store_state = AppState::with_limits(50);
+        store_state.configure(crate::state::AppStatePaths {
+            persist_path: Some(path.clone()),
+            ..Default::default()
+        });
+        store_state.push_history("selftest secret".into());
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        check!(
+            "persisted store carries the encrypted envelope",
+            on_disk.contains(r#""enc":"aes-256-gcm""#),
+            "stores.json envelope missing"
+        );
+        check!(
+            "plaintext clip absent from disk",
+            !on_disk.contains("selftest secret"),
+            "plaintext leaked to stores.json"
+        );
+
+        let restored = AppState::with_limits(50);
+        restored.configure(crate::state::AppStatePaths {
+            persist_path: Some(path.clone()),
+            ..Default::default()
+        });
+        restored.load_persisted();
+        check!(
+            "encrypted store restores after restart",
+            restored
+                .view_items_of(crate::state::Store::History)
+                .first()
+                .map(|i| i.content.clone())
+                .as_deref()
+                == Some("selftest secret"),
+            "round trip lost the item"
+        );
+        check!(
+            "clean load shows no notice",
+            restored.take_notice().is_none(),
+            "unexpected persistence notice"
+        );
+
+        // corrupted store: fresh start with a notice, previous bytes kept
+        std::fs::write(&path, r#"{"v":1,"enc":"aes-256-gcm","data":"AAAA"}"#).unwrap();
+        let corrupt_state = AppState::with_limits(50);
+        corrupt_state.configure(crate::state::AppStatePaths {
+            persist_path: Some(path.clone()),
+            ..Default::default()
+        });
+        corrupt_state.load_persisted();
+        check!(
+            "corrupted store starts fresh with a notice",
+            corrupt_state.view_items_of(crate::state::Store::History).is_empty()
+                && path.with_file_name("stores.json.corrupt").exists()
+                && corrupt_state.take_notice().is_some(),
+            "corruption path did not degrade gracefully"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     println!("selftest: {} checks, {} failures", checks, failures);
     if failures == 0 {
         0

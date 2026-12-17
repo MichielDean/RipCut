@@ -297,7 +297,8 @@ PY
 start_app() {
   # A session bus: the tray/StatusNotifier path wants D-Bus even on X11.
   rm -f "$APP_DATA/ripcut-debug.log"
-  dbus-run-session -- "$APP" > "$WORK/app-stdout.log" 2>&1 &
+  # harness reads stores.json directly: keep it plaintext for this run
+  RIPCUT_DISABLE_ENCRYPTION=1 dbus-run-session -- "$APP" > "$WORK/app-stdout.log" 2>&1 &
   APP_PID=$!
   # ready when the app itself has (re)written settings.json
   wait_for "$APP_TIMEOUT" app_ready || { cat "$WORK/app-stdout.log"; die "app never became ready (settings.json)"; }

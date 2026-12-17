@@ -14,7 +14,12 @@ type InvokeCmd = { cmd: string; args: Record<string, unknown> };
 
 function invokeLog(): InvokeCmd[] {
   return mockedInvoke.mock.calls
-    .filter(([cmd]) => cmd !== "get_view" && cmd !== "platform_status")
+    .filter(
+      ([cmd]) =>
+        cmd !== "get_view" &&
+        cmd !== "platform_status" &&
+        cmd !== "encryption_notice",
+    )
     .map((call) => ({ cmd: call[0], args: (call[1] ?? {}) as Record<string, unknown> }));
 }
 
