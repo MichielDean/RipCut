@@ -98,8 +98,7 @@ pub fn mac_reactivate_frontmost() -> bool {
     let pid = LAST_FRONT_PID
         .lock()
         .ok()
-        .and_then(|mut slot| slot.take())
-        .flatten();
+        .and_then(|mut slot| slot.take());
     let Some(pid) = pid else {
         crate::diag::tap_log("mac: no frontmost snapshot to reactivate");
         return false;
