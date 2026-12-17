@@ -556,14 +556,21 @@ mod tests {
     fn backspace_edits_search_and_deletes_browsing() {
         let mut c = core();
         assert_eq!(c.key(press(Key::Backspace, true, true)), vec![A::PopSearch]);
-        assert_eq!(c.key(press(Key::Backspace, true, false)), vec![A::DeleteSelected]);
-        assert_eq!(c.key(press(Key::Delete, true, false)), vec![A::DeleteSelected]);
+        assert_eq!(
+            c.key(press(Key::Backspace, true, false)),
+            vec![A::DeleteSelected]
+        );
+        assert_eq!(
+            c.key(press(Key::Delete, true, false)),
+            vec![A::DeleteSelected]
+        );
         // Delete works in search mode too: the query edits stay on backspace.
-        assert_eq!(c.key(press(Key::Delete, true, true)), vec![A::DeleteSelected]);
+        assert_eq!(
+            c.key(press(Key::Delete, true, true)),
+            vec![A::DeleteSelected]
+        );
         // While hidden nothing fires (the visibility gate owns this).
         assert!(c.key(press(Key::Delete, false, false)).is_empty());
-        assert!(c
-            .key(press(Key::Backspace, false, false))
-            .is_empty());
+        assert!(c.key(press(Key::Backspace, false, false)).is_empty());
     }
 }

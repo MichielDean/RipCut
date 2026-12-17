@@ -12,7 +12,8 @@
 mod diag;
 
 #[cfg(target_os = "windows")]
-mod win_impl {    use std::io::Write;
+mod win_impl {
+    use std::io::Write;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{

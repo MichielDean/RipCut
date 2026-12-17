@@ -127,7 +127,10 @@ fn write_selected_item(app: &tauri::AppHandle<tauri::Wry>, item: &HistoryItem) {
                 // as the alt text on every platform).
                 Some(html) => write_rich_clipboard(&item.content, html).or_else(|e| {
                     log::warn!("rich clipboard write failed ({e}); falling back to plain text");
-                    app.clipboard().write_text(item.content.clone()).ok().ok_or_else(|| "plain fallback failed".into())
+                    app.clipboard()
+                        .write_text(item.content.clone())
+                        .ok()
+                        .ok_or_else(|| "plain fallback failed".into())
                 }),
                 None => match app.clipboard().write_text(item.content.clone()) {
                     Ok(()) => Ok(()),

@@ -46,7 +46,7 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
                 wVk: vk,
                 wScan: 0,
                 dwFlags: if up {
-                    KEYBD_EVENT_FLAGS(0x0002)
+                    KEYEVENTF_KEYUP
                 } else {
                     KEYBD_EVENT_FLAGS(0)
                 },

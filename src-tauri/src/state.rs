@@ -1055,10 +1055,7 @@ mod tests {
         let after = s.delete_selected();
         assert_eq!(after.items.len(), 0, "the favorites item is deleted");
         let items = s.view_items_of(Store::History);
-        let history: Vec<&str> = items
-            .iter()
-            .map(|i| i.content.as_str())
-            .collect::<Vec<_>>();
+        let history: Vec<&str> = items.iter().map(|i| i.content.as_str()).collect::<Vec<_>>();
         assert_eq!(history, vec!["a"], "the other store is untouched");
     }
 

@@ -3294,6 +3294,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit",
  "objc2-foundation",
+ "regex",
  "serde",
  "serde_json",
  "tauri",
