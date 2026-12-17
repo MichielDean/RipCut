@@ -83,6 +83,14 @@ public static class WinE2E {
   public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int max);
   [DllImport("user32.dll")]
   public static extern bool ShowWindow(IntPtr hWnd, int cmd);
+  [DllImport("user32.dll")]
+  public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+
+  public static uint ForegroundProcessId() {
+    uint pid;
+    GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+    return pid;
+  }
 
   const uint INPUT_KEYBOARD = 1;
   const uint KEYUP = 0x0002;
@@ -145,11 +153,13 @@ function Safe-Key([scriptblock]$op, [string]$what) {
 function Open-Bezel {
   Safe-Key { Send-KeyUp 0x11 } "defensive ctrl up"
   Safe-Key { Send-KeyUp 0x10 } "defensive shift up"
+  # pacing only (chord down -> V tap); bezel visibility is polled by callers
   Send-KeyDown 0x11; Send-KeyDown 0x10; Start-Sleep -Milliseconds 120
   Send-Tap 0x56
-  Start-Sleep -Milliseconds 500
 }
 function Close-Chord {
+  # release order mirrors a human hand; the 400 ms pause is settle pacing
+  # after the last key-up so the next injection sees a clean modifier state
   Send-KeyUp 0x11; Send-KeyUp 0x10; Start-Sleep -Milliseconds 400
 }
 
@@ -162,7 +172,9 @@ $VK_2     = [ushort]0x32
 # -- clipboard (real system clipboard) --------------------------------
 function Set-ClipText([string]$text) {
   # "Requested Clipboard operation did not succeed" is a transient on
-  # runner sessions (clipboard contention): retry before failing a scenario
+  # runner sessions (clipboard contention): retry before failing a scenario.
+  # The 150/250 ms pauses are input pacing of the clear->set sequence, not
+  # flake waits -- capture is confirmed by callers polling the store.
   for ($attempt = 1; $attempt -le 6; $attempt++) {
     try {
       [System.Windows.Forms.Clipboard]::Clear()
@@ -204,6 +216,30 @@ function Wait-FrontText([string]$text, [int]$secs = 30) {
     Start-Sleep -Milliseconds 500
   }
   return $false
+}
+
+# -- waits -------------------------------------------------------------
+# Every post-action settle polls the exact observable the next assertion
+# reads (store file, clipboard, mirror readback, foreground window), with
+# a bounded timeout instead of a fixed-sleep guess. Start-Sleep is only
+# allowed for input pacing (gaps inside an injection sequence) and the
+# app's documented self-paste guard window.
+function Wait-Until([scriptblock]$cond, [int]$secs = 15, [int]$pollMs = 150) {
+  $deadline = (Get-Date).AddSeconds($secs)
+  while ((Get-Date) -lt $deadline) {
+    if (& $cond) { return $true }
+    Start-Sleep -Milliseconds $pollMs
+  }
+  return $false
+}
+function Wait-ClipText([string]$text, [int]$secs = 15) {
+  Wait-Until { (Get-ClipText) -eq $text } $secs | Out-Null
+}
+function Wait-ReadbackEq([string]$expected, [int]$secs = 15) {
+  Wait-Until { (Invoke-Readback) -eq $expected } $secs | Out-Null
+}
+function Wait-ReadbackEndsWith([string]$expected, [int]$secs = 15) {
+  Wait-Until { (Invoke-Readback).EndsWith($expected) } $secs | Out-Null
 }
 
 # -- results manifest -------------------------------------------------
@@ -261,15 +297,20 @@ function Start-App {
   if (-not $appProc) { throw "app process failed to start" }
   Wait-AppReady
   Write-Host "e2e-windows: app ready (pid $($appProc.Id))"
-  Start-Sleep -Seconds 2
+  # ready means data dir up; global shortcuts + daemon need a moment more,
+  # so poll the app's own stdout for its registration line
+  $stdoutFile = Join-Path $work "app-stdout.log"
+  if (-not (Wait-Until { (Test-Path $stdoutFile) -and (Get-Content $stdoutFile -Raw -ErrorAction SilentlyContinue) -match "global shortcuts registered" } 15)) {
+    Write-Host "e2e-windows: warn: no 'global shortcuts registered' line in app stdout after 15s"
+  }
 }
 function Stop-App {
   if ($script:appProc) {
     try { Stop-Process -Id $script:appProc.Id -Force -ErrorAction SilentlyContinue } catch {}
     $script:appProc = $null
-    Start-Sleep -Seconds 1
   }
   Get-Process -Name ripcut -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Wait-Until { $null -eq (Get-Process -Name ripcut -ErrorAction SilentlyContinue) } 5 | Out-Null
 }
 
 function Write-Settings([int]$limit, [bool]$moveToTop) {
@@ -298,14 +339,20 @@ function Start-Target {
   Focus-Target
 }
 function Focus-Target {
-  $id = $script:targetProc.Id
-  (New-Object -ComObject WScript.Shell).AppActivate($id) | Out-Null
-  Start-Sleep -Milliseconds 400
+  (New-Object -ComObject WScript.Shell).AppActivate($script:targetProc.Id) | Out-Null
+  # AppActivate is async: poll until the target process actually owns the
+  # foreground window (falls through if the platform lied)
+  Wait-Until { [WinE2E]::ForegroundProcessId() -eq $script:targetProc.Id } 3 | Out-Null
 }
 function Reset-Target {
   Focus-Target
   [System.Windows.Forms.SendKeys]::SendWait("^a{DEL}")
-  Start-Sleep -Milliseconds 300
+  # the mirror flushes on every keystroke: poll the file until it holds no content
+  Wait-Until {
+    $p = $env:E2E_TARGET_OUT
+    (-not (Test-Path $p)) -or ((Get-Item $p).Length -eq 0) -or
+      (-not ((Get-Content $p -Raw -ErrorAction SilentlyContinue) -as [string]).Trim("`r", "`n", " "))
+  } 5 | Out-Null
 }
 function Invoke-Readback {
   Focus-Target
@@ -354,11 +401,12 @@ function Seed-AndWaitFront([string]$text) {
 function Scenario-BezelOpen {
   Reset-Target
   Open-Bezel
-  Start-Sleep -Seconds 1
-  $visible = Bezel-Visible
+  $visible = Wait-Until { Bezel-Visible } 8 250
   Take-Shot "bezel-open.png"
-  Close-Chord   # releases the selection (item 0) into the mirror target; scratch content here
-  Start-Sleep -Seconds 2
+  Close-Chord   # releases the selection (item 0) into the mirror target
+  # the release-to-paste lands in the mirror target; poll for it instead of
+  # guessing a settle so the next scenario starts from a stable state
+  Wait-Until { (Invoke-Readback) -ne "" } 10 | Out-Null
   if ($visible) {
     Record "bezel-open" $true "a visible RipCut window was enumerated right after the chord (SendInput chord seen by the global-shortcut layer)" "bezel-open.png"
   } else {
@@ -373,16 +421,14 @@ function Scenario-Walk {
   if ($expected -isnot [string]) { Record "walk-prev-paste" $false "store lacks a text item at position 2"; return }
   $before = $expected
   Open-Bezel
-  Start-Sleep -Milliseconds 400
+  Wait-Until { Bezel-Visible } 5 250 | Out-Null
   Take-Shot "bezel-walk.png"
   Send-Tap $VK_LEFT                    # daemon steps back exactly once
-  Start-Sleep -Milliseconds 400
   Close-Chord                          # ctrl release pastes the selection
-  Start-Sleep -Seconds 2.5
-  $got = Invoke-Readback
-  if ($got -eq $before) {
+  if (Wait-ReadbackEq $before 15) {
     Record "walk-prev-paste" $true "stepped Left once, pasted item 2: $before" "bezel-walk.png"
   } else {
+    $got = Invoke-Readback
     Record "walk-prev-paste" $false "readback '$got', expected item 2 '$before'" "bezel-walk.png"
   }
   Send-Tap $VK_ESC
@@ -399,22 +445,18 @@ function Scenario-SearchPaste {
   }
   if ($null -eq $expected) { Record "search-paste" $false "no persisted item contains '$query'"; return }
   Open-Bezel
-  Start-Sleep -Milliseconds 400
+  Wait-Until { Bezel-Visible } 5 | Out-Null
   Send-Tap $VK_TAB                     # daemon toggles search (paste-armed is cleared)
-  Start-Sleep -Milliseconds 400
   Close-Chord                          # releasing ctrl+shift is now paste-safe
-  Start-Sleep -Milliseconds 200
   Take-Shot "bezel-search.png"
   # typed chars also land in the focused mirror (scratch pollution) -- the
   # assertion reads the mirror buffer, so prefix typing is fine
   [System.Windows.Forms.SendKeys]::SendWait($query)
-  Start-Sleep -Milliseconds 500
   [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-  Start-Sleep -Seconds 2.5
-  $got = Invoke-Readback
-  if ($got.EndsWith($expected)) {
+  if (Wait-ReadbackEndsWith $expected 15) {
     Record "search-paste" $true "typed '$query', bezel pasted the filtered match: $expected" "bezel-search.png"
   } else {
+    $got = Invoke-Readback
     Record "search-paste" $false "readback '$got', expected the filtered match '$expected' pasted at the end" "bezel-search.png"
   }
   Send-Tap $VK_ESC
@@ -423,21 +465,20 @@ function Scenario-SearchPaste {
 function Scenario-RoundTrip {
   Reset-Target
   # unrelated content on the clipboard first: the bridge's clipboard write
-  # below must visibly change it
-  Set-ClipText "e2e-pre-trip"
-  Start-Sleep -Seconds (2.0)
+  # below must visibly change it; capture is confirmed from the store itself
+  if (-not (Seed-AndWaitFront "e2e-pre-trip")) {
+    Record "paste-back-roundtrip" $false "setup: pre-trip text never captured (front=$(Front-Item))"; return
+  }
   $storeState = Read-Store
   $expected = $storeState.history[1]
   if ($expected -isnot [string]) { Record "paste-back-roundtrip" $false "store lacks a text item at position 2"; return }
   Open-Bezel
-  Start-Sleep -Milliseconds 400
   Send-Tap 0x31                       # jump to position 1: pre-trip is now front
-  Start-Sleep -Milliseconds 400
   Close-Chord                         # release-to-paste
-  Start-Sleep -Seconds 2.5
+  $both = Wait-Until { ((Get-ClipText) -eq $expected) -and ((Invoke-Readback) -eq $expected) } 15
   $clip = Get-ClipText
   $got = Invoke-Readback
-  if ($clip -eq $expected -and $got -eq $expected) {
+  if ($both) {
     Record "paste-back-roundtrip" $true "bezel item '$expected' written to the clipboard (buffer held pre-trip text before) and read back out of the mirror buffer"
   } else {
     Record "paste-back-roundtrip" $false "clipboard '$clip' / mirror '$got', wanted '$expected'"
@@ -447,23 +488,26 @@ function Scenario-RoundTrip {
 
 function Scenario-DedupeCap {
   $limit = 5
-  Start-Sleep -Milliseconds 400
-  # top the store up to the limit, then prove the cap holds and dedupe moves
+  # top the store up to the limit, then prove the cap holds and dedupe moves:
+  # each copy is confirmed by the store itself, never by a timed guess
   for ($fill = 0; $fill -lt 4; $fill++) {
     $len = (@( (Read-Store).history )).Count
     if ($len -ge $limit) { break }
-    Set-ClipText "e2e-fill-$([guid]::NewGuid().ToString('N').Substring(0,8))"
-    Start-Sleep -Seconds (1.2)
+    $fillText = "e2e-fill-$([guid]::NewGuid().ToString('N').Substring(0,8))"
+    Set-ClipText $fillText
+    if (-not (Wait-FrontText $fillText 25)) { Record "dedupe-cap" $false "setup: fill copy #$($fill + 1) never captured (front=$(Front-Item))"; return }
   }
   for ($i = 1; $i -le 6; $i++) {
-    Set-ClipText "e2e-cap-$i"
-    Start-Sleep -Seconds (1.2)
+    $capText = "e2e-cap-$i"
+    Set-ClipText $capText
+    Wait-FrontText $capText 25 | Out-Null
   }
-  Wait-FrontText "e2e-cap-6" 30 | Out-Null
   $len = (@( (Read-Store).history )).Count
   if ($len -ne $limit) { Record "dedupe-cap" $false "history held $len items after 7 unique copies (limit $limit)"; return }
   Set-ClipText "e2e-cap-4"
-  Wait-FrontText "e2e-cap-4" 30 | Out-Null
+  if (-not (Wait-FrontText "e2e-cap-4" 25)) {
+    Record "dedupe-cap" $false "setup: re-copy of cap-4 never captured (front=$(Front-Item))"; return
+  }
   $count4 = @((Read-Store).history | Where-Object { $_ -eq "e2e-cap-4" }).Count
   $front = Front-Item
   if ($front -eq "e2e-cap-4" -and $count4 -eq 1) {
@@ -482,10 +526,17 @@ function Scenario-Image {
   $bmp.Save($pngPath, [System.Drawing.Imaging.ImageFormat]::Png)
   $bmp.Dispose()
 
-  [System.Windows.Forms.Clipboard]::Clear()
-  Start-Sleep -Milliseconds 200
-  [System.Windows.Forms.Clipboard]::SetImage([System.Drawing.Image]::FromFile($pngPath))
-  Start-Sleep -Milliseconds 300
+  # SetImage itself hits clipboard contention on runners: retry like
+  # Set-ClipText instead of pre-sleeping
+  for ($attempt = 1; $attempt -le 6; $attempt++) {
+    try {
+      [System.Windows.Forms.Clipboard]::Clear()
+      [System.Windows.Forms.Clipboard]::SetImage([System.Drawing.Image]::FromFile($pngPath))
+      break
+    } catch {
+      Start-Sleep -Milliseconds (200 * $attempt)
+    }
+  }
 
   $deadline = (Get-Date).AddSeconds(30)
   $front = $null
@@ -510,34 +561,44 @@ function Scenario-SelfPasteGuard {
   Set-ClipText "e2e-phase2-reset"
   Start-App
   foreach ($t in @("a", "b", "c", "d")) {
-    Set-ClipText "e2e-selfp-$t"
-    Start-Sleep -Seconds (1.2)
+    $text = "e2e-selfp-$t"
+    Set-ClipText $text
+    if (-not (Wait-FrontText $text 25)) {
+      Record "self-paste-guard" $false "setup: $t never captured (front=$(Front-Item))"; return
+    }
   }
-  if (-not (Wait-FrontText "e2e-selfp-d" 30)) {
-    Record "self-paste-guard" $false "setup: d never captured (front=$(Front-Item))"; return
-  }  Reset-Target
+  Reset-Target
   Open-Bezel
-  Start-Sleep -Milliseconds 400
+  Wait-Until { Bezel-Visible } 5 250 | Out-Null
   Send-Tap $VK_2                       # jump to position 2 -> the third-newest item
-  Start-Sleep -Milliseconds 400
   [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
-  Start-Sleep -Seconds 3               # the 1.5 s self-paste window fully elapses
+  # ENTER pastes the selection; the paste must land, then the app's
+  # documented 1.5 s self-paste guard window must fully elapse BEFORE the
+  # chord releases (an absence of effect cannot be polled, but order still
+  # matters: releasing inside the guard window is exactly what the guard
+  # protects against)
+  if (-not (Wait-ReadbackEndsWith "e2e-selfp-b" 15)) {
+    Record "self-paste-guard" $false "paste never landed in the mirror (readback='$(Invoke-Readback)')"; return
+  }
+  Start-Sleep -Seconds 2               # remaining guard window + delivery margin
   Close-Chord                          # modifiers were never released: paste-safe now
-  Start-Sleep -Seconds 2               # the 1.5 s self-paste window fully elapses
-  # 1) passive first (Get-Clipboard does not change ownership)
-  $clip = Get-ClipText
   $storeState = Read-Store
   $expected = $storeState.history[2]
   if ($expected -isnot [string]) { Record "self-paste-guard" $false "store lacks a text item at position 3"; return }
+  # 1) passive first (Get-Clipboard does not change ownership); poll until
+  # the clipboard settles at the pasted item before reading the store
+  if (-not (Wait-ClipText $expected 10)) {
+    Record "self-paste-guard" $false "clipboard never reached '$expected' (held '$(Get-ClipText)')"; return
+  }
   $front = Front-Item
   $count = @($storeState.history | Where-Object { $_ -eq $expected }).Count
   $len = $storeState.history.Count
   # 2) then the readback proof (this copy may be captured -- the assertion above is decided)
   $got = Invoke-Readback
-  if ($clip -eq $expected -and $got -eq $expected -and $front -eq "e2e-selfp-d" -and $count -eq 1 -and $len -eq 5) {
+  if ($got -eq $expected -and $front -eq "e2e-selfp-d" -and $count -eq 1 -and $len -eq 5) {
     Record "self-paste-guard" $true "pasted '$expected' into the mirror target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)"
   } else {
-    Record "self-paste-guard" $false "clipboard '$clip', mirror '$got', front=$front, occurrences=$count, len=$len"
+    Record "self-paste-guard" $false "clipboard '$(Get-ClipText)', mirror '$got', front=$front, occurrences=$count, len=$len"
   }
 }
 
@@ -547,7 +608,7 @@ try { New-Item -ItemType Directory -Force -Path $out, $appData | Out-Null } catc
 
 try {
   Get-Process -Name ripcut, python -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  Start-Sleep -Seconds 1
+  Wait-Until { $null -eq (Get-Process -Name ripcut -ErrorAction SilentlyContinue) } 5 | Out-Null
 
   Write-Settings 5 $true
   Write-Host "e2e-windows: seeded $settings ($(Test-Path $settings))"
