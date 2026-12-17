@@ -20,6 +20,10 @@ store (GPG-encrypted) and the GitHub secrets service. A weekly automated
 scan of `$HOME` and `/tmp` for the key's base64 prefix catches accidental
 plaintext copies; investigate and `shred` any hit it reports.
 
+## Testing
+Hard sleeps in tests are not acceptable. Reactive polling is always more effective.
+If you find hard sleeps, they must be removed and never added back.
+
 ## Commits
 
 Enable the hooks once per clone or worktree:
