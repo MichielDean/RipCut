@@ -964,7 +964,9 @@ mod tests {
                 height: 4,
             },
             path: None,
+            html: None,
         };
+
         s.push_item(image_item);
 
         // unfiltered: newest image at 0
@@ -1150,7 +1152,9 @@ mod tests {
                 height: 4,
             },
             path: None,
+            html: None,
         };
+
         s.push_item(image_item);
 
         // opening search with an empty query keeps the full list, images included
