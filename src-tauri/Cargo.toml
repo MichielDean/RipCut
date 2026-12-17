@@ -44,6 +44,13 @@ enigo = "0.2"
 image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
 xcap = "0.4"
 regex = "1"
+# Encryption at rest for stores.json: AES-256-GCM with the key held in the
+# OS keychain (Keychain on macOS, Credential Manager on Windows,
+# Secret Service / GNOME Keyring on Linux via the keyring crate).
+aes-gcm = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = "0.3"
