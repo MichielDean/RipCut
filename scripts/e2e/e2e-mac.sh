@@ -323,14 +323,23 @@ focus_target() {
     sleep 0.3
   done
   echo "e2e-mac: warn: mirror target never became frontmost (last: $fn)" >&2
+  false
 }
 reset_target() {
-  focus_target
+  focus_target || return 1
   fast 'keystroke "a" using {command down}
 key code 51' || echo "e2e-mac: warn: target reset keystrokes failed: $?"
   sleep 0.3
 }
 readback_target() { cat "$WORK/tkbuffer.txt" 2>/dev/null || true; }
+
+# require_target: the paste address for the next chord must hold frontmost
+# now -- a chord fired while the runner shell re-stole focus pastes into
+# the wrong app (that is correct app behavior; the run must fail loudly)
+require_target() {
+  focus_target || { record "$1" fail "target never held frontmost; paste address unverifiable"; return 1; }
+  return 0
+}
 
 # event-driven settles: poll the target buffer for the expected content
 # instead of sleeping a fixed duration; timeouts keep the existing
@@ -434,8 +443,8 @@ scenario_capture_text() {
 }
 
 scenario_bezel_open() {
-  focus_target
-  reset_target
+  require_target "bezel-open" || return 0
+  reset_target || return 0
   chord_hold
   # the bezel window takes frontmost whenever it actually opens — poll for
   # it instead of a fixed delay; on timeout the check below still reports
@@ -453,8 +462,8 @@ scenario_bezel_open() {
 }
 
 scenario_walk() {
-  focus_target
-  reset_target
+  require_target "walk-prev-paste" || return 0
+  reset_target || return 0
   # the focused webview owns bezel keys (the tap no longer re-delivers
   # them while the bezel is visible): one Left tap = exactly one step
   local expected1
@@ -494,8 +503,8 @@ key up shift'  # chord, one prev step, Enter-paste (the webview flow)
 query_ab="ab"
 
 scenario_search_paste() {
-  focus_target
-  reset_target
+  require_target "search-paste" || return 0
+  reset_target || return 0
   local expected_text
   expected_text="$(store_items_json | python3 -c '
 import json, sys
@@ -534,8 +543,8 @@ key up shift'
 }
 
 scenario_round_trip() {
-  focus_target
-  reset_target
+  require_target "paste-back-roundtrip" || return 0
+  reset_target || return 0
   # unrelated content on the pasteboard first: the bridge's clipboard
   # write below must visibly change it
   clip_write_text "e2e-pre-trip-$TS"
@@ -660,8 +669,8 @@ scenario_self_paste_guard() {
   clip_write_text "e2e-selfp-c"; wait_front_text "e2e-selfp-c" 10
   clip_write_text "e2e-selfp-d"; wait_front_text "e2e-selfp-d" 10
   wait_front_text "e2e-selfp-d" 30 || { record "self-paste-guard" fail "setup: d never captured (front=$(store_front_text))"; return 0; }
-  focus_target
-  reset_target   # fresh, empty buffer
+  require_target "self-paste-guard" || return 0
+  reset_target || return 0   # fresh, empty buffer
   # one chord round-trip: open (arm), step back twice (webview-owned Left,
   # chord-dressed named command), Enter pastes + disarms + hides, releases
   # land on a disarmed core (no paste)
@@ -728,7 +737,7 @@ record "accessibility-trust" pass "TCC rows inserted and verified in db; app AXI
 # paste target up and focused before the app launches
 pkill -f "$TARGET_PY" 2>/dev/null || true
 start_target || { echo "e2e-mac: FAIL paste-target setup"; record "paste-target" fail "Tk target never came up (see target.log)"; write_manifest; exit 1; }
-reset_target
+reset_target || { echo "e2e-mac: FAIL target reset (focus)"; record "paste-target" fail "target never held frontmost at startup"; write_manifest; exit 1; }
 
 write_settings 5 true
 start_app
