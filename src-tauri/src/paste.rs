@@ -192,7 +192,8 @@ fn simulate_paste() -> Result<(), String> {
     // frontmost at bezel-open (snapshotted there) and wait until it holds
     // frontmost. Hiding the window never returned focus — frontmost sat on
     // ripcut through every paste in the artifacts.
-    if !crate::platform::mac_reactivate_frontmost() {
+    let target_pid = crate::platform::mac_reactivate_frontmost();
+    if target_pid.is_none() {
         // no snapshot or reactivation failed: fall back to the app-level
         // hide (window.hide only orders the window out; macOS keeps the
         // app active) and wait for whatever the window server hands focus
@@ -237,5 +238,5 @@ fn simulate_paste() -> Result<(), String> {
             }
         }
     }
-    crate::platform::flycut_paste()
+    crate::platform::flycut_paste(target_pid)
 }

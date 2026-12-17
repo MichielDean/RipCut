@@ -91,17 +91,17 @@ pub fn mac_remember_frontmost() {
 }
 
 /// Re-activate the snapshotted frontmost application and wait (bounded)
-/// until it actually holds frontmost; returns true when it does. The
+/// until it actually holds frontmost; returns its pid when it does. The
 /// snapshot is consumed.
 #[cfg(target_os = "macos")]
-pub fn mac_reactivate_frontmost() -> bool {
+pub fn mac_reactivate_frontmost() -> Option<i32> {
     let pid = LAST_FRONT_PID
         .lock()
         .ok()
         .and_then(|mut slot| slot.take());
     let Some(pid) = pid else {
         crate::diag::tap_log("mac: no frontmost snapshot to reactivate");
-        return false;
+        return None;
     };
     let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
@@ -114,7 +114,7 @@ pub fn mac_reactivate_frontmost() -> bool {
     .unwrap_or(false);
     crate::diag::tap_log(&format!("mac: reactivate pid={pid}: {ok}"));
     if !ok {
-        return false;
+        return None;
     }
     // wait for the activation to land: NSWorkspace frontmost == pid
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -128,13 +128,13 @@ pub fn mac_reactivate_frontmost() -> bool {
         .flatten();
         if front == Some(pid) {
             crate::diag::tap_log(&format!("mac: frontmost handed to pid {pid}"));
-            return true;
+            return Some(pid);
         }
         if std::time::Instant::now() >= deadline {
             crate::diag::tap_log(&format!(
                 "mac: reactivation wait timed out (frontmost {front:?})"
             ));
-            return false;
+            return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
@@ -148,7 +148,7 @@ pub fn mac_reactivate_frontmost() -> bool {
 /// real hardware. enigo posts the logical flag only, and its paste
 /// verified dead in every mac e2e run (pasting Ok(()) yet no delivery).
 #[cfg(target_os = "macos")]
-pub fn flycut_paste() -> Result<(), String> {
+pub fn flycut_paste(target_pid: Option<i32>) -> Result<(), String> {
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
@@ -167,7 +167,16 @@ pub fn flycut_paste() -> Result<(), String> {
     down.set_flags(
         CGEventFlags::CGEventFlagCommand | CGEventFlags::from_bits_retain(0x000008),
     );
-    down.post(CGEventTapLocation::HID);
+    match target_pid {
+        // targeted delivery (the way the proven osascript paste works:
+        // the event enters the app's own queue instead of riding the
+        // window server's key routing)
+        Some(pid) => down.post_to_pid(pid),
+        None => down.post(CGEventTapLocation::HID),
+    }
+    // a real key has a beat between down and up; two back-to-back posts
+    // can be collapsed before the app's event loop sees the press
+    std::thread::sleep(std::time::Duration::from_millis(50));
     let up = CGEvent::new_keyboard_event(
         CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
             .map_err(|_| "cg event source unavailable".to_string())?,
@@ -175,7 +184,10 @@ pub fn flycut_paste() -> Result<(), String> {
         false,
     )
     .map_err(|_| "cmd+v keyup event failed".to_string())?;
-    up.post(CGEventTapLocation::HID);
+    match target_pid {
+        Some(pid) => up.post_to_pid(pid),
+        None => up.post(CGEventTapLocation::HID),
+    }
     Ok(())
 }
 
