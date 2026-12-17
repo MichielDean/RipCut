@@ -1,0 +1,62 @@
+# Auto-update stale PR branches: after every main push, rebase/merge-base
+# update any open PR branch that is behind main but has no conflicts, so
+# auto-merge PRs stay current instead of sitting stale until manual updates.
+# Conflicted branches are left alone (GitHub still reports the conflict).
+# The push uses ACTIONS_PUSH_TOKEN (a PAT, not the Actions token) because
+# pushes made with github.token never trigger downstream workflows — the
+# pipeline required checks must re-run on the updated branch for auto-merge
+# to proceed. Fork-head PRs are fine; the merge commit is authored by the
+# token's account.
+name: auto-update-branches
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: auto-update-branches-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: update outdated PR branches
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: update PR branches behind main
+        run: |
+          set -euo pipefail
+          for num in $(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number --limit 25 --jq '.[].number' < /dev/null); do
+            # mergeStateStatus is computed lazily by GitHub and can be
+            # reported as UNKNOWN right after the triggering push; poll
+            # briefly until a real status lands
+            status=""
+            for _ in 1 2 3 4 5; do
+              status=$(gh pr view "$num" --repo "$GITHUB_REPOSITORY" --json mergeStateStatus --jq .mergeStateStatus < /dev/null)
+              if [ "$status" != "UNKNOWN" ]; then break; fi
+              sleep 3
+            done
+            if [ "$status" = "UNKNOWN" ]; then
+              echo "PR $num: status still UNKNOWN after polling, skipping"
+              continue
+            fi
+            if [ "$status" != "BEHIND" ]; then echo "PR $num: $status, skipping"; continue; fi
+            echo "updating PR $num (behind main)"
+            if out=$(gh pr update-branch --repo "$GITHUB_REPOSITORY" "$num" < /dev/null 2>&1); then
+              echo "ok: PR $num updated"
+            elif out=$(gh pr update-branch --repo "$GITHUB_REPOSITORY" "$num" < /dev/null 2>&1); then
+              echo "ok: PR $num updated on retry"
+            else
+              # expected races land here: PR merged/closed or conflicted
+              # between listing and the update call; the real error text is
+              # printed so systematic failures (PAT expiry, scope loss) are
+              # diagnosable instead of a bare "skip" on every run
+              echo "skip: PR $num update failed: $out"
+            fi
+          done
+        env:
+          GH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
