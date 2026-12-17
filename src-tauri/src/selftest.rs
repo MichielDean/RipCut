@@ -6,7 +6,8 @@
 //!   2. fired events resolve to the right role despite registration ids
 //!   3. changing a hotkey changes role resolution (no stale snapshots)
 //!   4. chord release modifier derivation follows the current hotkey
-//!   5. state machine: dedupe, cap, walk, search, favorites, promote
+//!   5. state machine: dedupe, cap, walk, search, promote
+//!   6. delete, favorites, save-to-Desktop flows (ship-gate trio)
 
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
@@ -157,7 +158,105 @@ pub fn run_selftest() -> i32 {
         "is_recent_self_paste true within window"
     );
 
-    // 6. html flavor capture and dedupe
+    // 6. delete, favorites, and save-to-Desktop flows (the ship-gate trio;
+    //    the pure state model runs headless, no bezel window needed)
+    {
+        let save_dir = std::env::temp_dir().join(format!(
+            "ripcut-selftest-save-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&save_dir);
+        std::fs::create_dir_all(&save_dir).unwrap();
+        let flow = AppState::with_limits(50);
+        flow.configure(crate::state::AppStatePaths {
+            save_dir: Some(save_dir.clone()),
+            ..Default::default()
+        });
+        flow.push_history("alpha".into());
+        flow.push_history("beta".into());
+        // newest first: [beta, alpha]; select the older "alpha" and delete it
+        flow.step_back();
+        flow.delete_selected();
+        check!(
+            "delete removes the selected item only",
+            {
+                let items = flow.view_items_of(Store::History);
+                items.len() == 1 && items[0].content == "beta"
+            },
+            "delete of alpha left beta"
+        );
+        // deleting the last item leaves an empty store; further deletes are
+        // clean no-ops that touch neither store
+        flow.delete_selected();
+        check!(
+            "delete on empty selection is a no-op",
+            flow.view_items_of(Store::History).is_empty()
+                && flow.view_items_of(Store::Favorites).is_empty(),
+            "empty selection must not touch either store"
+        );
+
+        // delete works in search mode and the matches re-clamp
+        flow.push_history("searchable one".into());
+        flow.push_history("searchable two".into());
+        flow.toggle_search();
+        flow.push_search_char('s');
+        flow.push_search_char('e');
+        let view = flow.delete_selected();
+        check!(
+            "delete works in search after matches re-clamp",
+            {
+                let ok = view.items.len() == 1 && view.query == "se";
+                flow.clear_search();
+                ok
+            },
+            "search delete kept one match and the query"
+        );
+
+        // favorites: selected item leaves history, lands front in favorites
+        flow.push_history("favorite-me".into());
+        flow.push_history("newest".into());
+        flow.step_back(); // select "favorite-me"
+        flow.favorite_selected();
+        check!(
+            "favorite moves the selected item out of history",
+            {
+                let favs = flow.view_items_of(Store::Favorites);
+                favs.len() == 1
+                    && favs[0].content == "favorite-me"
+                    && !flow
+                        .view_items_of(Store::History)
+                        .iter()
+                        .any(|i| i.content == "favorite-me")
+            },
+            "favorite-me must live only in favorites"
+        );
+
+        // save-to-Desktop: text clip becomes a .txt file; the shift variant
+        // (delete_after) removes the item from its store afterwards
+        flow.jump(0); // select "newest"
+        let saved = flow.save_selected_to_file(false);
+        check!(
+            "save writes a Desktop clipping file",
+            saved.map(|p| p.exists()
+                && p.extension().map(|e| e == "txt").unwrap_or(false)
+                && std::fs::read_to_string(&p).unwrap_or_default() == "newest")
+                .unwrap_or(false),
+            "saved clip missing or wrong content"
+        );
+        let gone = flow.save_selected_to_file(true);
+        check!(
+            "save with delete removes the saved item",
+            gone.is_some()
+                && !flow
+                    .view_items_of(Store::History)
+                    .iter()
+                    .any(|i| i.content == "newest"),
+            "delete-after-save must remove the item"
+        );
+        let _ = std::fs::remove_dir_all(&save_dir);
+    }
+
+    // 7. html flavor capture and dedupe
     check!(
         "html capture replaces matching plain entry",
         {
@@ -181,7 +280,7 @@ pub fn run_selftest() -> i32 {
         "plain recapture keeps the rich flavor"
     );
 
-    // 7. exclusion rules: regex matching, process scoping, marker conventions
+    // 8. exclusion rules: regex matching, process scoping, marker conventions
     let rule = |pattern: &str, process: Option<&str>| crate::settings::ExclusionRule {
         pattern: pattern.into(),
         process: process.map(Into::into),
@@ -223,7 +322,7 @@ pub fn run_selftest() -> i32 {
         "default manager coverage"
     );
 
-    // 6. encryption at rest: a persisted store round trips through the
+    // 9. encryption at rest: a persisted store round trips through the
     // encrypted envelope and the plaintext never touches the disk
     // (deterministic because the key is forced, never read from a real
     // keychain here).
