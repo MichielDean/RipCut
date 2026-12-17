@@ -286,8 +286,10 @@ start_target() {
     echo "e2e-mac: no interpreter with tkinter found (checked python3/.13/.12/.11/usr and brew)"
     return 1
   fi
-  E2E_TARGET_OUT="$WORK/tkbuffer.txt" "$PYX" "$REPO_ROOT/scripts/e2e/mirror-target.py" >>"$WORK/target.log" 2>&1 &
+  E2E_TARGET_OUT="$WORK/tkbuffer.txt"
+  "$PYX" "$REPO_ROOT/scripts/e2e/mirror-target.py" >>"$WORK/target.log" 2>&1 &
   PY_TARGET_PID=$!
+  export E2E_TARGET_OUT
   # primary readiness signal is the target's own startup mirror: the script
   # writes its buffer file before entering mainloop, no System Events needed
   local buffer="$E2E_TARGET_OUT"
