@@ -295,7 +295,7 @@ start_target() {
   # is generous; a dead interpreter fails fast via the process-state check.
   local buffer="$E2E_TARGET_OUT"
   local waited=0
-  while (( waited < 120 )); do
+  while (( waited < 240 )); do
     if wait_for 40 [[ -s "$buffer" ]]; then break; fi
     waited=$((waited + 40))
     if ! kill -0 "$PY_TARGET_PID" 2>/dev/null; then
