@@ -37,6 +37,14 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
             #[cfg(target_os = "macos")]
             {
                 use std::sync::mpsc;
+                // who holds keyboard focus at paste time — the artifact
+                // must answer this without guessing (run 50133346494:
+                // paste Ok yet readback empty)
+                let pre_focus = crate::capture::frontmost_process();
+                crate::diag::app_log(
+                    app,
+                    &format!("bridge: focus before paste: {:?}", pre_focus),
+                );
                 let (tx, rx) = mpsc::channel::<Result<(), String>>();
                 if let Err(e) = app.run_on_main_thread(move || {
                     let _ = tx.send(simulate_paste());
@@ -49,6 +57,11 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
                 crate::diag::app_log(
                     app,
                     &format!("bridge: clipboard write done, pasting: {result:?}"),
+                );
+                let post_focus = crate::capture::frontmost_process();
+                crate::diag::app_log(
+                    app,
+                    &format!("bridge: focus after paste: {:?}", post_focus),
                 );
             }
             #[cfg(target_os = "windows")]
@@ -184,6 +197,7 @@ fn simulate_paste() -> Result<(), String> {
     use objc2_app_kit::NSWorkspace;
     let me = std::process::id() as i32;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut waited = false;
     loop {
         let front_pid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             NSWorkspace::sharedWorkspace().frontmostApplication()
@@ -191,13 +205,29 @@ fn simulate_paste() -> Result<(), String> {
         .ok()
         .flatten()
         .map(|a| unsafe { a.processIdentifier() });
-        if !matches!(front_pid, Some(pid) if pid == me) {
-            break;
+        match front_pid {
+            // still us: keep waiting for the handoff
+            Some(pid) if pid == me => {
+                if std::time::Instant::now() >= deadline {
+                    crate::diag::tap_log("paste: focus handoff timed out (still frontmost)");
+                    break;
+                }
+                waited = true;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            // unreadable frontmost (None on bare runners) or handed off:
+            // paste now — but record which, it decides the next diagnosis
+            other => {
+                if other.is_none() {
+                    crate::diag::tap_log("paste: frontmost unreadable, pasting into unknown focus");
+                } else if waited {
+                    crate::diag::tap_log("paste: focus handed off, pasting");
+                } else {
+                    crate::diag::tap_log("paste: focus already elsewhere before first wait");
+                }
+                break;
+            }
         }
-        if std::time::Instant::now() >= deadline {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     crate::platform::enigo_paste(enigo::Key::Meta, "")
 }
