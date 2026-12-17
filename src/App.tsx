@@ -36,7 +36,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    // Focused bezel (mac, Flycut model): the webview owns bezel keys while
+    // Focused bezel (mac): the webview owns bezel keys while
     // focused. The frontend is a dumb transport: every recognized keypress
     // crosses the router core via one command, so the webview path and the
     // key-stream path stay identical by construction.

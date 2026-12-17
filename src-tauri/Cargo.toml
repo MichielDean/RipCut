@@ -2,7 +2,7 @@
 name = "ripcut"
 version = "1.0.0"
 default-run = "ripcut"
-description = "Cross-platform clipboard manager inspired by Flycut"
+description = "Keyboard-first clipboard history manager for Windows, macOS and Linux"
 authors = []
 license = "MIT"
 repository = ""

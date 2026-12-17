@@ -212,7 +212,7 @@ impl AppState {
         self.images.set_dir(images_dir);
     }
 
-    /// Clear the main history store (favorites stay, like Flycut). Image
+    /// Clear the main history store (favorites stay). Image
     /// files whose only references lived in history are released on disk.
     pub fn clear_history(&self) {
         let mut evicted = Vec::new();
@@ -399,7 +399,7 @@ impl AppState {
 
     /// Items of the active store that survive the active query. Selection
     /// indexes into this filtered list while searching.
-    /// Flycut-style option: after a paste, move the used clip to the top.
+    /// Bezel-manager convention: after a paste, move the used clip to the top.
     pub fn promote_pasted(&self) {
         let active = self.active();
         if let Some(item) = self.search_selected_item() {
@@ -514,7 +514,7 @@ impl AppState {
         self.view()
     }
 
-    /// Save the selected item to a Desktop clipping file, like Flycut's S key.
+    /// Save the selected item to a Desktop clipping file (the S key).
     /// Shift+S (delete flag) removes it from its store afterwards.
     /// Text clips become .txt; image clips are copied as .png.
     pub fn save_selected_to_file(&self, delete_after: bool) -> Option<PathBuf> {
@@ -618,7 +618,7 @@ impl AppState {
     }
 }
 
-// ── Flycut-style focused bezel: the WEBVIEW owns bezel keys while focused ──
+// ── Focused bezel: the WEBVIEW owns bezel keys while focused ──
 // The webview dispatches these by command-name string; the command wrappers
 // live in the executor so the webview path and the key-stream path stay
 // identical by construction.

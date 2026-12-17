@@ -65,7 +65,7 @@ pub struct Settings {
     pub history_limit: usize,
     /// Start with the bezel window hidden (tray only). Default true.
     pub start_minimized: bool,
-    /// After a paste, move the used clip to the top of its store (Flycut).
+    /// After a paste, move the used clip to the top of its store (bezel-manager convention).
     pub move_pasted_to_top: bool,
     /// Password/exclusion rules: skip capture on a content-regex match
     /// (optionally process-scoped), an excluded source process, or a
@@ -111,7 +111,7 @@ pub fn images_path(app: &tauri::AppHandle) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|dir| dir.join("images"))
 }
 
-/// Where Flycut-style clip files go: ~/Desktop.
+/// Where clip files go: ~/Desktop.
 pub fn clipping_dir() -> PathBuf {
     if let Some(home) = home_dir() {
         let desktop = home.join("Desktop");

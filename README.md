@@ -5,7 +5,7 @@
 # RipCut
 
 **Hold the chord, tap to cycle, release to paste.**
-A cross-platform clipboard manager in [Flycut](https://github.com/Termit/Flycut)/[Jumpcut](https://github.com/snark.github.io) spirit — walnut and parchment, Tauri 2 + Rust + React.
+A keyboard-first cross-platform clipboard manager for developers — walnut and parchment, Tauri 2 + Rust + React.
 
 [![Rust](https://img.shields.io/badge/Rust-stable-965722?logo=rust&logoColor=fdf9ef)](https://www.rust-lang.org)
 [![Tauri](https://img.shields.io/badge/Tauri-2-a05f1c?logo=tauri&logoColor=fdf9ef)](https://v2.tauri.app)

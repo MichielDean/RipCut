@@ -156,7 +156,7 @@ wait_front_text() { # bounded poll until the newest history item is the given te
 }
 
 # ── key injection (OS-native: xdotool) ───────────────────────────────
-# The bezel holds focus after the chord (Flycut model on Linux), so plain
+# The bezel holds focus after the chord (focused-bezel model on Linux), so plain
 # bezel keys go to the webview's own handlers — single dispatch, counts
 # are exact. Holding ctrl+shift while walking would double-step (the
 # global-shortcut plugin and the webview both fire), so keys are sent
