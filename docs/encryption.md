@@ -53,6 +53,13 @@ encrypted new one.
   launch where the keychain is reachable restores it automatically (no
   history loss).
 
+## E2E escape hatch
+
+The e2e harnesses read `stores.json` directly as JSON. An app launched
+with `RIPCUT_DISABLE_ENCRYPTION=1` keeps the store in plaintext (the
+documented fallback path) so the harness can assert on it; the encrypted
+round trip itself is covered by the selftest and cargo tests.
+
 ## settings.json
 
 The current settings carry no sensitive values (hotkey strings, history

@@ -397,7 +397,8 @@ start_app() {
   rm -f "$STORE"
   rm -f "$APP_DATA/ripcut-tap.log"
   rm -f "$WORK/app-stdout.log"
-  "$APP" --e2e-watch-release >> "$WORK/app-stdout.log" 2>&1 &
+  # harness reads stores.json directly: keep it plaintext for this run
+  RIPCUT_DISABLE_ENCRYPTION=1 "$APP" --e2e-watch-release >> "$WORK/app-stdout.log" 2>&1 &
   APP_PID=$!
   settings_ready() { [[ -s "$SETTINGS" ]]; }
   wait_for "$APP_TIMEOUT" settings_ready \

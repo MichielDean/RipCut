@@ -74,6 +74,12 @@ pub(crate) fn key_available() -> bool {
 /// Get or lazily resolve the stored key. First run generates a random key
 /// and stores it (base64) in the keychain; every later run reads it back.
 fn key_source() -> Result<[u8; KEY_BYTES], String> {
+    // documented e2e/test escape hatch: run the app with the store in
+    // plaintext so automated harnesses can read stores.json directly (the
+    // selftest covers the encrypted path with a forced key instead)
+    if std::env::var_os("RIPCUT_DISABLE_ENCRYPTION").is_some() {
+        return Err("encryption disabled by RIPCUT_DISABLE_ENCRYPTION".to_string());
+    }
     let mut guard = lock().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(cached) = guard.as_ref() {
         return match cached {
