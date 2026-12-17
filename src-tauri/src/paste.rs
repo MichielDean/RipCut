@@ -194,7 +194,10 @@ fn simulate_paste() -> Result<(), String> {
     // and the Cmd+V went nowhere). An app-level hide restores keyboard
     // focus to the previous app, and the Cmd+V lands there.
     unsafe {
-        objc2_app_kit::NSApplication::sharedApplication().hide(None);
+        use objc2::MainThreadMarker;
+        // the paste hop is already on the main thread (paste.rs bridge)
+        objc2_app_kit::NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
+            .hide(None);
     }
     // Deterministic focus handoff: wait (bounded) until this process is no
     // longer the frontmost application, then send Cmd+V; it lands wherever
