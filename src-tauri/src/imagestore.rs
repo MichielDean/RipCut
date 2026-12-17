@@ -178,6 +178,7 @@ impl crate::state::AppState {
                 height: cached.height,
             },
             path: Some(cached.path.to_string_lossy().into_owned()),
+            html: None,
         })
     }
 

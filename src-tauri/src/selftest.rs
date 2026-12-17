@@ -153,7 +153,32 @@ pub fn run_selftest() -> i32 {
         "is_recent_self_paste true within window"
     );
 
-    println!("selftest: {} checks, {} failures", 11, failures);
+    // 6. html flavor capture and dedupe
+    check!(
+        "html capture replaces matching plain entry",
+        {
+            state.push_history("rich-text".into());
+            let rich =
+                crate::state::HistoryItem::rich("rich-text".into(), Some("<b>rich</b>".into()));
+            let captured = state.push_item(rich);
+            let items = state.view_items_of(Store::History);
+            let matches = items.iter().filter(|i| i.content == "rich-text").count();
+            captured && matches == 1 && items[0].html.as_deref() == Some("<b>rich</b>")
+        },
+        "richer flavor wins, single entry"
+    );
+    check!(
+        "html flavor survives paste-back round trip in store state",
+        {
+            state.push_history("rich-text".into());
+            let items = state.view_items_of(Store::History);
+            items.first().map(|i| i.html.is_some()).unwrap_or(false)
+        },
+        "plain recapture keeps the rich flavor"
+    );
+
+    let checks = 13usize;
+    println!("selftest: {} checks, {} failures", checks, failures);
     if failures == 0 {
         0
     } else {

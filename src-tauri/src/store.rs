@@ -45,6 +45,12 @@ pub struct HistoryItem {
     /// persisted — the store references images by hash).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Rich clipboard flavor (text/html) captured alongside the plain text
+    /// of a Text item; None for images and plain-text captures. The bezel
+    /// previews `content`; paste-back writes the rich flavor so rich-text
+    /// targets keep the formatting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
 }
 
 impl HistoryItem {
@@ -53,6 +59,18 @@ impl HistoryItem {
             content,
             kind: ItemKind::Text,
             path: None,
+            html: None,
+        }
+    }
+
+    /// A Text capture that carries a rich (text/html) flavor beside its
+    /// plain content.
+    pub fn rich(content: String, html: Option<String>) -> Self {
+        Self {
+            content,
+            kind: ItemKind::Text,
+            path: None,
+            html,
         }
     }
 
@@ -71,13 +89,26 @@ pub(crate) enum PersistedItem {
         width: u32,
         height: u32,
     },
+    /// Text captures carrying a rich (text/html) flavor persist as an
+    /// object; plain-text items stay plain strings exactly as in every
+    /// existing stores.json.
+    Html {
+        text: String,
+        html: String,
+    },
     Text(String),
 }
 
 impl From<&HistoryItem> for PersistedItem {
     fn from(item: &HistoryItem) -> Self {
         match &item.kind {
-            ItemKind::Text => PersistedItem::Text(item.content.clone()),
+            ItemKind::Text => match &item.html {
+                Some(html) => PersistedItem::Html {
+                    text: item.content.clone(),
+                    html: html.clone(),
+                },
+                None => PersistedItem::Text(item.content.clone()),
+            },
             ItemKind::Image { width, height, .. } => PersistedItem::Image {
                 image: item.content.clone(),
                 width: *width,
@@ -102,6 +133,13 @@ impl From<PersistedItem> for HistoryItem {
                     height,
                 },
                 path: None,
+                html: None,
+            },
+            PersistedItem::Html { text, html } => Self {
+                content: text,
+                kind: ItemKind::Text,
+                path: None,
+                html: Some(html),
             },
             PersistedItem::Text(content) => HistoryItem::text(content),
         }
@@ -175,15 +213,23 @@ impl StoreState {
     }
 
     pub(crate) fn push(&mut self, item: HistoryItem) -> (bool, Vec<String>) {
-        if self
-            .items
-            .front()
-            .map(|f| f.content == item.content)
-            .unwrap_or(false)
-        {
-            return (false, Vec::new());
+        // Richer flavor wins: a capture whose plain text matches an
+        // existing entry replaces it instead of duplicating. The HTML
+        // flavor flows in with the new capture; a plain capture matching
+        // an HTML-bearing entry keeps the existing rich flavor.
+        let existing = match self.items.iter().position(|i| i.content == item.content) {
+            // Re-copying the newest plain clip captures nothing.
+            Some(0) if item.html.is_none() => return (false, Vec::new()),
+            Some(position) => Some((position, self.items[position].html.clone())),
+            None => None,
+        };
+        let mut item = item;
+        if let Some((_, existing_html)) = &existing {
+            item.html = item.html.take().or_else(|| existing_html.clone());
         }
-        self.reselect_on_move(&item.content);
+        if existing.is_some() {
+            self.reselect_on_move(&item.content);
+        }
         let mut evicted = Vec::new();
         if self.items.len() >= self.max_items {
             evicted = Self::truncate_and_evicted(&mut self.items, self.max_items - 1);
@@ -199,7 +245,7 @@ impl StoreState {
         if let Some(found) = self.items.iter().position(|i| i.content == content) {
             self.items.remove(found);
             if found == self.selection {
-                self.selection = self.selection.min(self.items.len() - 1);
+                self.selection = self.selection.min(self.items.len().saturating_sub(1));
             } else if found < self.selection {
                 self.selection -= 1;
             }
@@ -269,5 +315,86 @@ impl StoreState {
         self.items.push_front(item);
         self.selection = 0;
         evicted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> StoreState {
+        StoreState::new(5)
+    }
+
+    #[test]
+    fn plain_dedupe_behavior_is_unchanged() {
+        let mut store = state();
+        assert!(store.push(HistoryItem::text("a".into())).0);
+        assert!(!store.push(HistoryItem::text("a".into())).0, "front re-copy is a no-op");
+        assert!(store.push(HistoryItem::text("b".into())).0);
+        assert!(store.push(HistoryItem::text("a".into())).0, "re-copy moves to front");
+        assert_eq!(store.items.len(), 2);
+        assert_eq!(store.items.front().unwrap().content, "a");
+    }
+
+    #[test]
+    fn html_bearing_capture_replaces_the_plain_entry() {
+        let mut store = state();
+        store.push(HistoryItem::text("a".into()));
+        store.push(HistoryItem::text("b".into()));
+        let (pushed, _) = store.push(HistoryItem::rich("a".into(), Some("<b>a</b>".into())));
+        assert!(pushed, "richer flavor captures over the plain entry");
+        assert_eq!(store.items.len(), 2, "no duplicate entry");
+        let rich = store
+            .items
+            .iter()
+            .find(|i| i.content == "a")
+            .unwrap();
+        assert_eq!(rich.html.as_deref(), Some("<b>a</b>"));
+    }
+
+    #[test]
+    fn html_bearing_capture_replaces_a_newest_entry_in_place() {
+        let mut store = state();
+        store.push(HistoryItem::text("a".into()));
+        let (pushed, _) = store.push(HistoryItem::rich("a".into(), Some("<b>a</b>".into())));
+        assert!(pushed);
+        assert_eq!(store.items.len(), 1);
+        assert!(store.items.front().unwrap().html.is_some());
+    }
+
+    #[test]
+    fn plain_recapture_of_an_html_entry_is_a_noop_that_keeps_the_flavor() {
+        let mut store = state();
+        store.push(HistoryItem::rich("a".into(), Some("<b>a</b>".into())));
+        let (pushed, _) = store.push(HistoryItem::text("a".into()));
+        assert!(!pushed, "plain re-copy of the richest entry captures nothing");
+        assert_eq!(store.items.len(), 1);
+        assert_eq!(store.items.front().unwrap().html.as_deref(), Some("<b>a</b>"));
+    }
+
+    #[test]
+    fn html_flavor_round_trips_through_the_persisted_form() {
+        let item = HistoryItem::rich("a".into(), Some("<b>a</b>".into()));
+        let json = serde_json::to_string(&PersistedItem::from(&item)).unwrap();
+        assert_eq!(json, r#"{"text":"a","html":"<b>a</b>"}"#);
+        let restored: HistoryItem = serde_json::from_str::<PersistedItem>(&json).unwrap().into();
+        assert_eq!(restored.content, "a");
+        assert_eq!(restored.html.as_deref(), Some("<b>a</b>"));
+    }
+
+    #[test]
+    fn legacy_plain_string_stores_still_load_as_text() {
+        let restored: HistoryItem = serde_json::from_str::<PersistedItem>("\"a\"")
+            .unwrap()
+            .into();
+        assert_eq!(restored.kind, ItemKind::Text);
+        assert!(restored.html.is_none());
+        // Plain text stays a plain string on disk.
+        let plain = HistoryItem::text("a".into());
+        assert_eq!(
+            serde_json::to_string(&PersistedItem::from(&plain)).unwrap(),
+            "\"a\""
+        );
     }
 }

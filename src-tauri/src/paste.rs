@@ -120,12 +120,23 @@ fn write_selected_item(app: &tauri::AppHandle<tauri::Wry>, item: &HistoryItem) {
     match &item.kind {
         crate::state::ItemKind::Text => {
             state.mark_self_paste(&item.content);
-            app.clipboard()
-                .write_text(item.content.clone())
-                .map_err(|e| {
-                    log::error!("failed to write clipboard: {e}");
-                })
-                .ok();
+            let result = match &item.html {
+                // Rich paste-back: write the text/html flavor beside the
+                // plain text in one operation so rich-text targets keep
+                // the formatting (the arboard write sets the plain flavor
+                // as the alt text on every platform).
+                Some(html) => write_rich_clipboard(&item.content, html).or_else(|e| {
+                    log::warn!("rich clipboard write failed ({e}); falling back to plain text");
+                    app.clipboard().write_text(item.content.clone()).ok().ok_or_else(|| "plain fallback failed".into())
+                }),
+                None => match app.clipboard().write_text(item.content.clone()) {
+                    Ok(()) => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                },
+            };
+            if let Err(e) = result {
+                log::error!("failed to write clipboard: {e}");
+            }
         }
         crate::state::ItemKind::Image { file, .. } => {
             let Some(path) = state.image_path(file) else {
@@ -147,6 +158,16 @@ fn write_selected_item(app: &tauri::AppHandle<tauri::Wry>, item: &HistoryItem) {
             });
         }
     }
+}
+
+/// Writes a text/html + plain-text pair in one operation (macOS: set both
+/// pasteboard flavors; Windows: CF_UNICODETEXT plus the "HTML Format"
+/// registered format; Linux: the text/html MIME beside plain text). Used
+/// for paste-back of HTML-flavored captures.
+fn write_rich_clipboard(text: &str, html: &str) -> Result<(), String> {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_html(html, Some(text)))
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "macos")]

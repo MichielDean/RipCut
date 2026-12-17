@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::state::AppState;
+use crate::state::{AppState, HistoryItem};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
 
@@ -92,6 +92,12 @@ pub(crate) fn gate_note(gate: &mut Option<PasteboardAccess>, access: PasteboardA
 pub trait ClipSource {
     fn read_text(&mut self) -> Result<String, String>;
     fn read_image(&mut self) -> Result<RawImage, String>;
+    /// The rich clipboard flavor (text/html) alongside the plain text, when
+    /// present. None keeps the capture plain; platforms without an HTML
+    /// flavor degrade naturally to plain-text capture.
+    fn read_html(&mut self) -> Option<String> {
+        None
+    }
     /// Raw pasteboard flavors (arboard reads only public.tiff; other
     /// flavors like public.png or legacy NeXT TIFF are read here).
     /// Returns None when the platform has no raw fallback.
@@ -109,11 +115,19 @@ pub trait ClipSource {
 /// Production adapter: tauri clipboard plugin + macOS raw pasteboard reads.
 pub struct TauriClip {
     app: AppHandle,
+    /// arboard handle for the rich flavor (text/html). The clipboard plugin
+    /// does not expose HTML reads, so this dedicated handle covers them on
+    /// every platform (macOS public.html, Windows "HTML Format", Linux
+    /// text/html). Created lazily; None until a clipboard session exists.
+    html_board: Option<arboard::Clipboard>,
 }
 
 impl TauriClip {
     pub fn new(app: AppHandle) -> Self {
-        Self { app }
+        Self {
+            app,
+            html_board: arboard::Clipboard::new().ok(),
+        }
     }
 }
 
@@ -121,6 +135,19 @@ impl ClipSource for TauriClip {
     fn read_text(&mut self) -> Result<String, String> {
         use tauri_plugin_clipboard_manager::ClipboardExt;
         self.app.clipboard().read_text().map_err(|e| e.to_string())
+    }
+
+    fn read_html(&mut self) -> Option<String> {
+        // arboard opens the clipboard per operation (its own docs: it
+        // "only truly opens the clipboard during each operation"), so a
+        // dedicated handle coexists with the plugin's long-lived one.
+        if self.html_board.is_none() {
+            self.html_board = arboard::Clipboard::new().ok();
+        }
+        let board = self.html_board.as_mut()?;
+        let html = board.get().html().ok()?;
+        let html = html.trim().to_string();
+        (!html.is_empty()).then_some(html)
     }
 
     fn read_image(&mut self) -> Result<RawImage, String> {
@@ -216,6 +243,18 @@ impl<C: ClipSource> Watcher<C> {
         let _ = clip.gate_image_attempts(gate);
     }
 
+    /// The clipboard signature of one poll: the trimmed text; an HTML
+    /// flavor is appended after a separator so a richer flavor landing on
+    /// an unchanged plain text still counts as a change (the plain-text
+    /// re-copy path then lets the store's richer-flavor rule upgrade the
+    /// existing entry).
+    fn signature(text: &str, html: &Option<String>) -> String {
+        match html {
+            Some(html) => format!("{text}\u{1}{html}"),
+            None => text.to_string(),
+        }
+    }
+
     /// Poll the clipboard once and capture a changed entry, deduplicating
     /// by content (text by itself, images by their pixel hash). Self-paste
     /// of this app's own clips is skipped for both kinds. `on_capture`
@@ -225,18 +264,23 @@ impl<C: ClipSource> Watcher<C> {
         match self.clip.read_text() {
             Ok(current) => {
                 let text = current.trim().to_string();
-                let changed = self.last.as_ref() != Some(&text);
+                let html = self.clip.read_html();
+                let changed = self.last.as_ref() != Some(&Self::signature(&text, &html));
                 if changed {
                     log::debug!("watcher read: {} bytes", text.len());
                     if !state.is_recent_self_paste(&text)
                         && !text.trim().is_empty()
-                        && state.push_history(text.clone())
+                        && state.push_item(HistoryItem::rich(text.clone(), html.clone()))
                     {
-                        log::info!("captured clip ({} bytes)", text.len());
+                        log::info!(
+                            "captured clip ({} bytes){}",
+                            text.len(),
+                            if html.is_some() { " with html flavor" } else { "" }
+                        );
                         on_capture();
                     }
                 }
-                self.last = Some(text);
+                self.last = Some(Self::signature(&text, &html));
                 Tick::Sleep
             }
             Err(text_error) => {
@@ -330,11 +374,16 @@ mod tests {
     struct MockClip {
         texts: VecDeque<Result<String, String>>,
         images: VecDeque<Result<RawImage, String>>,
+        html: OptionDeque,
         raw: Option<RawImage>,
         image_reads: usize,
         raw_reads: usize,
         gate_denied: bool,
     }
+
+    /// HTML flavors to hand back per poll; None after the queue runs dry
+    /// means a plain clipboard.
+    type OptionDeque = VecDeque<Option<String>>;
 
     impl MockClip {
         /// Queue one text per poll; further polls read empty text.
@@ -342,6 +391,7 @@ mod tests {
             Self {
                 texts: reads.into(),
                 images: VecDeque::new(),
+                html: VecDeque::new(),
                 raw: None,
                 image_reads: 0,
                 raw_reads: 0,
@@ -351,6 +401,13 @@ mod tests {
 
         fn with_raw(mut self, raw: Option<RawImage>) -> Self {
             self.raw = raw;
+            self
+        }
+
+        /// Queue the html flavor of the first poll (drained to None
+        /// afterwards, like a rich clipboard going plain).
+        fn with_html(mut self, html: Option<&str>) -> Self {
+            self.html.push_back(html.map(str::to_owned));
             self
         }
 
@@ -378,6 +435,10 @@ mod tests {
             self.images
                 .pop_front()
                 .unwrap_or_else(|| Err("no image on the clipboard".into()))
+        }
+
+        fn read_html(&mut self) -> Option<String> {
+            self.html.pop_front().flatten()
         }
 
         fn read_raw_image(&mut self) -> Option<RawImage> {
@@ -413,6 +474,102 @@ mod tests {
         let contents: Vec<&str> = items.iter().map(|i| i.content.as_str()).collect();
         assert_eq!(contents, vec!["b", "a"], "repeated text captured once");
         assert_eq!(captured.get(), 2);
+    }
+
+    #[test]
+    fn html_flavor_is_captured_alongside_the_plain_text() {
+        let state = state();
+        let mut watcher = Watcher::new(
+            MockClip::text(vec![Ok("a".into())]).with_html(Some("<b>a</b>")),
+        );
+        let captured = std::cell::Cell::new(0);
+        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+
+        let items = state.view_items_of(Store::History);
+        assert_eq!(captured.get(), 1);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].content, "a");
+        assert_eq!(items[0].html.as_deref(), Some("<b>a</b>"), "rich flavor kept");
+    }
+
+    #[test]
+    fn html_bearing_recapture_replaces_the_plain_entry_instead_of_duplicating() {
+        let state = state();
+        // First capture plain (e.g. from a terminal), then the same plain
+        // text copied again with an html flavor present (e.g. a browser).
+        let mut watcher = Watcher::new(
+            MockClip::text(vec![Ok("a".into()), Ok("a".into())])
+                .with_html(None)
+                .with_html(Some("<b>a</b>")),
+        );
+        let captured = std::cell::Cell::new(0);
+        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+
+        let items = state.view_items_of(Store::History);
+        assert_eq!(items.len(), 1, "richer flavor upgraded, not duplicated");
+        assert_eq!(items[0].content, "a");
+        assert_eq!(items[0].html.as_deref(), Some("<b>a</b>"));
+        assert_eq!(captured.get(), 2);
+    }
+
+    #[test]
+    fn plain_recapture_keeps_the_rich_flavor_of_the_entry() {
+        let state = state();
+        let mut watcher = Watcher::new(
+            MockClip::text(vec![Ok("a".into()), Ok("a".into())])
+                .with_html(Some("<b>a</b>"))
+                .with_html(None),
+        );
+        let captured = std::cell::Cell::new(0);
+        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+
+        let items = state.view_items_of(Store::History);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].html.as_deref(), Some("<b>a</b>"), "rich flavor survives");
+        assert_eq!(captured.get(), 1, "plain re-copy of the richest entry is a no-op");
+    }
+
+    #[test]
+    fn html_only_change_on_the_same_text_is_seen_as_a_change() {
+        // The signature carries the html flavor: a richer flavor landing
+        // while the plain text never changes still reaches the store.
+        let state = state();
+        let mut watcher = Watcher::new(
+            MockClip::text(vec![Ok("a".into()), Ok("a".into())])
+                .with_html(None)
+                .with_html(Some("<b>a</b>")),
+        );
+        let captured = std::cell::Cell::new(0);
+        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+        watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+
+        assert_eq!(captured.get(), 2, "html landing captured");
+        let items = state.view_items_of(Store::History);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].html.is_some());
+    }
+
+    #[test]
+    fn image_capture_path_is_unchanged_by_html_reads() {
+        let dir = std::env::temp_dir().join(format!("ripcut-html-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = state();
+        state.configure(crate::state::testutil::images(&dir));
+        let mut watcher = Watcher::new(MockClip::text(vec![Err("image only".into())]).with_raw(None));
+        watcher
+            .clip
+            .images
+            .push_back(Ok(MockClip::ok_image(crate::state::testutil::fake_rgba())));
+
+        let captured = std::cell::Cell::new(0);
+        let tick = watcher.poll_one(&state, &mut || captured.set(captured.get() + 1));
+
+        assert_eq!(tick, Tick::Sleep);
+        assert_eq!(captured.get(), 1);
+        assert_eq!(state.view_items_of(Store::History).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
