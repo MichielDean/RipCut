@@ -2,6 +2,11 @@
 # update any open PR branch that is behind main but has no conflicts, so
 # auto-merge PRs stay current instead of sitting stale until manual updates.
 # Conflicted branches are left alone (GitHub still reports the conflict).
+# The push uses ACTIONS_PUSH_TOKEN (a PAT, not the Actions token) because
+# pushes made with github.token never trigger downstream workflows — the
+# pipeline required checks must re-run on the updated branch for auto-merge
+# to proceed. Fork-head PRs are fine; the merge commit is authored by the
+# token's account.
 name: auto-update-branches
 
 on:
@@ -10,10 +15,10 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
+  pull-requests: read
 
 concurrency:
-  group: auto-update-branches
+  group: auto-update-branches-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -22,16 +27,30 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # each updated PR branch triggers a pipeline run via its push event,
-      # so required checks re-run on the current tree
-      - run: |
-          gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number,headRefName,mergeStateStatus --limit 100 \
-            | jq -c '.[]
-                | select(.mergeStateStatus == "BEHIND" or .mergeStateStatus == "BLOCKED")' \
-              | while read -r pr; do
-                  echo "updating PR $(echo "$pr" | jq .number)"
-                  gh pr update-branch --repo "$GITHUB_REPOSITORY" "$(echo "$pr" | jq .number)" \
-                    || echo "skip: update failed for $(echo "$pr" | jq .number)"
+      - name: update PR branches behind main
+        run: |
+          set -euo pipefail
+          gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number \
+            --limit 100 --jq '.[].number' \
+            | while read -r num; do
+                # mergeStateStatus is computed lazily by GitHub and can be
+                # reported as UNKNOWN right after the triggering push; poll
+                # briefly until a real status lands
+                status=""
+                for _ in 1 2 3 4 5; do
+                  status=$(gh pr view "$num" --repo "$GITHUB_REPOSITORY" --json mergeStateStatus --jq .mergeStateStatus)
+                  [ "$status" != "UNKNOWN" ] && break
+                  sleep 3
                 done
+                if [ "$status" != "BEHIND" ]; then echo "PR $num: $status, skipping"; continue; fi
+                echo "updating PR $num (behind main)"
+                if gh pr update-branch --repo "$GITHUB_REPOSITORY" "$num"; then
+                  echo "ok: PR $num updated"
+                else
+                  # expected races: PR merged/closed or conflicted between
+                  # listing and the update call; log and carry on
+                  echo "skip: update-branch failed for PR $num"
+                fi
+              done
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
