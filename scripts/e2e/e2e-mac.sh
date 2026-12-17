@@ -271,6 +271,10 @@ start_target() {
     return 1
   fi
   export E2E_TARGET_OUT="$WORK/tkbuffer.txt"
+  # macOS runners: Terminal re-activates itself every few hundred ms; the
+  # target keeps its own frontmost so the app's paste-address snapshot
+  # reads its true user-model target (hands off to the bezel while open)
+  export E2E_TARGET_FRONTMOST="keep"
   "$PYX" "$REPO_ROOT/scripts/e2e/mirror-target.py" >>"$WORK/target.log" 2>&1 &
   PY_TARGET_PID=$!
   # primary readiness signal is the target's own startup mirror: the script
