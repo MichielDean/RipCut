@@ -141,6 +141,10 @@ wait_for() { # wait_for <seconds> <function-name...> — retry until it exits 0
 
 app_ready() { [[ -s "$SETTINGS" ]]; }
 
+_roundtrip_readback() { # _roundtrip_readback <wanted> — target buffer holds it
+  [[ "$(readback_target)" == "$1" ]]
+}
+
 wait_front_text() { # bounded poll until the newest history item is the given text
   local text="$1" timeout="${2:-$APP_TIMEOUT}"
   local deadline=$((SECONDS + timeout))
@@ -165,6 +169,20 @@ chord_open() {
 }
 
 bezel_active_name() { xdotool getactivewindow getwindowname 2>/dev/null; }
+
+# chord_open then wait for the bezel to actually take focus: on a loaded
+# runner the chord can take seconds to reach the still-launching webview,
+# and every later bezel key lands in the still-focused mirror target
+# until focus moves — poll instead of sampling after a fixed sleep
+wait_bezel_focus() { # wait_bezel_focus [timeout=10]
+  local timeout="${1:-10}" i
+  for i in {1..20}; do
+    [[ "$(bezel_active_name)" == "RipCut" ]] && return 0
+    (( i >= timeout * 2 )) && return 1
+    sleep 0.5
+  done
+  return 1
+}
 
 # ── paste target (real foreground app: a Tk text window) ────────────
 TARGET_PY="$WORK/paste-target.py"
@@ -319,7 +337,7 @@ scenario_bezel_open() {
   local before after
   focus_target
   chord_open
-  sleep 1.2
+  wait_bezel_focus 10 || true
   before="$(bezel_active_name)"
   shot "bezel-open.png"
   if [[ "$before" == "RipCut" ]]; then
@@ -415,11 +433,13 @@ print(item if isinstance(item, str) else "")' 2>/dev/null)"
     xdotool key Escape 2>/dev/null; return 0
   fi
   chord_open
-  sleep 0.8
+  wait_bezel_focus 10 || true
   xdotool key 1      # jump to position 1: the pre-trip copy is now front
   sleep 0.5
   xdotool key Return
-  sleep 2.5
+  # poll for the paste effect instead of a fixed settle: the deadline
+  # absorbs slow paste delivery; the verdict below stays the sole reporter
+  wait_for 10 _roundtrip_readback "$expected_text" || true
   local got clip
   got="$(readback_target)"
   clip="$(clip_read_text)"
