@@ -436,11 +436,7 @@ scenario_bezel_open() {
   else
     record "bezel-open" fail "frontmost after chord was '$front' (wanted the app); check the CGEventTap saw the chord (ripcut-tap.log)" "bezel-open.png"
   fi
-  chord_release   # release-to-paste lands item 0 in TextEdit (scratch here)
-  # wait until the paste lands in the target (front item content) so the
-  # next scenario's reset starts from a settled buffer; timeout falls
-  # through to the next scenario's own reset
-  wait_for 3 _target_is "$(store_front_text)" || true
+  ae -e 'key code 53' >/dev/null 2>&1; sleep 0.3   # close the bezel; no paste claimed
 }
 
 scenario_walk() {
@@ -461,9 +457,11 @@ key down shift
 keystroke "v"
 delay 0.7
 key code 123
-delay 0.3
+delay 0.4
+key code 36
+delay 0.4
 key up command
-key up shift'  # chord, one prev step, release — one round-trip
+key up shift'  # chord, one prev step, Enter-paste (the webview flow)
   # the paste lands on the chord release: poll for the exact expected item
   if [[ -n "$expected1" ]]; then
     wait_for 10 _target_is "$expected1" || true
@@ -546,7 +544,7 @@ if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
   chord_hold
   wait_for 5 front_is_ripcut || true
   tap_arrows 1   # step to position 1: the pre-trip copy is now front
-  chord_release  # release-to-paste: the tap-translated Cmd keyup pastes
+  tap_enter      # paste the selection (webview flow; the release cannot route synthetically)
   # poll for the paste effect; a settled readback is the verdict input —
   # there is no fallback paste: if the app's own paste never lands, the
   # scenario fails below with what it actually observed
