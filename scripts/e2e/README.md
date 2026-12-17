@@ -21,11 +21,6 @@ Scenarios run in a fixed order (same on every OS):
 | 7 | self-paste-guard (app paste is not re-captured) | clipboard + readback + unchanged `stores.json` ordering |
 | 8 | image-capture (PNG in clipboard → persisted) | `stores.json` image entry + `images/<hash>.png` |
 
-CI runs one driver per runner (`pipeline.yml` job `e2e`, matrix
-ubuntu/windows/macos; windows runs its complete chain, linux and macos
-the core gate by default), uploads `e2e-<os>` with `e2e-result.json` plus
-screenshots, and the `report` job renders a per-scenario table in the run
-summary.
 
 ## Running locally (Linux)
 

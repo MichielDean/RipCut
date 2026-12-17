@@ -166,8 +166,7 @@ jobs:
           chmod +x src-tauri/target/release/ripcut
       - name: run full-chain e2e (linux)
         if: runner.os == 'Linux'
-        env:
-          E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
+        # linux always runs the full chain (the driver has no mode split)
         run: scripts/e2e/e2e-linux.sh
       - name: run full-chain e2e (windows)
         if: runner.os == 'Windows'
