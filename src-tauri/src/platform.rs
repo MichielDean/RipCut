@@ -71,7 +71,7 @@ pub fn current_platform() -> &'static str {
 // search path.
 
 #[cfg(target_os = "macos")]
-static LAST_FRONT_PID: std::sync::Mutex<Option<libc::pid_t>> = std::sync::Mutex::new(None);
+static LAST_FRONT_PID: std::sync::Mutex<Option<i32>> = std::sync::Mutex::new(None);
 
 /// Snapshot the current frontmost application's pid (bezel-open, before
 /// the bezel takes focus).
@@ -107,9 +107,8 @@ pub fn mac_reactivate_frontmost() -> bool {
     let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         objc2_app_kit::NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
             .map(|app| {
-                app.activateWithOptions(
-                    objc2_app_kit::NSApplicationActivationOptions::NSApplicationActivateIgnoringOtherApps,
-                )
+                #[allow(deprecated)] // ignoringOtherApps is a no-op on macOS 14; the plain activation still works
+                app.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::ActivateIgnoringOtherApps)
             })
             .unwrap_or(false)
     }))
