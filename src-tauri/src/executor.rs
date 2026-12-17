@@ -59,6 +59,20 @@ pub(crate) fn dispatch_key(app: &AppHandle<tauri::Wry>, event: KeyEvent) {
         return;
     };
     let bezel_visible = bezel_visible(app);
+    // macOS single-owner key rule (mirrors the Windows daemon rule): the
+    // bezel takes focus when it opens, so its webview owns bezel keys while
+    // it is visible; the tap stream keeps the modifier chord (press arms
+    // nothing here — the registered main hotkey does — and the modifier
+    // release is the chord release) but stops re-delivering pressed keys
+    // the focused webview already dispatched. Without this, one hardware
+    // Left arrives from both the tap and the webview.
+    #[cfg(target_os = "macos")]
+    if bezel_visible
+        && is_press
+        && !matches!(code, keyrouter::Key::Modifier(_))
+    {
+        return;
+    }
     let searching = bezel_visible && app.state::<AppState>().view().searching;
     run_locked(app, |core| {
         // The chord uses-ctrl fact is a run-time settings value; refresh it
@@ -322,7 +336,22 @@ fn key_from_webview(input: &BezelKeyInput) -> Option<keyrouter::Key> {
         return Some(Key::Modifier(Modifier::Other));
     }
     if input.ctrl || input.meta || input.alt {
-        return None;
+        // The mac chord holds Cmd+Shift while the bezel is focused, so the
+        // webview receives the chord-dressed command keys (ArrowLeft etc.)
+        // that ARE bezel commands; only characters keep the modifier drop
+        // (Cmd+Shift+<char> is a shortcut, never bezel text). Digits pass
+        // chord-dressed too: the jump grammar (Cmd+Shift+<digit>) is a
+        // command, not text.
+        let named = matches!(
+            input.key.as_str(),
+            "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Tab" | "Enter"
+                | "Escape" | "Backspace" | "Delete" | " "
+        );
+        let digit = input.key.len() == 1
+            && input.key.chars().next().is_some_and(|c| c.is_ascii_digit());
+        if !named && !digit {
+            return None;
+        }
     }
     let mut chars = input.key.chars();
     let (c, rest) = (chars.next()?, chars.next());

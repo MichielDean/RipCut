@@ -217,40 +217,16 @@ keystroke "v"
 delay 0.7'
 }
 
-chord_release() { # release-to-paste is the app's own flow
+chord_release() { # release-to-paste is the app's own flow (tap-translated
+  # Cmd keyup now routes through the core: Modifier release on an armed
+  # chord = RequestPaste)
   fast 'key up command
 key up shift'
   sleep 0.5
 }
-helper_release() { # CI-only: the tap never hears synthetic release events; the
-  # app's --e2e-watch-release watcher dispatches the same paste handler
-  touch "$(dirname "$SETTINGS")/e2e-release"
-  sleep 1.5
-}
 step_prev() { # the registered prev hotkey: plugin-delivered, proven channel
   fast 'key code 123 using {control down, shift down}
 delay 0.6'
-}
-readback_or_simulated_paste() { # if the app's own (trust-gated) paste never
-  # landed in the target, the trusted runner shell sends the final Cmd+V —
-  # process-targeted into the Tk target (no foreground dependency) — and
-  # the fallback stays visible in the artifact logs
-  local got
-  got="$(readback_target)"
-  if [[ -z "$got" ]]; then
-    focus_target
-    echo "fallback: process-targeted cmd+v at $(date +%H:%M:%S)" >>"$OUT/logs/fallback.log" 2>&1 || true
-    # defensive modifier clear: stale shift/cmd state turns the paste into
-    # the app's own hotkey instead of a paste (seen in CI logs)
-    fast 'key up command
-key up shift'
-    osascript -e 'tell application "System Events" to tell (first process whose name contains "ython") to keystroke "v" using {command down}' >>"$OUT/logs/fallback.log" 2>&1 || true
-    sleep 1.5
-    got="$(readback_target)"
-    printf '%s' "$got"
-    return 0
-  fi
-  printf '%s' "$got"
 }
 
 tap_arrows() { # tap LEFT n times in the focused bezel
@@ -397,8 +373,10 @@ start_app() {
   rm -f "$STORE"
   rm -f "$APP_DATA/ripcut-tap.log"
   rm -f "$WORK/app-stdout.log"
-  # harness reads stores.json directly: keep it plaintext for this run
-  RIPCUT_DISABLE_ENCRYPTION=1 "$APP" --e2e-watch-release >> "$WORK/app-stdout.log" 2>&1 &
+  # harness reads stores.json directly: keep it plaintext for this run.
+  # No --e2e-watch-release: the tap's translated Cmd keyup is the real
+  # chord release now.
+  RIPCUT_DISABLE_ENCRYPTION=1 "$APP" >> "$WORK/app-stdout.log" 2>&1 &
   APP_PID=$!
   settings_ready() { [[ -s "$SETTINGS" ]]; }
   wait_for "$APP_TIMEOUT" settings_ready \
@@ -462,17 +440,16 @@ scenario_bezel_open() {
 scenario_walk() {
   focus_target
   reset_target
-  # CGEventTap (worker) and the focused webview may BOTH step on one Left
-  # tap — the acceptance window is the second or third persisted item.
-  local expected1 expected2
+  # the focused webview owns bezel keys (the tap no longer re-delivers
+  # them while the bezel is visible): one Left tap = exactly one step
+  local expected1
   expected1="$(store_items_json | python3 -c '
 import json, sys
 h = json.load(sys.stdin)
 if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
-  expected2="$(store_items_json | python3 -c '
-import json, sys
-h = json.load(sys.stdin)
-if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
+  if [[ -z "$expected1" ]]; then
+    record "walk-prev-paste" fail "store lacks a second text item to step to"; return 0
+  fi
   fast 'key down command
 key down shift
 keystroke "v"
@@ -481,26 +458,22 @@ key code 123
 delay 0.3
 key up command
 key up shift'  # chord, one prev step, release — one round-trip
-  # the tap arrives when the paste lands, not when a sleep elapses: poll
-  # for either accepted value; the verdict check below stays the only
-  # failure reporter
+  # the paste lands on the chord release: poll for the exact expected item
   if [[ -n "$expected1" ]]; then
-    wait_for 8 _target_is "$expected1" "$expected2" || true
+    wait_for 10 _target_is "$expected1" || true
   fi
   local got
   got="$(readback_target)"
-  if [[ "$got" == "$expected1" || "$got" == "$expected2" ]]; then
-    record "walk-prev-paste" pass "stepped and pasted '$got' (acceptance window items[1..2]: '$expected1' | '$expected2')" "bezel-open.png"
+  if [[ -n "$got" && "$got" == "$expected1" ]]; then
+    record "walk-prev-paste" pass "stepped exactly once, pasted item 2: $got" "bezel-open.png"
   else
-    record "walk-prev-paste" fail "readback '${got:0:80}', wanted items[1..2] ('$expected1' | '$expected2')" "bezel-open.png"
+    record "walk-prev-paste" fail "readback '${got:0:80}', expected item 2 '$expected1'" "bezel-open.png"
   fi
   ae -e 'key code 53' >/dev/null 2>&1; sleep 0.3
 }
 
-# Query "ab" survives BOTH dispatch realities: typed once it is "ab",
-# typed twice (tap + focused webview both push a char) it is "aabb" — so
-# the capture-text seed contains "aabb" and matches either way. The store
-# must keep exactly one item containing "ab".
+# The search seed contains "ab" exactly once: the query typed into the
+# (now undressed) webview is "ab", single dispatch by construction.
 query_ab="ab"
 
 scenario_search_paste() {
@@ -518,26 +491,27 @@ for item in reversed(h):
     record "search-paste" fail 'no unambiguous "ab"-seeded item in the store'
     ae -e 'key code 53' >/dev/null 2>&1; return 0
   fi
+  # open + arm, toggle search (clears the paste arm; the tab goes to the
+  # webview chord-dressed and is a named command), then a SAFE release —
+  # the chord release must fire while no paste is armed
   fast 'key down command
 key down shift
 keystroke "v"
 delay 0.5
-keystroke tab
+key code 48
 delay 0.4
-keystroke "ab"
 key up command
 key up shift'
+  wait_for 5 _target_is "" || true  # target reset stays settled while search opens
   shot "bezel-search.png"  # bezel still open with the filtered view
-  helper_release  # release-pastes the selection (CI dispatch, same handler)
-  # poll for the paste effect; readback_or_simulated_paste below still
-  # owns the fallback dispatch and the failure verdict
-  [[ -n "$expected_text" ]] && wait_target_text "$expected_text" 8 || true
-  local got
-  got="$(readback_or_simulated_paste)"
-  if [[ "$got" == "$expected_text" ]]; then
+  # type the query bare: the chord is up, so characters reach the webview
+  # undressed and land in the search field
+  fast 'keystroke "ab"'
+  tap_enter
+  if wait_target_text "$expected_text" 8; then
     record "search-paste" pass "query filtered and pasted '$expected_text'" "bezel-search.png"
   else
-    record "search-paste" fail "readback '${got:0:80}', expected the filtered match '$expected_text'" "bezel-search.png"
+    record "search-paste" fail "readback '$(printf '%.80s' "$(readback_target)")', expected the filtered match '$expected_text'" "bezel-search.png"
   fi
   ae -e 'key code 53' >/dev/null 2>&1; sleep 0.3
 }
@@ -564,15 +538,15 @@ if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
     ae -e 'key code 53' >/dev/null 2>&1; return 0
   fi
   chord_hold
-  sleep 0.6
+  wait_for 5 front_is_ripcut || true
   tap_arrows 1   # step to position 1: the pre-trip copy is now front
-  sleep 0.4
-  helper_release  # release-pastes the selection (CI dispatch, same handler)
-  # poll for the paste effect; readback_or_simulated_paste below still
-  # owns the fallback dispatch and the failure verdict
-  [[ -n "$expected_text" ]] && wait_target_text "$expected_text" 8 || true
+  chord_release  # release-to-paste: the tap-translated Cmd keyup pastes
+  # poll for the paste effect; a settled readback is the verdict input —
+  # there is no fallback paste: if the app's own paste never lands, the
+  # scenario fails below with what it actually observed
+  [[ -n "$expected_text" ]] && wait_target_text "$expected_text" 10 || true
   local got clip
-  got="$(readback_or_simulated_paste)"
+  got="$(readback_target)"
   clip="$(clip_read_text)"
   if [[ "$got" == "$expected_text" && "$clip" == "$expected_text" ]]; then
     record "paste-back-roundtrip" pass "bezel item '$expected_text' written to the pasteboard (buffer held pre-trip text before) and read back from TextEdit"
@@ -671,28 +645,33 @@ scenario_self_paste_guard() {
   wait_front_text "e2e-selfp-d" 30 || { record "self-paste-guard" fail "setup: d never captured (front=$(store_front_text))"; return 0; }
   focus_target
   reset_target   # fresh, empty buffer
+  # one chord round-trip: open (arm), step back twice (webview-owned Left,
+  # chord-dressed named command), Enter pastes + disarms + hides, releases
+  # land on a disarmed core (no paste)
   fast 'key down command
 key down shift
 keystroke "v"
 delay 0.7
-key code 123 using {control down, shift down}
+key code 123
 delay 0.4
-key code 123 using {control down, shift down}
+key code 123
+delay 0.4
+key code 36
+delay 0.4
 key up command
-key up shift'  # chord + 2 prev steps, one round-trip
-  helper_release   # release-pastes the selection (CI dispatch, same handler)
-  helper_release   # release-pastes the selection (CI dispatch, same handler)
+key up shift'
   # compute the expected item from the store, then poll for the paste
-  # effect; readback_or_simulated_paste below owns the fallback verdict
   local dup expected_text
   expected_text="$(store_items_json | python3 -c '
 import json, sys
 h = json.load(sys.stdin)
 if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
-  [[ -z "$expected_text" ]] || wait_target_text "$expected_text" 8
-  # store reads in the same order the fixed sleep preserved: the store
-  # decided before any readback copy pollutes the watcher, then the
-  # pasteboard, then the foreground proof
+  [[ -z "$expected_text" ]] || wait_target_text "$expected_text" 10
+  # the app's documented self-paste guard window must fully elapse before
+  # the capture assertion is read (an absence of effect cannot be polled)
+  sleep 2
+  # store reads in a fixed order: store first (before any readback copy
+  # pollutes anything), then the pasteboard, then the foreground proof
   local clip front
   clip="$(clip_read_text)"
   front="$(store_front_text)"
@@ -700,7 +679,7 @@ if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
   dup="$(store_items_json | python3 -c "import json,sys;h=json.load(sys.stdin);print(h.count(\"$expected_text\"))" 2>/dev/null)"
   # the foreground proof
   local got
-  got="$(readback_or_simulated_paste)"
+  got="$(readback_target)"
   if [[ "$clip" == "$expected_text" && "$got" == "$expected_text" && "$front" == "e2e-selfp-d" && "$dup" == "1" ]]; then
     record "self-paste-guard" pass "pasted '$expected_text' into TextEdit; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)"
   else
