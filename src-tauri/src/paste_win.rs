@@ -101,10 +101,10 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
     // bridge thread has no message loop, so the per-thread key-state
     // table GetKeyboardState reads is stale (run 50255603054: it reported
     // shift up while the target recorded ShiftMask on every event).
-    let shift_held = unsafe {
-        GetAsyncKeyState(0x10) & 0x8000 != 0
-    };
-    fg_log(&format!("paste chord: shift_held={shift_held} (neutralized={shift_held})"));
+    let shift_held = unsafe { (GetAsyncKeyState(0x10) as u16) & 0x8000 != 0 };
+    fg_log(&format!(
+        "paste chord: shift_held={shift_held} (neutralized={shift_held})"
+    ));
     let mut events = Vec::with_capacity(if shift_held { 6 } else { 4 });
     if shift_held {
         events.push(make_key(VIRTUAL_KEY(0x10), true)); // VK_SHIFT up
