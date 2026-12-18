@@ -280,11 +280,11 @@ pub fn run_selftest() -> i32 {
     );
 
     // 8. exclusion rules: regex matching, process scoping, marker conventions
-    let rule = |pattern: &str, process: Option<&str>| crate::settings::ExclusionRule {
-        pattern: pattern.into(),
-        process: process.map(Into::into),
-    };
-    let rules = crate::exclusions::ExclusionRules::compile(&[rule("^b[0-9]{4}", None)]);
+    let rules =
+        crate::exclusions::ExclusionRules::compile(&[crate::settings::ExclusionRule::scoped(
+            "^b[0-9]{4}",
+            None,
+        )]);
     check!(
         "content regex rule matches",
         rules.matches("b1234", None),
@@ -295,7 +295,11 @@ pub fn run_selftest() -> i32 {
         !rules.matches("hello", None),
         "regex ^b[0-9]{4} on hello"
     );
-    let scoped = crate::exclusions::ExclusionRules::compile(&[rule("secret", Some("KeePassXC"))]);
+    let scoped =
+        crate::exclusions::ExclusionRules::compile(&[crate::settings::ExclusionRule::scoped(
+            "secret",
+            Some("KeePassXC"),
+        )]);
     check!(
         "process-scoped rule excludes its process",
         !scoped.matches("secret", None)

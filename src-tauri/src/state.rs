@@ -424,13 +424,7 @@ impl AppState {
     pub fn delete_selected(&self) -> StoreView {
         let active = self.active();
         if let Some(item) = self.search_selected_item() {
-            self.store_of(active).take_content(&item.content);
-            let file = match &item.kind {
-                ItemKind::Image { file, .. } => Some(file.clone()),
-                ItemKind::Text => None,
-            };
-            self.commit_mutation(file.into_iter().collect());
-            self.reclamp_selection();
+            self.remove_selected(active, &item);
         }
         self.view()
     }
@@ -450,15 +444,22 @@ impl AppState {
             }
         };
         if delete_after {
-            self.store_of(active).take_content(&item.content);
-            let file = match &item.kind {
-                ItemKind::Image { file, .. } => Some(file.clone()),
-                ItemKind::Text => None,
-            };
-            self.commit_mutation(file.into_iter().collect());
-            self.reclamp_selection();
+            self.remove_selected(active, &item);
         }
         path
+    }
+
+    /// Drop the selected item from its store, releasing an image-backed
+    /// entry's PNG through the reference-counted GC in commit_mutation,
+    /// and reclamp the selection onto the remaining matches.
+    fn remove_selected(&self, active: Store, item: &HistoryItem) {
+        self.store_of(active).take_content(&item.content);
+        let file = match &item.kind {
+            ItemKind::Image { file, .. } => Some(file.clone()),
+            ItemKind::Text => None,
+        };
+        self.commit_mutation(file.into_iter().collect());
+        self.reclamp_selection();
     }
 
     /// The item to paste: the selected (query-filtered) item of the active store.
@@ -558,6 +559,14 @@ mod tests {
 
     fn state() -> AppState {
         AppState::with_limits(5)
+    }
+
+    /// Item contents of a store, newest first.
+    fn contents(s: &AppState, store: Store) -> Vec<String> {
+        s.view_items_of(store)
+            .iter()
+            .map(|i| i.content.clone())
+            .collect()
     }
 
     #[test]
@@ -739,11 +748,7 @@ mod tests {
         let s2 = state();
         s2.configure(testutil::persist(&path));
         s2.load_persisted();
-        let restored: Vec<String> = s2
-            .view_items_of(Store::History)
-            .iter()
-            .map(|i| i.content.clone())
-            .collect();
+        let restored = contents(&s2, Store::History);
         assert_eq!(restored, vec!["auto"]);
         testutil::clean(&dir);
     }
@@ -764,17 +769,9 @@ mod tests {
         let s2 = state();
         s2.configure(testutil::persist(&path));
         s2.load_persisted();
-        let restored: Vec<String> = s2
-            .view_items_of(Store::History)
-            .iter()
-            .map(|i| i.content.clone())
-            .collect();
+        let restored = contents(&s2, Store::History);
         assert_eq!(restored, vec!["h2", "h1"]);
-        let favs: Vec<String> = s2
-            .view_items_of(Store::Favorites)
-            .iter()
-            .map(|i| i.content.clone())
-            .collect();
+        let favs = contents(&s2, Store::Favorites);
         assert_eq!(favs, vec!["fav1"]);
 
         testutil::clean(&dir);

@@ -112,16 +112,10 @@ pub fn default_rules() -> Vec<ExclusionRule> {
 mod tests {
     use super::*;
 
-    fn rule(pattern: &str, process: Option<&str>) -> ExclusionRule {
-        ExclusionRule {
-            pattern: pattern.into(),
-            process: process.map(Into::into),
-        }
-    }
-
     #[test]
     fn content_regex_matches_and_process_scope_gates() {
-        let rules = ExclusionRules::compile(&[rule("^\\b[0-9]{6}\\b$", Some("Vault"))]);
+        let rules =
+            ExclusionRules::compile(&[ExclusionRule::scoped("^\\b[0-9]{6}\\b$", Some("Vault"))]);
         assert!(rules.matches("123456", Some("Vault")));
         assert!(!rules.matches("123456", Some("1Password")));
         assert!(!rules.matches("123456", None));
@@ -131,7 +125,7 @@ mod tests {
 
     #[test]
     fn unscoped_regex_matches_every_process() {
-        let rules = ExclusionRules::compile(&[rule("password=", None)]);
+        let rules = ExclusionRules::compile(&[ExclusionRule::scoped("password=", None)]);
         assert!(rules.matches("password=hunter2", Some("Terminal")));
         assert!(rules.matches("password=hunter2", None));
         assert!(!rules.matches("hunter2", None));
@@ -139,7 +133,7 @@ mod tests {
 
     #[test]
     fn process_scoped_empty_pattern_excludes_every_content_from_the_process() {
-        let rules = ExclusionRules::compile(&[rule("", Some("KeePassXC"))]);
+        let rules = ExclusionRules::compile(&[ExclusionRule::scoped("", Some("KeePassXC"))]);
         assert!(rules.matches("ssh password", Some("KeePassXC")));
         assert!(rules.matches_process(Some("KeePassXC")));
         assert!(!rules.matches("ssh password", Some("Terminal")));
@@ -148,7 +142,7 @@ mod tests {
 
     #[test]
     fn invalid_pattern_degrades_to_literal_match() {
-        let rules = ExclusionRules::compile(&[rule("a(b(", None)]);
+        let rules = ExclusionRules::compile(&[ExclusionRule::scoped("a(b(", None)]);
         assert!(rules.matches("see a(b( here", None));
         assert!(rules.matches("the pattern is a(b(", None));
         assert!(!rules.matches("ab(", None));
