@@ -346,6 +346,8 @@ function Start-Target {
   # shared mirror target: a Tk window the app pastes into, whose buffer
   # mirrors itself to disk on every keystroke (read-back = plain file)
   $env:E2E_TARGET_OUT = Join-Path $work "tkbuffer.txt"
+  $env:E2E_TARGET_EV = Join-Path $work "tkevents.txt"
+  Remove-Item $env:E2E_TARGET_EV -Force -ErrorAction SilentlyContinue
   $targetScript = Join-Path $script:RepoRoot "scripts\e2e\mirror-target.py"
   $py = (Get-Command python -ErrorAction SilentlyContinue).Source
   if (-not $py) { throw "python not found (tk mirror target)" }
@@ -606,9 +608,12 @@ function Scenario-SelfPasteGuard {
   # protects against)
   if (-not (Wait-ReadbackEndsWith "e2e-selfp-b" 15)) {
     # print the app's own bridge log so a missed paste is diagnosable from
-    # the run log alone (which item, and what restore_and_send reported)
+    # the run log alone (which item, and what restore_and_send reported),
+    # then the target's own event log for what actually reached it
     $applog = Join-Path $appData "ripcut-debug.log"
-    if (Test-Path $applog) { Get-Content $applog -Tail 40 | ForEach-Object { Write-Host "applog: $_" } }
+    if (Test-Path $applog) { Get-Content $applog -Tail 20 | ForEach-Object { Write-Host "applog: $_" } }
+    $events = $env:E2E_TARGET_EV
+    if ((Test-Path $events)) { Get-Content $events -Tail 30 | ForEach-Object { Write-Host "target-event: $_" } }
     $tlog = Join-Path $work "target-stderr.log"
     if (Test-Path $tlog) { Get-Content $tlog -Tail 15 | ForEach-Object { Write-Host "target-stderr: $_" } }
     Record "self-paste-guard" $false "paste never landed in the mirror (readback='$(Invoke-Readback)')"; return
@@ -672,7 +677,7 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $out "logs") | Out-Null
     $applog = Join-Path $appData "ripcut-debug.log"
     if (Test-Path $applog) { Copy-Item $applog (Join-Path $out ("logs\ripcut-debug.log")) -Force }
-    foreach ($l in @("app-stdout.log", "app-stderr.log", "target-stdout.log", "target-stderr.log")) {
+    foreach ($l in @("app-stdout.log", "app-stderr.log", "target-stdout.log", "target-stderr.log", "tkevents.txt", "tkbuffer.txt")) {
       $p = Join-Path $work $l
       if (Test-Path $p) { Copy-Item $p (Join-Path $out ("logs\" + $l)) -Force }
     }
