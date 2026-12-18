@@ -43,8 +43,8 @@ pub fn capture_foreground() {
 
 pub fn restore_and_send_ctrl_v() -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
-        VIRTUAL_KEY, VK_CONTROL,
+        GetKeyboardState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, IsWindow, SetForegroundWindow,
@@ -91,16 +91,34 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
         },
     };
 
-    let events = [
-        make_key(VK_CONTROL, false),
-        make_key(VIRTUAL_KEY(0x56), false), // VK_V
-        make_key(VIRTUAL_KEY(0x56), true),
-        make_key(VK_CONTROL, true),
-    ];
+    // A still-held Shift must not ride along: targets paste on Ctrl+V
+    // alone, and with the chord's Shift down the target receives
+    // Ctrl+Shift+V, which most paste bindings reject — measured in the
+    // mirror target's event log (run 50253690585: phase-1 paste
+    // state=Control-only lands; state=Control+Shift is received and
+    // ignored). Release Shift for the chord and restore it after, so the
+    // user's held modifier state survives the paste.
+    let shift_held = unsafe {
+        let mut kbd = [0u8; 256];
+        GetKeyboardState(&mut kbd).is_ok() && (kbd[0x10] & 0x80) != 0
+    };
+    fg_log(&format!("paste chord: shift_held={shift_held} (neutralized={shift_held})"));
+    let mut events = Vec::with_capacity(if shift_held { 6 } else { 4 });
+    if shift_held {
+        events.push(make_key(VIRTUAL_KEY(0x10), true)); // VK_SHIFT up
+    }
+    events.push(make_key(VK_CONTROL, false));
+    events.push(make_key(VIRTUAL_KEY(0x56), false)); // VK_V
+    events.push(make_key(VIRTUAL_KEY(0x56), true));
+    events.push(make_key(VK_CONTROL, true));
+    if shift_held {
+        events.push(make_key(VIRTUAL_KEY(0x10), false)); // restore Shift
+    }
     let sent: u32 = unsafe { SendInput(&events, std::mem::size_of::<INPUT>() as i32) };
-    if sent != events.len() as u32 {
+    let expected = events.len() as u32;
+    if sent != expected {
         Err(format!(
-            "SendInput delivered {sent}/4 events ({}); input may be blocked (UIPI)",
+            "SendInput delivered {sent}/{expected} events ({}); input may be blocked (UIPI)",
             restored
         ))
     } else {
