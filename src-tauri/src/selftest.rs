@@ -161,10 +161,8 @@ pub fn run_selftest() -> i32 {
     // 6. delete, favorites, and save-to-Desktop flows (the ship-gate trio;
     //    the pure state model runs headless, no bezel window needed)
     {
-        let save_dir = std::env::temp_dir().join(format!(
-            "ripcut-selftest-save-{}",
-            std::process::id()
-        ));
+        let save_dir =
+            std::env::temp_dir().join(format!("ripcut-selftest-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&save_dir);
         std::fs::create_dir_all(&save_dir).unwrap();
         let flow = AppState::with_limits(50);
@@ -237,9 +235,10 @@ pub fn run_selftest() -> i32 {
         let saved = flow.save_selected_to_file(false);
         check!(
             "save writes a Desktop clipping file",
-            saved.map(|p| p.exists()
-                && p.extension().map(|e| e == "txt").unwrap_or(false)
-                && std::fs::read_to_string(&p).unwrap_or_default() == "newest")
+            saved
+                .map(|p| p.exists()
+                    && p.extension().map(|e| e == "txt").unwrap_or(false)
+                    && std::fs::read_to_string(&p).unwrap_or_default() == "newest")
                 .unwrap_or(false),
             "saved clip missing or wrong content"
         );
@@ -327,15 +326,13 @@ pub fn run_selftest() -> i32 {
     // (deterministic because the key is forced, never read from a real
     // keychain here).
     {
-        let dir = std::env::temp_dir().join(format!(
-            "ripcut-selftest-crypt-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("ripcut-selftest-crypt-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("stores.json");
         let mut key = [0u8; 32];
-        getrandom::getrandom(&mut key).unwrap();
+        getrandom::fill(&mut key).unwrap();
         crate::crypt::force_key(key);
 
         let store_state = AppState::with_limits(50);
@@ -388,7 +385,9 @@ pub fn run_selftest() -> i32 {
         corrupt_state.load_persisted();
         check!(
             "corrupted store starts fresh with a notice",
-            corrupt_state.view_items_of(crate::state::Store::History).is_empty()
+            corrupt_state
+                .view_items_of(crate::state::Store::History)
+                .is_empty()
                 && path.with_file_name("stores.json.corrupt").exists()
                 && corrupt_state.take_notice().is_some(),
             "corruption path did not degrade gracefully"

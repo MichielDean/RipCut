@@ -152,7 +152,7 @@ pub(crate) use crate::vk;
 // Enabled via RIPCT_INAPP_HOOK=1 (see keyhook::install).
 #[cfg(target_os = "windows")]
 pub mod inapp {
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetMessageW, SetWindowsHookExW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
@@ -191,13 +191,13 @@ pub mod inapp {
             let hook: HHOOK = SetWindowsHookExW(
                 WH_KEYBOARD_LL,
                 Some(callback),
-                windows::Win32::Foundation::HINSTANCE(instance.0),
+                Some(windows::Win32::Foundation::HINSTANCE(instance.0)),
                 0,
             )
             .expect("SetWindowsHookExW failed");
             let _ = hook;
             let mut message = MSG::default();
-            while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {}
+            while GetMessageW(&mut message, None, 0, 0).as_bool() {}
         }
     }
 }

@@ -178,7 +178,8 @@ impl Default for AppState {
 }
 
 impl AppState {
-    pub fn with_limits(history_limit: usize) -> Self {        Self {
+    pub fn with_limits(history_limit: usize) -> Self {
+        Self {
             history: Mutex::new(StoreState::new(history_limit.max(1))),
             favorites: Mutex::new(StoreState::new(history_limit.max(1))),
             active: Mutex::new(Store::History),
@@ -688,7 +689,7 @@ mod tests {
 
     fn force_fresh_key() -> [u8; 32] {
         let mut key = [0u8; 32];
-        getrandom::getrandom(&mut key).unwrap();
+        getrandom::fill(&mut key).unwrap();
         crate::crypt::force_key(key);
         key
     }
@@ -712,7 +713,10 @@ mod tests {
         s.push_history("secret clip".into());
         // html-flavored entries (text/html beside plain text) ride the same
         // encrypted envelope: content and rich flavor never hit disk in the clear
-        s.push_item(HistoryItem::rich("rich clip".into(), Some("<b>rich</b>".into())));
+        s.push_item(HistoryItem::rich(
+            "rich clip".into(),
+            Some("<b>rich</b>".into()),
+        ));
 
         let bytes = std::fs::read_to_string(&path).unwrap();
         assert!(bytes.contains(r#""enc":"aes-256-gcm""#), "envelope on disk");
@@ -724,7 +728,10 @@ mod tests {
         s2.configure(testutil::persist(&path));
         s2.load_persisted();
         assert_eq!(history_contents(&s2), vec!["rich clip", "secret clip"]);
-        assert_eq!(s2.view_items_of(Store::History)[0].html.as_deref(), Some("<b>rich</b>"));
+        assert_eq!(
+            s2.view_items_of(Store::History)[0].html.as_deref(),
+            Some("<b>rich</b>")
+        );
         assert!(s2.take_notice().is_none());
 
         testutil::clean(&dir);
@@ -746,7 +753,10 @@ mod tests {
         // migrated: items intact and the file is now the encrypted envelope
         assert_eq!(history_contents(&s), vec!["old text", "older"]);
         let after = std::fs::read_to_string(&path).unwrap();
-        assert!(after.contains(r#""enc":"aes-256-gcm""#), "migrated to envelope");
+        assert!(
+            after.contains(r#""enc":"aes-256-gcm""#),
+            "migrated to envelope"
+        );
         assert_ne!(after, legacy, "plaintext no longer on disk");
         assert!(s.take_notice().is_none(), "clean migration shows no notice");
         assert!(!dir.join("stores.json.tmp").exists(), "stale tmp removed");
@@ -771,7 +781,10 @@ mod tests {
         assert!(s.view_items_of(Store::History).is_empty());
         let notice = s.take_notice();
         assert!(notice.is_some(), "user-visible notice set");
-        assert!(dir.join("stores.json.corrupt").exists(), "corrupt backup kept");
+        assert!(
+            dir.join("stores.json.corrupt").exists(),
+            "corrupt backup kept"
+        );
 
         // the notice is one-shot and the fresh store persists over it
         assert!(s.take_notice().is_none());
@@ -792,14 +805,19 @@ mod tests {
         let s = state();
         s.configure(testutil::persist(&path));
         s.push_history("precious".into());
-        assert!(std::fs::read_to_string(&path).unwrap().contains(r#""enc":""#));
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains(r#""enc":""#));
         crate::crypt::reset_key_state();
         crate::crypt::force_unavailable();
 
         let s2 = state();
         s2.configure(testutil::persist(&path));
         s2.load_persisted();
-        assert!(s2.view_items_of(Store::History).is_empty(), "starts fresh while locked");
+        assert!(
+            s2.view_items_of(Store::History).is_empty(),
+            "starts fresh while locked"
+        );
         assert!(s2.take_notice().is_some(), "locked notice surfaced");
         assert!(!path.exists(), "file parked as .locked");
         let parked = dir.join("stores.json.locked");

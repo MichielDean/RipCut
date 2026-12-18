@@ -116,7 +116,7 @@ mod win_impl {
             let hook: HHOOK = SetWindowsHookExW(
                 WH_KEYBOARD_LL,
                 Some(callback),
-                windows::Win32::Foundation::HINSTANCE(hmod.0),
+                Some(windows::Win32::Foundation::HINSTANCE(hmod.0)),
                 0,
             )
             .unwrap_or_default();
@@ -127,7 +127,7 @@ mod win_impl {
             std::mem::forget(hook);
             let mut message = MSG::default();
             loop {
-                if !GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {
+                if !GetMessageW(&mut message, None, 0, 0).as_bool() {
                     break;
                 }
             }
