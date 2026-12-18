@@ -13,7 +13,6 @@
 
 mod capture;
 mod clippings;
-mod crypt;
 mod diag;
 mod imagestore;
 #[cfg(target_os = "windows")]
@@ -23,6 +22,7 @@ mod keyhook;
 #[path = "keyhook_macos.rs"]
 mod keyhook;
 mod store;
+mod storefile;
 
 mod events;
 mod exclusions;
@@ -312,18 +312,21 @@ fn configure_state(app: &tauri::App, settings: &settings::Settings) {
     state.set_limits(settings.history_limit);
     let shots_mode = shots_mode_requested();
     // Shots mode runs on deterministic sample content only: real
-    // stores stay untouched (nothing is loaded or persisted).
-    let persist_path = if shots_mode {
-        None
+    // stores stay untouched (nothing is loaded or persisted). The whole
+    // store-file round trip (encryption, migration, parking) lives in the
+    // storefile module; here it is only constructed.
+    let store_file = if shots_mode {
+        Some(storefile::StoreFile::unavailable())
     } else {
         settings::stores_path(&app_handle)
+            .map(|path| storefile::StoreFile::new(path, storefile::KeyringKeySource::new()))
     };
     state.configure(state::AppStatePaths {
-        persist_path: persist_path.clone(),
+        store_file,
         save_dir: Some(settings::clipping_dir()),
         images_dir: settings::images_path(&app_handle),
     });
-    if !shots_mode && persist_path.is_some() {
+    if !shots_mode {
         state.load_persisted();
     }
 }

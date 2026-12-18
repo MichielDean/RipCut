@@ -5,29 +5,18 @@
 
 pub(crate) use crate::store::lock;
 pub use crate::store::{HistoryItem, ItemKind, Store, StoreView};
-use crate::store::{PersistedItem, PersistedStores, StoreGuard, StoreState};
+use crate::store::{StoreGuard, StoreState};
+use crate::storefile::StoreFile;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 const DEFAULT_MAX_ITEMS: usize = 100;
-
-/// The parked sibling of the store file: `stores.json` keeps its full name
-/// and gains a suffix (`stores.json.corrupt`, `stores.json.locked`).
-fn parked_path(path: &std::path::Path, suffix: &str) -> PathBuf {
-    match path.file_name().map(|n| n.to_owned()) {
-        Some(name) => {
-            let mut parked = name.to_string_lossy().into_owned();
-            parked.push('.');
-            parked.push_str(suffix);
-            path.with_file_name(parked)
-        }
-        None => path.to_path_buf(),
-    }
-}
 #[derive(Debug, Default, Clone)]
 pub struct AppStatePaths {
-    /// stores.json location; None keeps persistence off (e.g. shots mode).
-    pub persist_path: Option<PathBuf>,
+    /// The persisted-store file handle; None keeps persistence off
+    /// (e.g. shots mode builds `StoreFile::unavailable` instead — pass
+    /// None here is equivalent).
+    pub store_file: Option<StoreFile>,
     /// Clipping save directory.
     pub save_dir: Option<PathBuf>,
     /// Directory holding captured PNGs (app data "images").
@@ -39,7 +28,32 @@ pub mod testutil {
     //! Shared test scaffolding: per-test temp dirs, state path builders, and
     //! one fake RGBA pattern for the image paths.
     use super::AppStatePaths;
+    use crate::storefile::testutil::FakeKey;
+    use crate::storefile::StoreFile;
     use std::path::{Path, PathBuf};
+
+    /// The store-file path builder: one deterministic fake key per path,
+    /// so every AppState instance pointing at the same file shares one
+    /// key by construction (the round trips depend on it).
+    pub fn persist(path: &Path) -> AppStatePaths {
+        persist_with(
+            path,
+            FakeKey::with(FakeKey::derived_from(&path.to_string_lossy())),
+        )
+    }
+
+    /// The store-file builder simulating an unavailable keychain: the same
+    /// file loads as parked and saves in plaintext.
+    pub fn persist_without_keys(path: &Path) -> AppStatePaths {
+        persist_with(path, FakeKey::gone())
+    }
+
+    fn persist_with(path: &Path, fake: FakeKey) -> AppStatePaths {
+        AppStatePaths {
+            store_file: Some(StoreFile::new(path.to_path_buf(), fake)),
+            ..Default::default()
+        }
+    }
 
     /// A fresh per-test temp dir keyed by label and process id; an existing
     /// tree is cleared so tests always start empty.
@@ -53,14 +67,6 @@ pub mod testutil {
     /// Removes a test temp tree, tolerating absence.
     pub fn clean(dir: &Path) {
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// The stores.json persist path builder.
-    pub fn persist(path: &Path) -> AppStatePaths {
-        AppStatePaths {
-            persist_path: Some(path.to_path_buf()),
-            ..Default::default()
-        }
     }
 
     /// The images-dir builder (captured PNGs land here).
@@ -104,7 +110,7 @@ pub(crate) struct AppState {
     pub(crate) active: Mutex<Store>,
     pub(crate) search: Mutex<Search>,
     pub(crate) self_paste: crate::selfpaste::Guard,
-    pub(crate) persist_path: Mutex<Option<PathBuf>>,
+    pub(crate) store_file: Mutex<Option<StoreFile>>,
     pub(crate) save_dir: Mutex<Option<PathBuf>>,
     /// When loading found an unreadable store: the user-facing message the
     /// bezel shows once (the store starts fresh instead of crashing).
@@ -186,7 +192,7 @@ impl AppState {
             search: Mutex::new(Search::default()),
             self_paste: crate::selfpaste::Guard::new(),
             images: crate::imagestore::ImageCache::none(),
-            persist_path: Mutex::new(None),
+            store_file: Mutex::new(None),
             save_dir: Mutex::new(None),
             notice: Mutex::new(None),
         }
@@ -198,17 +204,17 @@ impl AppState {
         lock(&self.favorites).max_items = limit;
     }
 
-    /// Directory and store-file paths, configured in one call. The ordering
+    /// Directory and store-file handle, configured in one call. The ordering
     /// constraint — images_dir known before load_persisted hydrates image
     /// paths — is enforced here by setting all fields atomically: callers
-    /// pass the paths they know and load afterwards.
+    /// pass the pieces they know and load afterwards.
     pub fn configure(&self, paths: AppStatePaths) {
         let AppStatePaths {
-            persist_path,
+            store_file,
             save_dir,
             images_dir,
         } = paths;
-        *lock(&self.persist_path) = persist_path;
+        *lock(&self.store_file) = store_file;
         *lock(&self.save_dir) = save_dir;
         self.images.set_dir(images_dir);
     }
@@ -252,121 +258,42 @@ impl AppState {
         }
     }
 
+    /// Persist both stores: a snapshot of their items handed to the
+    /// store-file module, which owns the whole disk round trip
+    /// (encrypt, atomic write, sidecar cleanup). No-op without a store
+    /// file (shots mode).
     fn persist(&self) {
-        let path = lock(&self.persist_path).clone();
-        let Some(path) = path else {
+        let Some(sf) = lock(&self.store_file).clone() else {
             return;
         };
-        let data = PersistedStores {
-            history: lock(&self.history)
-                .items
-                .iter()
-                .map(PersistedItem::from)
-                .collect(),
-            favorites: lock(&self.favorites)
-                .items
-                .iter()
-                .map(PersistedItem::from)
-                .collect(),
+        let snapshot = crate::storefile::Snapshot {
+            history: lock(&self.history).items.iter().cloned().collect(),
+            favorites: lock(&self.favorites).items.iter().cloned().collect(),
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let payload = serde_json::to_string(&data).unwrap_or_default();
-        // atomic persist: write the encrypted payload to the temp sidecar
-        // and rename it over the real store, so a crash never leaves a
-        // half-written file (same pattern as before encryption; the
-        // encrypted bytes go through the identical path).
-        let temp = path.with_extension("tmp");
-        match std::fs::write(&temp, crate::crypt::store_encrypt(&payload)) {
-            Ok(()) => {
-                if std::fs::rename(&temp, &path).is_ok() {
-                    self.restrict_access(&path);
-                }
-            }
-            Err(_) => {
-                let _ = std::fs::remove_file(&temp);
-            }
-        }
+        sf.save(&snapshot);
     }
 
     pub fn load_persisted(&self) {
-        let path = lock(&self.persist_path).clone();
-        let Some(path) = path else {
+        let Some(sf) = lock(&self.store_file).clone() else {
             return;
         };
-        // a leftover temp sidecar may hold plaintext bytes from a
-        // pre-upgrade crash; the real store never reads it, so drop it
-        let _ = std::fs::remove_file(path.with_extension("tmp"));
-        // keychain outage on a previous run parks an encrypted store as
-        // stores.json.locked: pick it back up before reading anything.
-        let locked = parked_path(&path, "locked");
-        if !path.exists() && locked.exists() {
-            let _ = std::fs::rename(&locked, &path);
+        let verdict = sf.load();
+        if let Some(message) = verdict.notice() {
+            // the parked/corrupt store starts fresh instead of crashing;
+            // the bezel shows this once and forgets it
+            *lock(&self.notice) = Some(message);
         }
-        let mut loaded = false;
-        let mut migrated = false;
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            if text.trim().is_empty() {
-                return;
+        if let Some(snapshot) = verdict.snapshot() {
+            for persisted in snapshot.favorites.into_iter().rev() {
+                lock(&self.favorites)
+                    .items
+                    .push_front(self.hydrate_image_path(persisted));
             }
-            use crate::crypt::LoadOutcome;
-            let payload = match crate::crypt::store_decrypt(&text) {
-                LoadOutcome::Decrypted(payload) => Some((payload, false)),
-                LoadOutcome::Plaintext(payload) => Some((payload, true)),
-                LoadOutcome::Locked => {
-                    // the data is likely fine, only the key is unavailable:
-                    // park it and start fresh; a later run restores it
-                    let _ = std::fs::rename(&path, &locked);
-                    *lock(&self.notice) = Some(
-                        "encrypted history locked away (keychain unavailable); it restores on a later launch".to_string(),
-                    );
-                    None
-                }
-                LoadOutcome::Corrupted => {
-                    // keep the bytes for diagnosis, start fresh — a
-                    // corrupted store never crashes the app
-                    let backup = parked_path(&path, "corrupt");
-                    let _ = std::fs::rename(&path, &backup);
-                    *lock(&self.notice) = Some(format!(
-                        "copy history was unreadable and started fresh (previous file kept as {})",
-                        backup
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default()
-                    ));
-                    None
-                }
-            };
-            if let Some((payload, was_plaintext)) = payload {
-                if let Ok(data) = serde_json::from_str::<PersistedStores>(&payload) {
-                    for persisted in data.favorites.into_iter().rev() {
-                        lock(&self.favorites)
-                            .items
-                            .push_front(self.hydrate_image_path(HistoryItem::from(persisted)));
-                    }
-                    for persisted in data.history.into_iter().rev() {
-                        lock(&self.history)
-                            .items
-                            .push_front(self.hydrate_image_path(HistoryItem::from(persisted)));
-                    }
-                    loaded = true;
-                    migrated = was_plaintext;
-                } else {
-                    // plaintext bytes we cannot parse, or undecryptable
-                    // encrypted bytes that parsed as good JSON: same
-                    // corrupt path — keep the bytes for diagnosis, fresh
-                    let backup = parked_path(&path, "corrupt");
-                    let _ = std::fs::rename(&path, &backup);
-                    *lock(&self.notice) =
-                        Some("copy history was unreadable and started fresh (previous file kept as stores.json.corrupt)".to_string());
-                }
+            for persisted in snapshot.history.into_iter().rev() {
+                lock(&self.history)
+                    .items
+                    .push_front(self.hydrate_image_path(persisted));
             }
-        }
-        if loaded && migrated {
-            // one-time migration: rewriting through persist() both encrypts
-            // the store and removes the plaintext file from disk
-            self.persist();
         }
         self.prune_images();
     }
@@ -376,14 +303,6 @@ impl AppState {
     pub fn take_notice(&self) -> Option<String> {
         lock(&self.notice).take()
     }
-
-    #[cfg(unix)]
-    fn restrict_access(&self, path: &PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    #[cfg(not(unix))]
-    fn restrict_access(&self, _path: &PathBuf) {}
 
     pub fn push_history(&self, content: String) -> bool {
         self.push_item(HistoryItem::text(content))
@@ -680,158 +599,57 @@ mod tests {
         assert_eq!(view.items[0].content, "item-7");
     }
 
-    // ── encryption at rest ──
-    // A fresh deterministic key per test: the crypt layer caches its key
-    // resolution globally, so tests force both a key and the unavailable
-    // state explicitly; they serialize on the shared cache mutex in
-    // crypt::hold_test_key_cache while persist tests hold it where they
-    // read the global key state.
-
-    fn force_fresh_key() -> [u8; 32] {
-        let mut key = [0u8; 32];
-        getrandom::fill(&mut key).unwrap();
-        crate::crypt::force_key(key);
-        key
-    }
-
-    fn history_contents(s: &AppState) -> Vec<String> {
-        s.view_items_of(Store::History)
-            .iter()
-            .map(|i| i.content.clone())
-            .collect()
-    }
-
     #[test]
-    fn store_is_encrypted_on_disk_and_round_trips() {
-        let _guard = crate::crypt::hold_test_key_cache();
-        let dir = testutil::temp_dir("crypt1");
+    fn a_parked_corrupt_store_starts_fresh_and_the_notice_is_one_shot() {
+        let dir = testutil::temp_dir("parked");
         let path = dir.join("stores.json");
-        let _key = force_fresh_key();
-
-        let s = state();
-        s.configure(testutil::persist(&path));
-        s.push_history("secret clip".into());
-        // html-flavored entries (text/html beside plain text) ride the same
-        // encrypted envelope: content and rich flavor never hit disk in the clear
-        s.push_item(HistoryItem::rich(
-            "rich clip".into(),
-            Some("<b>rich</b>".into()),
-        ));
-
-        let bytes = std::fs::read_to_string(&path).unwrap();
-        assert!(bytes.contains(r#""enc":"aes-256-gcm""#), "envelope on disk");
-        assert!(!bytes.contains("secret clip"), "plaintext leaked to disk");
-        assert!(!bytes.contains("<b>rich</b>"), "html leaked to disk");
-        assert!(!dir.join("stores.json.tmp").exists(), "temp cleaned up");
-
-        let s2 = state();
-        s2.configure(testutil::persist(&path));
-        s2.load_persisted();
-        assert_eq!(history_contents(&s2), vec!["rich clip", "secret clip"]);
-        assert_eq!(
-            s2.view_items_of(Store::History)[0].html.as_deref(),
-            Some("<b>rich</b>")
-        );
-        assert!(s2.take_notice().is_none());
-
-        testutil::clean(&dir);
-    }
-
-    #[test]
-    fn plaintext_store_migrates_and_leaves_no_plaintext() {
-        let _guard = crate::crypt::hold_test_key_cache();
-        let dir = testutil::temp_dir("crypt2");
-        let path = dir.join("stores.json");
-        let legacy = r#"{"history":["old text","older"],"favorites":[]}"#;
-        std::fs::write(&path, legacy).unwrap();
-        let _key = force_fresh_key();
-
-        let s = state();
-        s.configure(testutil::persist(&path));
-        s.load_persisted();
-
-        // migrated: items intact and the file is now the encrypted envelope
-        assert_eq!(history_contents(&s), vec!["old text", "older"]);
-        let after = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            after.contains(r#""enc":"aes-256-gcm""#),
-            "migrated to envelope"
-        );
-        assert_ne!(after, legacy, "plaintext no longer on disk");
-        assert!(s.take_notice().is_none(), "clean migration shows no notice");
-        assert!(!dir.join("stores.json.tmp").exists(), "stale tmp removed");
-
-        testutil::clean(&dir);
-    }
-
-    #[test]
-    fn corrupted_store_starts_fresh_with_a_notice() {
-        let _guard = crate::crypt::hold_test_key_cache();
-        let dir = testutil::temp_dir("crypt3");
-        let path = dir.join("stores.json");
-        // envelope-shaped but undecryptable (payload too short for a nonce)
+        // envelope-shaped but undecryptable: the storefile module parks it
         std::fs::write(&path, r#"{"v":1,"enc":"aes-256-gcm","data":"AAAA"}"#).unwrap();
-        let _key = force_fresh_key();
-
         let s = state();
         s.configure(testutil::persist(&path));
         s.load_persisted();
-
-        // fresh start, no crash, user-visible notice, bytes kept for diagnosis
-        assert!(s.view_items_of(Store::History).is_empty());
+        assert!(
+            s.view_items_of(Store::History).is_empty(),
+            "fresh start, no crash"
+        );
         let notice = s.take_notice();
         assert!(notice.is_some(), "user-visible notice set");
         assert!(
             dir.join("stores.json.corrupt").exists(),
             "corrupt backup kept"
         );
-
         // the notice is one-shot and the fresh store persists over it
         assert!(s.take_notice().is_none());
         s.push_history("new clip".into());
-        assert!(s.view_items_of(Store::History).len() == 1);
-
+        assert_eq!(s.view_items_of(Store::History).len(), 1);
+        assert!(path.exists(), "the fresh store re-created the file");
         testutil::clean(&dir);
     }
 
     #[test]
-    fn locked_store_parks_encrypted_file_and_restores_later() {
-        let _guard = crate::crypt::hold_test_key_cache();
-        let dir = testutil::temp_dir("crypt4");
+    fn a_keyless_load_parks_the_store_locked() {
+        let dir = testutil::temp_dir("keyless");
         let path = dir.join("stores.json");
-        let key = force_fresh_key();
-
-        // write a good encrypted store, then simulate a keychain outage
+        // plant a valid encrypted store with a keyed fake, then load it
+        // through the keyless builder (the parked-keychain simulation)
+        let key = crate::storefile::FakeKey::derived_from("keyless");
+        crate::storefile::StoreFile::new(path.clone(), crate::storefile::FakeKey::with(key)).save(
+            &crate::storefile::Snapshot {
+                history: vec![HistoryItem::text("precious".into())],
+                favorites: Vec::new(),
+            },
+        );
         let s = state();
-        s.configure(testutil::persist(&path));
-        s.push_history("precious".into());
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains(r#""enc":""#));
-        crate::crypt::reset_key_state();
-        crate::crypt::force_unavailable();
-
-        let s2 = state();
-        s2.configure(testutil::persist(&path));
-        s2.load_persisted();
+        s.configure(testutil::persist_without_keys(&path));
+        s.load_persisted();
         assert!(
-            s2.view_items_of(Store::History).is_empty(),
+            s.view_items_of(Store::History).is_empty(),
             "starts fresh while locked"
         );
-        assert!(s2.take_notice().is_some(), "locked notice surfaced");
+        let notice = s.take_notice().unwrap();
+        assert!(notice.contains("encrypted history locked away"));
         assert!(!path.exists(), "file parked as .locked");
-        let parked = dir.join("stores.json.locked");
-        assert!(parked.exists(), "encrypted bytes kept for recovery");
-
-        // keychain back: the parked file restores on the next launch
-        crate::crypt::reset_key_state();
-        crate::crypt::force_key(key);
-        let s3 = state();
-        s3.configure(testutil::persist(&path));
-        s3.load_persisted();
-        assert_eq!(history_contents(&s3), vec!["precious"]);
-        assert!(s3.take_notice().is_none());
-
+        assert!(dir.join("stores.json.locked").exists(), "bytes kept");
         testutil::clean(&dir);
     }
 
@@ -909,9 +727,6 @@ mod tests {
 
     #[test]
     fn a_mutation_persists_without_the_caller_calling_persist() {
-        // holds the shared key-cache mutex: persist paths read the global
-        // key state, which the crypt test suite swaps in parallel
-        let _guard = crate::crypt::hold_test_key_cache();
         let dir = testutil::temp_dir("autop");
         let path = dir.join("stores.json");
 
@@ -934,9 +749,6 @@ mod tests {
 
     #[test]
     fn persistence_round_trips_both_stores() {
-        // holds the shared key-cache mutex: persist paths read the global
-        // key state, which the crypt test suite swaps in parallel
-        let _guard = crate::crypt::hold_test_key_cache();
         let dir = testutil::temp_dir("test");
         let path = dir.join("stores.json");
 
@@ -1074,9 +886,6 @@ mod tests {
 
     #[test]
     fn image_items_persist_via_hash_references() {
-        // holds the shared key-cache mutex: persist paths read the global
-        // key state, which the crypt test suite swaps in parallel
-        let _guard = crate::crypt::hold_test_key_cache();
         let dir = testutil::temp_dir("imgp");
         let images = dir.join("images");
         let path = dir.join("stores.json");
@@ -1123,9 +932,6 @@ mod tests {
 
     #[test]
     fn evicted_and_deleted_clips_release_their_png_files() {
-        // holds the shared key-cache mutex: persist paths read the global
-        // key state, which the crypt test suite swaps in parallel
-        let _guard = crate::crypt::hold_test_key_cache();
         let dir = testutil::temp_dir("prune");
         let images = dir.join("images");
         let s = state();
