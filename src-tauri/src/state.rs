@@ -43,7 +43,8 @@ pub mod testutil {
     }
 
     /// The store-file builder simulating an unavailable keychain: the same
-    /// file loads as parked and saves in plaintext.
+    /// file loads as parked and a save writes nothing (persistence pauses
+    /// — encrypted or never written, save side never plaintext).
     pub fn persist_without_keys(path: &Path) -> AppStatePaths {
         persist_with(path, FakeKey::gone())
     }

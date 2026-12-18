@@ -90,7 +90,20 @@ clip_read_text() { xclip -selection clipboard -out -d "$DISPLAY" 2>/dev/null; }
 # through the decrypt helper (node, key from RIPCUT_STORE_KEY) and the
 # parsers below consume its JSON on stdin.
 store_json() { # prints the decrypted store JSON ({} when unreadable)
-  node "$SCRIPT_DIR/store_read.js" "$STORE" 2>/dev/null || echo '{}'
+  # a helper failure is a decryption problem, never read as empty history:
+  # the helper's stderr names the cause loudly
+  local body
+  local -i status=0
+  body="$(node "$SCRIPT_DIR/store_read.js" "$STORE" 2>"$WORK/store-read.stderr")" || status=1
+  if (( status )); then
+    local message
+    message="$(head -1 "$WORK/store-read.stderr")"
+    echo "e2e-linux: store-read.js failed: $message" >&2
+    echo "e2e-linux: store-read.js failed: $message" >> "$WORK/store-read-failures.log"
+    echo '{}'
+    return 0
+  fi
+  printf '%s\n' "$body"
 }
 
 store_items() { # prints the persisted history as newline-separated JSON values

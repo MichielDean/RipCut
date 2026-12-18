@@ -5,8 +5,8 @@
 //! The load/save contract, in one place:
 //!
 //! - `load()` never fails and never panics: every outcome is a `Verdict`.
-//!   It performs filesystem renames: a leftover `stores.json.tmp` sidecar
-//!   is dropped, a parked `stores.json.locked` restore-tries on key return,
+//!   It performs filesystem renames: a leftover `stores.tmp` sidecar
+//!   (the store path with its `tmp` extension) is dropped, a parked `stores.json.locked` restore-tries on key return,
 //!   and a corrupt or key-locked live file parks to `stores.json.corrupt`
 //!   / `stores.json.locked`. A legacy plaintext store self-executes
 //!   migration: `load()` parses it, then rewrites the file encrypted before
@@ -151,8 +151,9 @@ impl StoreFile {
         let Some((path, keys)) = self.live() else {
             return Verdict::Fresh;
         };
-        // a leftover temp sidecar may hold plaintext from a pre-upgrade
-        // crash; the real store never reads it, so drop it
+        // a leftover temp sidecar (stores.tmp beside the store file) may
+        // hold plaintext from a pre-upgrade crash; the real store never
+        // reads it, so drop it
         let _ = std::fs::remove_file(path.with_extension("tmp"));
         // a prior keychain outage parked the store as .locked: pick it
         // back up before reading anything
@@ -167,8 +168,14 @@ impl StoreFile {
             return Verdict::Fresh;
         }
 
+        // was_encrypted: whether the file bytes came in as our recognized
+        // envelope (a plain load) or as legacy plaintext (a load through
+        // the self-executing migration) — threaded from the match arms so
+        // the classification never needs a second parse of the file
+        let mut was_encrypted = false;
         let snapshot = match serde_json::from_str::<Envelope>(&text) {
             Ok(envelope) => {
+                was_encrypted = true;
                 if envelope.v != VERSION || envelope.enc != ENC_LABEL {
                     return park_corrupt(path);
                 }
@@ -217,8 +224,9 @@ impl StoreFile {
                 snapshot
             }
         };
-        // distinguish a plain load from the self-executed migration
-        if serde_json::from_str::<Envelope>(&text).is_ok() {
+        // threaded classification: envelope-shaped bytes loaded plain,
+        // legacy plaintext bytes returned through the migration
+        if was_encrypted {
             Verdict::Loaded(snapshot)
         } else {
             Verdict::Migrated(snapshot)
@@ -407,7 +415,7 @@ fn extern_store_key() -> Option<KeyResult> {
     match decode_stored_key(&value) {
         Ok(key) => Some(KeyResult::Key(key)),
         Err(e) => {
-            log::error!("ripcut_store_key unusable for this run ({e}); persistence paused until the variable is fixed");
+            log::error!("RIPCUT_STORE_KEY unusable for this run ({e}); persistence paused until the variable is fixed");
             Some(KeyResult::Unavailable)
         }
     }
@@ -489,8 +497,9 @@ impl FakeKey {
             seed.hash(&mut hasher);
             hasher.finish()
         };
-        // xorshift64 keyed by the seed hash: stable within one process and
-        // across test runs, never used for anything sensitive (fakes only)
+        // xorshift64 keyed by the seed hash: stable within one process
+        // (std's DefaultHasher keys are randomized per process), never
+        // used for anything sensitive (fakes only)
         std::array::from_fn(move |_| {
             state ^= state << 13;
             state ^= state >> 7;
@@ -706,6 +715,10 @@ mod tests {
 
         let sf = store(&path, FakeKey::with(key()));
         let verdict = sf.load();
+        assert!(
+            matches!(verdict, Verdict::Migrated(_)),
+            "legacy plaintext classifies as Migrated"
+        );
         assert!(
             verdict.notice().is_none(),
             "clean migration shows no notice"

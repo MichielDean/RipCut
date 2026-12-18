@@ -33,6 +33,11 @@ $env:RIPCUT_STORE_KEY = [Convert]::ToBase64String($rngBytes)
 $settings = Join-Path $appData "settings.json"
 $timeoutSec = if ($env:E2E_TIMEOUT) { [int]$env:E2E_TIMEOUT } else { 60 }
 
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+  Write-Host "e2e-windows: node missing - store reads decrypt through store_read.js and cannot run without it (install node: https://nodejs.org, or winget install openjs.nodejs)"
+  exit 2
+}
+
 $appProc = $null
 $targetProc = $null
 

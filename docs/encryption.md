@@ -42,7 +42,9 @@ appears.
 
 A fresh random 12-byte nonce is generated for every write; the file has
 user-only permissions on unix (`0600`) and is written through the atomic
-temp-file + rename pattern. A stale `stores.json.tmp` is removed on every
+temp-file + rename pattern. A stale `stores.tmp` sidecar (the
+`stores.json` path with its extension replaced, per
+`path.with_extension("tmp")`) is removed on every
 load.
 
 ## Migration

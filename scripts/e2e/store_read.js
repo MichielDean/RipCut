@@ -25,12 +25,12 @@ function fail(msg) {
 
 const keyB64 = process.env.RIPCUT_STORE_KEY;
 if (!keyB64) {
-  fail('ripcut store key missing: set ripcut_store_key to the base64 key the app ran with');
+  fail('ripcut store key missing: set RIPCUT_STORE_KEY to the base64 key the app ran with');
 }
 
 const path = process.argv[2];
 if (!path) {
-  fail('usage: node store_read.js <stores.json> (ripecut key in ripcut_store_key)');
+  fail('usage: node store_read.js <stores.json> (ripecut key in RIPCUT_STORE_KEY)');
 }
 
 let text;
