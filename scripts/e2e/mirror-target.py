@@ -5,9 +5,11 @@ keystroke. The paste assertions read that file — externally observable
 state, no app-side APIs involved. Shared by the linux/windows/macos
 drivers; the buffer path comes from E2E_TARGET_OUT."""
 import os
+import time
 import tkinter as tk
 
 out_path = os.environ["E2E_TARGET_OUT"]
+ev_path = os.environ.get("E2E_TARGET_EV")
 root = tk.Tk()
 root.title("RipCutTarget")
 root.geometry("420x220+100+120")
@@ -27,6 +29,28 @@ def clear_buf(_event=None):
 
 root.bind("<KeyRelease>", mirror)
 root.bind("<F2>", clear_buf)
+
+def ev_log(e):
+    # ground truth for paste assertions: which events actually reached
+    # this window (diagnoses a paste reported Ok by the injecting app
+    # yet never seen by the target)
+    if ev_path:
+        try:
+            with open(ev_path, "a") as fh:
+                fh.write(f"{time.time():.3f} {e.type} state={e.state:#x} {e.keysym}\n")
+        except OSError:
+            pass
+    return None
+
+root.bind("<Key>", ev_log, add="+")
+
+def periodic():
+    # a landed paste is always visible in the buffer file even when no
+    # KeyRelease follows it
+    mirror()
+    root.after(300, periodic)
+
+periodic()
 root.focus_force()
 text.focus_set()
 mirror()
