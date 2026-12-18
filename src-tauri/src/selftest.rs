@@ -244,12 +244,11 @@ pub fn run_selftest() -> i32 {
                 .unwrap_or(false),
             "saved clip missing or wrong content"
         );
-        if saved.is_some() {
-            flow.delete_selected();
-        }
+        // the shift variant: save + remove through one selection read
+        let gone = flow.save_selected_and_remove();
         check!(
             "save with delete removes the saved item",
-            saved.is_some()
+            gone.is_some()
                 && !flow
                     .view_items_of(Store::History)
                     .iter()

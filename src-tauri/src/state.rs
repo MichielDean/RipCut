@@ -272,7 +272,11 @@ impl AppState {
     /// remove-one-entry mutation flows through here; callers never
     /// hand-derive evicted files or hand-run release and persistence.
     fn remove_item(&self, store: Store, content: &str) -> StoreView {
-        if let Some(item) = self.store_of(store).take_content(content) {
+        // The take guard must drop before any commit-time lock: a guard
+        // held across an if-let scrutinee body would self-deadlock the
+        // store mutex the seam re-locks while committing.
+        let item = self.store_of(store).take_content(content);
+        if let Some(item) = item {
             self.commit_mutation(referenced_image_files(&item));
             self.reclamp_selection();
         }
@@ -453,19 +457,34 @@ impl AppState {
     /// clean no-op, the search query survives and the selection
     /// reclamps onto the remaining matches.
     pub fn delete_selected(&self) -> StoreView {
-        let active = self.active();
         if let Some(item) = self.search_selected_item() {
-            self.remove_item(active, &item.content);
+            return self.remove_item(self.active(), &item.content);
         }
         self.view()
     }
 
     /// Save the selected item to a Desktop clipping file (the S key).
-    /// Text clips become .txt; image clips are copied as .png. Deleting
-    /// afterwards composes at the executor, and only when the save
-    /// succeeded.
+    /// Text clips become .txt; image clips are copied as .png.
     pub fn save_selected_to_file(&self) -> Option<PathBuf> {
+        self.save_item(&self.search_selected_item()?)
+    }
+
+    /// The Shift+S composition: save and remove. One selection read makes
+    /// the saved entry and the removed entry the same entry, and the
+    /// removal flows through the Mutation seam only when the save
+    /// succeeded — a failed save never discards the entry.
+    pub fn save_selected_and_remove(&self) -> Option<PathBuf> {
+        let active = self.active();
         let item = self.search_selected_item()?;
+        let path = self.save_item(&item);
+        if path.is_some() {
+            self.remove_item(active, &item.content);
+        }
+        path
+    }
+
+    /// The Desktop write itself, with no selection or removal mechanics.
+    fn save_item(&self, item: &HistoryItem) -> Option<PathBuf> {
         let dir = lock(&self.save_dir).clone()?;
         match &item.kind {
             ItemKind::Text => crate::clippings::save_text(&dir, &item.content),
@@ -1272,6 +1291,60 @@ mod tests {
             .starts_with("Clipping "));
         assert_eq!(image::open(&saved).unwrap().width(), 2);
 
+        testutil::clean(&dir);
+    }
+
+    /// The Shift+S composition: the saved entry and the removed entry
+    /// are one selection read, and the removal lands only on success.
+    #[test]
+    fn save_and_remove_deletes_only_the_saved_entry() {
+        let dir = testutil::temp_dir("saveremove");
+        let s = state();
+        s.configure(testutil::save(&dir));
+        s.push_history("kept".into());
+        eprintln!("push1 done");
+        s.push_history("saved body".into());
+        eprintln!("push2 done");
+        let path = s.save_selected_and_remove().unwrap();
+        eprintln!("compose done");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "saved body");
+        let items: Vec<String> = s.view().items.iter().map(|i| i.content.clone()).collect();
+        assert_eq!(items, vec!["kept".to_string()]);
+        testutil::clean(&dir);
+    }
+
+    /// A failed save removes nothing: the entry is never lost.
+    #[test]
+    fn a_failed_save_keeps_the_entry() {
+        let s = state(); // no save dir configured: every save fails
+        s.push_history("stays".into());
+        assert!(s.save_selected_to_file().is_none());
+        assert!(s.save_selected_and_remove().is_none());
+        assert_eq!(s.view().items.len(), 1);
+    }
+
+    /// The store drain is the two-adapter half of the Mutation seam:
+    /// draining favorites releases its pngs through the same reference GC.
+    #[test]
+    fn remove_all_drains_favorites_and_releases_their_files() {
+        let dir = testutil::temp_dir("drainfav");
+        let images = dir.join("images");
+        let s = state();
+        s.configure(testutil::images(&images));
+        let item = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
+        let file = match &item.kind {
+            ItemKind::Image { file, .. } => file.clone(),
+            _ => unreachable!(),
+        };
+        s.push_item(item);
+        s.favorite_selected();
+        assert!(exists_in(&images, &file));
+        let view = s.remove_all(Store::Favorites);
+        assert!(view.items.is_empty(), "the drain clears the store");
+        assert!(
+            !exists_in(&images, &file),
+            "favorites drain releases the png"
+        );
         testutil::clean(&dir);
     }
 }
