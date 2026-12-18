@@ -176,8 +176,7 @@ jobs:
         run: scripts/e2e/e2e-linux.sh
       - name: run full-chain e2e (windows)
         if: runner.os == 'Windows'
-        env:
-          E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
+        # windows always runs the full chain (the driver has no mode split)
         shell: pwsh
         run: scripts/e2e/e2e-windows.ps1
       - name: run full-chain e2e (macos)
