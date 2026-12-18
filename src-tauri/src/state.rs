@@ -1302,11 +1302,8 @@ mod tests {
         let s = state();
         s.configure(testutil::save(&dir));
         s.push_history("kept".into());
-        eprintln!("push1 done");
         s.push_history("saved body".into());
-        eprintln!("push2 done");
         let path = s.save_selected_and_remove().unwrap();
-        eprintln!("compose done");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "saved body");
         let items: Vec<String> = s.view().items.iter().map(|i| i.content.clone()).collect();
         assert_eq!(items, vec!["kept".to_string()]);
@@ -1321,6 +1318,29 @@ mod tests {
         assert!(s.save_selected_to_file().is_none());
         assert!(s.save_selected_and_remove().is_none());
         assert_eq!(s.view().items.len(), 1);
+    }
+
+    /// A failed write with a configured dir also retains the entry.
+    #[test]
+    #[cfg(unix)]
+    fn an_unwritable_save_dir_keeps_the_entry() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = testutil::temp_dir("saverw");
+        testutil::clean(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // no write permission on the destination directory
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
+            .unwrap();
+        let s = state();
+        s.configure(testutil::save(&dir));
+        s.push_history("stays".into());
+        let saved = s.save_selected_and_remove();
+        assert!(saved.is_none());
+        assert_eq!(s.view().items.len(), 1);
+        // restore permissions so the cleanup can remove the tree
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
+        testutil::clean(&dir);
     }
 
     /// The store drain is the two-adapter half of the Mutation seam:

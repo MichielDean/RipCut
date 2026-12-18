@@ -309,6 +309,30 @@ mod emit_rule_tests {
     }
 }
 
+#[cfg(test)]
+mod save_composed_tests {
+    use super::save_composed;
+    use crate::state::{AppState, testutil};
+
+    /// The Save action's routing: the plain variant saves only; the shift
+    /// variant routes through the composed state method and removes the
+    /// saved entry.
+    #[test]
+    fn shift_save_removes_the_entry_plain_save_keeps_it() {
+        let dir = testutil::temp_dir("execsave");
+        for (with_shift, remaining) in [(true, 1usize), (false, 2usize)] {
+            let s = AppState::with_limits(5);
+            s.configure(testutil::save(&dir));
+            assert!(s.push_history("kept".into()));
+            assert!(s.push_history("saved body".into()));
+            let path = save_composed(&s, with_shift);
+            assert!(path.is_some(), "shift={with_shift}: save must succeed");
+            assert_eq!(s.view().items.len(), remaining);
+        }
+        testutil::clean(&dir);
+    }
+}
+
 // ── Focused bezel: the webview owns bezel keys while focused ──
 // The frontend is a dumb transport: it forwards the raw key identity plus
 // modifier facts to `bezel_key`, which consults the router core — the one
