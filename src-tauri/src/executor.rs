@@ -155,7 +155,8 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
         // The bezel is a fixed overlay: always centered before showing.
         let _ = window.center();
         #[cfg(target_os = "windows")]
-        crate::capture_foreground();        emit_view(app, state);
+        crate::capture_foreground();
+        emit_view(app, state);
         window.show().ok();
         #[cfg(target_os = "macos")]
         window.set_focus().ok();
@@ -331,11 +332,19 @@ fn key_from_webview(input: &BezelKeyInput) -> Option<keyrouter::Key> {
         // command, not text.
         let named = matches!(
             input.key.as_str(),
-            "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Tab" | "Enter"
-                | "Escape" | "Backspace" | "Delete" | " "
+            "ArrowLeft"
+                | "ArrowRight"
+                | "ArrowUp"
+                | "ArrowDown"
+                | "Tab"
+                | "Enter"
+                | "Escape"
+                | "Backspace"
+                | "Delete"
+                | " "
         );
-        let digit = input.key.len() == 1
-            && input.key.chars().next().is_some_and(|c| c.is_ascii_digit());
+        let digit =
+            input.key.len() == 1 && input.key.chars().next().is_some_and(|c| c.is_ascii_digit());
         if !named && !digit {
             return None;
         }
