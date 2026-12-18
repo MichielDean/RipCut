@@ -47,7 +47,7 @@ regex = "1"
 # Encryption at rest for stores.json: AES-256-GCM with the key held in the
 # OS keychain (Keychain on macOS, Credential Manager on Windows,
 # Secret Service / GNOME Keyring on Linux via the keyring crate).
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 base64 = "0.22"
 getrandom = "0.2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
