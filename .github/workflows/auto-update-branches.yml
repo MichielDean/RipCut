@@ -19,7 +19,9 @@ permissions:
 
 concurrency:
   group: auto-update-branches-${{ github.ref }}
-  cancel-in-progress: false
+  # latest-only: each run rescans all behind PRs, so a superseded run still
+  # pending is redundant; cancelling it is safe and keeps the newest state
+  cancel-in-progress: true
 
 jobs:
   update:
