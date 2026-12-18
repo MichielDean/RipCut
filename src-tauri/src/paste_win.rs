@@ -43,7 +43,7 @@ pub fn capture_foreground() {
 
 pub fn restore_and_send_ctrl_v() -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyboardState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
         KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -94,13 +94,15 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
     // A still-held Shift must not ride along: targets paste on Ctrl+V
     // alone, and with the chord's Shift down the target receives
     // Ctrl+Shift+V, which most paste bindings reject — measured in the
-    // mirror target's event log (run 50253690585: phase-1 paste
-    // state=Control-only lands; state=Control+Shift is received and
-    // ignored). Release Shift for the chord and restore it after, so the
-    // user's held modifier state survives the paste.
+    // mirror target's event log (phase-1 paste state=Control-only lands;
+    // state=Control+Shift is received and ignored). Release Shift for the
+    // chord and restore it after, so the user's held modifier state
+    // survives the paste. GetAsyncKeyState, not GetKeyboardState: the
+    // bridge thread has no message loop, so the per-thread key-state
+    // table GetKeyboardState reads is stale (run 50255603054: it reported
+    // shift up while the target recorded ShiftMask on every event).
     let shift_held = unsafe {
-        let mut kbd = [0u8; 256];
-        GetKeyboardState(&mut kbd).is_ok() && (kbd[0x10] & 0x80) != 0
+        GetAsyncKeyState(0x10) & 0x8000 != 0
     };
     fg_log(&format!("paste chord: shift_held={shift_held} (neutralized={shift_held})"));
     let mut events = Vec::with_capacity(if shift_held { 6 } else { 4 });
