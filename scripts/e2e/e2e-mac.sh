@@ -30,6 +30,9 @@ mkdir -p "$WORK"
 APP="$(cd "$REPO_ROOT/src-tauri/target/release" && pwd)/ripcut"
 APP_DATA="$HOME/Library/Application Support/app.ripcut.desktop"
 STORE="$APP_DATA/stores.json"
+# the run's store key: the app fully encrypts stores.json with it, and
+# every harness read decrypts with RIPCUT_STORE_KEY (store_read.js)
+export RIPCUT_STORE_KEY="$(openssl rand -base64 32)"
 SETTINGS="$APP_DATA/settings.json"
 mkdir -p "$APP_DATA"
 APP_TIMEOUT="${E2E_TIMEOUT:-60}"
@@ -166,23 +169,28 @@ clip_write_png() {
   osascript -e "set the clipboard to (read (POSIX file \"$1\") as «class PNGf»)"
 }
 
-# ── store helpers (the app's own persistence) ────────────────────────
-store_python() { python3 - "$STORE" "$@"; }
+# ── store helpers (the app's own persistence, as persisted) ─────────
+# The store is fully encrypted with this run's key; every read goes
+# through the decrypt helper (node, key from RIPCUT_STORE_KEY) and the
+# parsers below consume its JSON on stdin.
+store_json() { # prints the decrypted store JSON ({} when unreadable)
+  node "$SCRIPT_DIR/store_read.js" "$STORE" 2>/dev/null || echo '{}'
+}
 
 store_front_text() {
-  python3 - "$STORE" <<'PY' 2>/dev/null
+  store_json | python3 -c '
 import json, sys
-try: print(json.load(open(sys.argv[1]))["history"][0])
+try: print(json.load(sys.stdin)["history"][0])
 except Exception: pass
-PY
+'
 }
 
 store_items_json() {
-  python3 - "$STORE" <<'PY' 2>/dev/null
+  store_json | python3 -c '
 import json, sys
-try: print(json.dumps(json.load(open(sys.argv[1])).get("history", [])))
+try: print(json.dumps(json.load(sys.stdin).get("history", [])))
 except Exception: print("[]")
-PY
+'
 }
 
 wait_front_text() {
@@ -391,10 +399,11 @@ start_app() {
   [[ -f "$APP_DATA/ripcut-tap.log" ]] && cp -f "$APP_DATA/ripcut-tap.log"     "$OUT/logs/tap-$(date +%H%M%S%N)" 2>/dev/null || true
   rm -f "$APP_DATA/ripcut-tap.log"
   rm -f "$WORK/app-stdout.log"
-  # harness reads stores.json directly: keep it plaintext for this run.
+  # the store is fully encrypted with this run's key; every read goes
+  # through store_read.js with the same RIPCUT_STORE_KEY.
   # No --e2e-watch-release: the tap's translated Cmd keyup is the real
   # chord release now.
-  RIPCUT_DISABLE_ENCRYPTION=1 "$APP" >> "$WORK/app-stdout.log" 2>&1 &
+  "$APP" >> "$WORK/app-stdout.log" 2>&1 &
   APP_PID=$!
   settings_ready() { [[ -s "$SETTINGS" ]]; }
   wait_for "$APP_TIMEOUT" settings_ready \
@@ -678,6 +687,8 @@ if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
 chmod +x "$APP" 2>/dev/null || true
 [[ -x "$APP" ]] || { echo "e2e-mac: app binary missing: $APP (build first: npm run build; cargo build in src-tauri)"; exit 2; }
 command -v sqlite3 >/dev/null || { echo "e2e-mac: sqlite3 missing"; exit 2; }
+command -v node >/dev/null || { echo "e2e-mac: node missing"; exit 2; }
+command -v openssl >/dev/null || { echo "e2e-mac: openssl missing"; exit 2; }
 
 rm -rf "$OUT" && mkdir -p "$OUT" "$OUT/logs" "$APP_DATA" "$WORK"
 
