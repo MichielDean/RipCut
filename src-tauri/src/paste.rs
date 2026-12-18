@@ -63,7 +63,10 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
                 app,
                 &format!(
                     "bridge: clipboard write done, pasting: {:?}",
-                    crate::paste_win::restore_and_send_ctrl_v()
+                    crate::suppress_hotkeys_during_injection(
+                        app,
+                        crate::paste_win::restore_and_send_ctrl_v
+                    )
                 ),
             );
             #[cfg(target_os = "linux")]

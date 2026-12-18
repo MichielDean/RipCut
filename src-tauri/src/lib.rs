@@ -405,6 +405,33 @@ fn parse_role_shortcuts(settings: &settings::Settings) -> Vec<PluginShortcut> {
         .collect()
 }
 
+/// Runs the paste injection with the app's global shortcuts unavailable.
+///
+/// The injected Ctrl+V supplies the hotkey's own key (V), so when the chord
+/// modifiers are still held (a user pasting by Enter before releasing the
+/// chord, or the e2e self-paste-guard scenario) the OS hotkey fires on our
+/// own injection: the bezel re-opens and re-arms, and the injected Ctrl-up
+/// then falls through as a chord release into a second paste — measured at
+/// one paste per ~112 ms (run 50243132653 bridge log). Unregistering the
+/// hotkeys for the injection window and re-registering them right after
+/// closes that loop.
+#[cfg(target_os = "windows")]
+pub(crate) fn suppress_hotkeys_during_injection<T>(
+    app: &tauri::AppHandle<tauri::Wry>,
+    run: impl FnOnce() -> T,
+) -> T {
+    use GlobalShortcutExt;
+    let removed = app.global_shortcut().unregister_all().is_ok();
+    let result = run();
+    if removed {
+        let shortcuts = parse_role_shortcuts(&app.state::<settings::Settings>());
+        if let Err(e) = app.global_shortcut().register_multiple(shortcuts) {
+            log::error!("hotkeys unavailable after paste injection (re-register failed): {e}");
+        }
+    }
+    result
+}
+
 fn register_global_shortcuts(
     app: &tauri::App,
     settings: &settings::Settings,
