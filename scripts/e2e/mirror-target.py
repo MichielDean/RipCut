@@ -5,6 +5,7 @@ keystroke. The paste assertions read that file — externally observable
 state, no app-side APIs involved. Shared by the linux/windows/macos
 drivers; the buffer path comes from E2E_TARGET_OUT."""
 import os
+import time
 import tkinter as tk
 
 out_path = os.environ["E2E_TARGET_OUT"]
@@ -27,7 +28,6 @@ def clear_buf(_event=None):
     return "break"
 
 root.bind("<KeyRelease>", mirror)
-root.bind("<Paste>", mirror)
 root.bind("<F2>", clear_buf)
 
 def ev_log(e):
