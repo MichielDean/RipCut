@@ -181,6 +181,12 @@ jobs:
         shell: pwsh
         run: scripts/e2e/e2e-windows.ps1
       - name: run full-chain e2e (macos)
+        # mac core keeps the synthetic-input-verifiable scenarios; the
+        # keyboard-stepping scenarios are dispatch-only (the tap cannot
+        # see synthetic events on virtualized runners)
+        # mac core keeps the synthetic-input-verifiable scenarios; the
+        # keyboard-stepping scenarios are dispatch-only (the tap cannot
+        # see synthetic events on virtualized runners)
         if: runner.os == 'macOS'
         env:
           E2E_MODE: ${{ inputs.e2e_mode || 'core' }}

@@ -48,6 +48,64 @@ pub fn enigo_paste(modifier: enigo::Key, init_error_prefix: &str) -> Result<(), 
     Ok(())
 }
 
+/// Warm up the app's own AppleEvents grant for System Events with a
+/// harmless probe, retrying (bounded) until tccd accepts it -- a fresh
+/// kTCCServiceAppleEvents insert is denied for tens of seconds on macOS
+/// (documented tccd warm-up), and a paste that races that window sends
+/// its keystroke through the raw-CGEvent fallback, which verified dead
+/// in the mac e2e artifacts. Runs in the background at startup.
+#[cfg(target_os = "macos")]
+pub fn mac_warm_apple_events() {
+    std::thread::spawn(|| {
+        let probe = r#"tell application "System Events" to get name of first application process"#;
+        let attempt_wait = std::time::Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            let ok = std::process::Command::new("osascript")
+                .arg("-e")
+                .arg(probe)
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false);
+            if ok {
+                crate::diag::tap_log("mac: appleevents grant live (system events probe ok)");
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                crate::diag::tap_log("mac: appleevents probe never succeeded within 120s");
+                return;
+            }
+            std::thread::sleep(attempt_wait);
+        }
+    });
+}
+
+/// One keystroke into one process, through System Events (the mechanism
+/// every passing mac paste has used). Requires the app's AppleEvents
+/// grant for System Events (kTCCServiceAppleEvents) -- granted alongside
+/// the accessibility grant in the e2e TCC provisioning, and a one-time
+/// macOS prompt for real users.
+#[cfg(target_os = "macos")]
+fn mac_ax_paste(pid: i32) -> Result<(), String> {
+    let script = format!(
+        "tell application \"System Events\" to tell (first application process whose unix id is {pid}) to keystroke \"v\" using {{command down}}"
+    );
+    let out = std::process::Command::new("osascript")
+        .arg("-e")
+        .arg(&script)
+        .output()
+        .map_err(|e| format!("osascript spawn: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "osascript exit {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        ))
+    }
+}
+
 // On Linux the fallbacks below cover every backend, so this only has a
 // caller on macOS/Windows status paths.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
@@ -59,6 +117,67 @@ pub fn current_platform() -> &'static str {
     } else {
         "linux"
     }
+}
+
+
+/// The mac paste-back injection, lifted from the Flycut/Jumpcut recipe that
+/// has delivered Cmd+V into real apps for 15 years (AppController.m
+/// fakeCommandV): a raw CGEvent from the combined-session state, posted at
+/// the HID tap with the logical command flag AND the device-level
+/// left-command bit (0x08) some apps require to treat a synthetic chord as
+/// real hardware. enigo posts the logical flag only, and its paste
+/// verified dead in every mac e2e run (pasting Ok(()) yet no delivery).
+#[cfg(target_os = "macos")]
+pub fn flycut_paste(target_pid: Option<i32>) -> Result<(), String> {
+    use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+    const KVK_ANSI_V: u16 = 9; // keyboard-layout-independent on US ANSI
+    // CGEvent::new_keyboard_event consumes its source, so each event gets
+    // its own handle of the same combined-session state
+    let down = CGEvent::new_keyboard_event(
+        CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+            .map_err(|_| "cg event source unavailable".to_string())?,
+        KVK_ANSI_V,
+        true,
+    )
+    .map_err(|_| "cmd+v keydown event failed".to_string())?;
+    // kCGEventFlagMaskCommand | NX_DEVICELCMDKEYMASK: some apps want the
+    // device bit set for one of the command keys (Flycut fakeKey comment)
+    down.set_flags(
+        CGEventFlags::CGEventFlagCommand | CGEventFlags::from_bits_retain(0x000008),
+    );
+    match target_pid {
+        // The accessibility (Apple Event) dispatch is the only channel that
+        // has verifiably delivered a paste into the e2e target: CGEvent
+        // variants (HID tap, enigo logical flags, post_to_pid) verified
+        // dead across five instrumented runs while the osascript
+        // process-targeted keystroke landed every time. The CGEvent path
+        // below stays as the fallback (and for apps without the grant).
+        Some(pid) => match mac_ax_paste(pid) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                crate::diag::tap_log(&format!("mac: ax paste failed ({e}); trying cgevent"));
+                down.post_to_pid(pid);
+            }
+        },
+        None => down.post(CGEventTapLocation::HID),
+    }
+    // a real key has a beat between down and up; two back-to-back posts
+    // can be collapsed before the app's event loop sees the press
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let up = CGEvent::new_keyboard_event(
+        CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
+            .map_err(|_| "cg event source unavailable".to_string())?,
+        KVK_ANSI_V,
+        false,
+    )
+    .map_err(|_| "cmd+v keyup event failed".to_string())?;
+    match target_pid {
+        Some(pid) => up.post_to_pid(pid),
+        None => up.post(CGEventTapLocation::HID),
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

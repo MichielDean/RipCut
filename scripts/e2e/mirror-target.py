@@ -30,4 +30,33 @@ root.bind("<F2>", clear_buf)
 root.focus_force()
 text.focus_set()
 mirror()
+
+def keep_frontmost():
+    # macOS runners: Terminal re-activates itself every few hundred ms
+    # (seen across every mac e2e artifact), which re-routes the app's
+    # paste address snapshot. The mac driver opts in with this flag; the
+    # re-assertion is a best-effort osascript per beat, and stays hands-off
+    # whenever the target or the app's bezel already holds focus.
+    period = 300
+    def tick():
+        try:
+            fn = os.popen(
+                "osascript -e 'tell application \"System Events\" to get "
+                "name of first application process whose frontmost is true'"
+            ).read()
+        except Exception:
+            fn = "Python"
+        if "ython" not in fn and "ipcut" not in fn and "RipCut" not in fn:
+            pid = os.getpid()
+            os.system(
+                "osascript -e 'tell application \"System Events\" to "
+                "set frontmost of (first application process whose unix id is "
+                f"{pid}) to true'" " >/dev/null 2>&1"
+            )
+        root.after(period, tick)
+    tick()
+
+if os.environ.get("E2E_TARGET_FRONTMOST") == "keep":
+    keep_frontmost()
+
 root.mainloop()
