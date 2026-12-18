@@ -323,7 +323,7 @@ pub fn run_selftest() -> i32 {
 
     // 9. encryption at rest: a persisted store round trips through the
     // encrypted envelope and the plaintext never touches the disk
-    // (deterministic because the key is forced, never read from a real
+    // (deterministic because the fake key source never reads a real
     // keychain here).
     {
         let dir =
@@ -331,13 +331,14 @@ pub fn run_selftest() -> i32 {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("stores.json");
-        let mut key = [0u8; 32];
-        getrandom::fill(&mut key).unwrap();
-        crate::crypt::force_key(key);
+        let key = crate::storefile::FakeKey::derived_from("ripcut-selftest");
 
         let store_state = AppState::with_limits(50);
         store_state.configure(crate::state::AppStatePaths {
-            persist_path: Some(path.clone()),
+            store_file: Some(crate::storefile::StoreFile::new(
+                path.clone(),
+                crate::storefile::FakeKey::with(key),
+            )),
             ..Default::default()
         });
         store_state.push_history("selftest secret".into());
@@ -355,7 +356,10 @@ pub fn run_selftest() -> i32 {
 
         let restored = AppState::with_limits(50);
         restored.configure(crate::state::AppStatePaths {
-            persist_path: Some(path.clone()),
+            store_file: Some(crate::storefile::StoreFile::new(
+                path.clone(),
+                crate::storefile::FakeKey::with(key),
+            )),
             ..Default::default()
         });
         restored.load_persisted();
@@ -379,7 +383,10 @@ pub fn run_selftest() -> i32 {
         std::fs::write(&path, r#"{"v":1,"enc":"aes-256-gcm","data":"AAAA"}"#).unwrap();
         let corrupt_state = AppState::with_limits(50);
         corrupt_state.configure(crate::state::AppStatePaths {
-            persist_path: Some(path.clone()),
+            store_file: Some(crate::storefile::StoreFile::new(
+                path.clone(),
+                crate::storefile::FakeKey::with(key),
+            )),
             ..Default::default()
         });
         corrupt_state.load_persisted();

@@ -25,8 +25,18 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 $app = Join-Path $script:RepoRoot "src-tauri\target\release\ripcut.exe"
 $appData = Join-Path $env:APPDATA "app.ripcut.desktop"
 $store = Join-Path $appData "stores.json"
+# the run's store key: the app fully encrypts stores.json with it, and
+# every harness read decrypts with RIPCUT_STORE_KEY (store_read.js)
+$rngBytes = New-Object byte[] 32
+[System.Security.Cryptography.RandomNumberGenerator]::Fill($rngBytes)
+$env:RIPCUT_STORE_KEY = [Convert]::ToBase64String($rngBytes)
 $settings = Join-Path $appData "settings.json"
 $timeoutSec = if ($env:E2E_TIMEOUT) { [int]$env:E2E_TIMEOUT } else { 60 }
+
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+  Write-Host "e2e-windows: node missing - store reads decrypt through store_read.js and cannot run without it (install node: https://nodejs.org, or winget install openjs.nodejs)"
+  exit 2
+}
 
 $appProc = $null
 $targetProc = $null
@@ -199,9 +209,15 @@ function Get-ClipText([int]$maxAgeMs = 0) {
   return ""
 }
 
-# -- the app's own store (as persisted, JSON) -------------------------
+# -- the app's own store (as persisted, decrypted by store_read.js) ----
+# The store is fully encrypted with this run's key; every read goes
+# through the decrypt helper (node, key from RIPCUT_STORE_KEY).
 function Read-Store {
-  try { return (Get-Content $store -Raw -ErrorAction Stop | ConvertFrom-Json) } catch { return $null }
+  try {
+    $text = & node (Join-Path $PSScriptRoot "store_read.js") $store 2>$null
+    if ($LASTEXITCODE -ne 0 -or $null -eq $text) { return $null }
+    return ($text -join "`n" | ConvertFrom-Json)
+  } catch { return $null }
 }
 function Front-Item {
   $s = Read-Store
@@ -290,8 +306,8 @@ function Start-App {
   Remove-Item $store -Force -ErrorAction SilentlyContinue
   $stdoutFile = Join-Path $work "app-stdout.log"
   $stderrFile = Join-Path $work "app-stderr.log"
-  # harness reads stores.json directly: keep it plaintext for this run
-  $env:RIPCUT_DISABLE_ENCRYPTION = "1"
+  # the store is fully encrypted with this run's key; every read goes
+  # through store_read.js with the same RIPCUT_STORE_KEY
   $appProc = Start-Process -FilePath $app -PassThru -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile
   $script:appProc = $appProc
   if (-not $appProc) { throw "app process failed to start" }

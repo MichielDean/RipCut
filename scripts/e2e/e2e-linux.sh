@@ -31,6 +31,9 @@ export XDG_DATA_HOME XDG_CONFIG_HOME
 APP_DATA="$XDG_DATA_HOME/app.ripcut.desktop"
 APP_CONFIG="$XDG_CONFIG_HOME/app.ripcut.desktop"
 STORE="$APP_DATA/stores.json"
+# the run's store key: the app fully encrypts stores.json with it, and
+# every harness read decrypts with RIPCUT_STORE_KEY (store_read.js)
+export RIPCUT_STORE_KEY="$(openssl rand -base64 32)"
 SETTINGS="$APP_CONFIG/settings.json"
 mkdir -p "$APP_DATA" "$APP_CONFIG"
 
@@ -83,48 +86,64 @@ clip_write_image() { xclip -selection clipboard -in -t image/png -i "$1" -d "$DI
 clip_read_text() { xclip -selection clipboard -out -d "$DISPLAY" 2>/dev/null; }
 
 # ── store helpers (the app's own persistence, as persisted) ─────────
+# The store is fully encrypted with this run's key; every read goes
+# through the decrypt helper (node, key from RIPCUT_STORE_KEY) and the
+# parsers below consume its JSON on stdin.
+store_json() { # prints the decrypted store JSON ({} when unreadable)
+  # a helper failure is a decryption problem, never read as empty history:
+  # the helper's stderr names the cause loudly
+  local body
+  local -i status=0
+  body="$(node "$SCRIPT_DIR/store_read.js" "$STORE" 2>"$WORK/store-read.stderr")" || status=1
+  if (( status )); then
+    local message
+    message="$(head -1 "$WORK/store-read.stderr")"
+    echo "e2e-linux: store-read.js failed: $message" >&2
+    echo "e2e-linux: store-read.js failed: $message" >> "$WORK/store-read-failures.log"
+    echo '{}'
+    return 0
+  fi
+  printf '%s\n' "$body"
+}
+
 store_items() { # prints the persisted history as newline-separated JSON values
-  python3 - "$STORE" <<'PY'
+  store_json | python3 -c '
 import json, sys
 try:
-    data = json.load(open(sys.argv[1]))
+    data = json.load(sys.stdin)
 except Exception:
     sys.exit(0)
 for item in data.get("history", []):
     print(json.dumps(item))
-PY
+'
 }
 
 front_item() { store_items | head -1; }
 
 # front == plain text item value (or empty)
 store_front_text() {
-  python3 - "$STORE" <<'PY'
+  store_json | python3 -c '
 import json, sys
 try:
-    data = json.load(open(sys.argv[1])); h = data["history"][0]
+    h = json.load(sys.stdin)["history"][0]
 except Exception:
     sys.exit(0)
 print(h if isinstance(h, str) else "")
-PY
+'
 }
 
 store_len() { store_items | wc -l; }
 
 store_count_of() { # occurrences of one text item
-  python3 - "$STORE" "$1" <<'PY'
-import json, sys
+  store_json | STORE_WANT="$1" python3 -c '
+import json, os, sys
 try:
-    data = json.load(open(sys.argv[1]))
+    data = json.load(sys.stdin)
 except Exception:
     print(0); sys.exit(0)
-text = sys.argv[2]
-cnt = 0
-for it in data["history"]:
-    if isinstance(it, str) and it == text:
-        cnt += 1
-print(cnt)
-PY
+want = os.environ["STORE_WANT"]
+print(sum(1 for it in data.get("history", []) if isinstance(it, str) and it == want))
+'
 }
 
 wait_for() { # wait_for <seconds> <function-name...> — retry until it exits 0
@@ -297,8 +316,9 @@ PY
 start_app() {
   # A session bus: the tray/StatusNotifier path wants D-Bus even on X11.
   rm -f "$APP_DATA/ripcut-debug.log"
-  # harness reads stores.json directly: keep it plaintext for this run
-  RIPCUT_DISABLE_ENCRYPTION=1 dbus-run-session -- "$APP" > "$WORK/app-stdout.log" 2>&1 &
+  # the store is fully encrypted with this run's key; every read goes
+  # through store_read.js with the same RIPCUT_STORE_KEY
+  dbus-run-session -- "$APP" > "$WORK/app-stdout.log" 2>&1 &
   APP_PID=$!
   # ready when the app itself has (re)written settings.json
   wait_for "$APP_TIMEOUT" app_ready || { cat "$WORK/app-stdout.log"; die "app never became ready (settings.json)"; }
@@ -386,13 +406,13 @@ scenario_search_paste() {
   local query="alpha"
   # expected: newest item containing the query (the bezel filters on it)
   local expected_text
-  expected_text="$(python3 - "$STORE" "$query" <<'PY'
-import json, sys
-q = sys.argv[2]
-for item in reversed(json.load(open(sys.argv[1])).get("history", [])):
-    if isinstance(item, str) and q in item.lower():
-        print(item); break
-PY
+  expected_text="$(store_json | STORE_Q="$query" python3 -c '
+import json, os, sys
+q = os.environ["STORE_Q"]
+hits = [item for item in reversed(json.load(sys.stdin).get("history", []))
+        if isinstance(item, str) and q in item.lower()]
+print(hits[0] if hits else "", end="")
+'
 )"
   if [[ -z "$expected_text" ]]; then
     record "search-paste" fail "no history item contains query '$query' — can't exercise search"
@@ -496,18 +516,17 @@ scenario_image() {
   local front="" width="" height="" imgfile=""
   while (( SECONDS < deadline )); do
     front="$(front_item)"
-    read -r width height imgfile <<<"$(python3 - "$STORE" <<'PY'
+    read -r width height imgfile <<<"$(store_json | python3 -c '
 import json, sys
 try:
-    front = json.load(open(sys.argv[1]))["history"][0]
+    front = json.load(sys.stdin)["history"][0]
 except Exception:
     print("", "", ""); raise SystemExit
 if isinstance(front, dict) and "image" in front:
     print(front["width"], front["height"], front["image"] + ".png")
 else:
     print("", "", "")
-PY
-)"
+')"
     [[ -n "$imgfile" ]] && break
     sleep 0.6
   done
@@ -572,7 +591,7 @@ print(item if isinstance(item, str) else "")' "$(store_items | sed -n '3p')" 2>/
 # ── main ─────────────────────────────────────────────────────────────
 chmod +x "$APP" 2>/dev/null || true
 [[ -x "$APP" ]] || die "app binary missing: $APP (build with: npm ci && npm run build && cargo build, in src-tauri)"
-for need in Xvfb xdotool xclip openbox import convert python3 dbus-run-session; do
+for need in node openssl Xvfb xdotool xclip openbox import convert python3 dbus-run-session; do
   command -v "$need" >/dev/null || die "missing dependency: $need"
 done
 # display probe tool (x11-utils); xdotool covers the same check if absent
