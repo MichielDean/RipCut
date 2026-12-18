@@ -207,8 +207,16 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
                 let _ = state.favorite_selected();
             }
             keyrouter::Action::Save { with_shift } => {
-                match state.save_selected_to_file(*with_shift) {
-                    Some(path) => log::info!("clipping saved: {}", path.display()),
+                match state.save_selected_to_file() {
+                    Some(path) => {
+                        log::info!("clipping saved: {}", path.display());
+                        // The shift variant composes the removal here, and
+                        // only when the save succeeded: a failed save never
+                        // discards the entry.
+                        if *with_shift {
+                            state.delete_selected();
+                        }
+                    }
                     None => log::error!("clipping save failed"),
                 }
             }

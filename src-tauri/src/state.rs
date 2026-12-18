@@ -11,6 +11,17 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 const DEFAULT_MAX_ITEMS: usize = 100;
+
+/// Image files an entry keeps alive: the one walk beside ItemKind that
+/// every mutation's evicted derivation goes through. Shared by the
+/// single-entry removal, the store drain, and the evicting pushes.
+fn referenced_image_files(item: &HistoryItem) -> Vec<String> {
+    match &item.kind {
+        ItemKind::Image { file, .. } => vec![file.clone()],
+        ItemKind::Text => Vec::new(),
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct AppStatePaths {
     /// The persisted-store file handle; None keeps persistence off
@@ -220,21 +231,28 @@ impl AppState {
         self.images.set_dir(images_dir);
     }
 
-    /// Clear the main history store (favorites stay). Image
-    /// files whose only references lived in history are released on disk.
+    /// Clear the main history store (favorites stay, like Flycut).
     pub fn clear_history(&self) {
-        let mut evicted = Vec::new();
-        {
-            let mut history = lock(&self.history);
-            history.items.iter().for_each(|i| {
-                if let ItemKind::Image { file, .. } = &i.kind {
-                    evicted.push(file.clone());
-                }
-            });
-            history.items.clear();
-            history.selection = 0;
-        }
+        self.remove_all(Store::History);
+    }
+
+    /// Remove every entry of one store through the Mutation seam: the
+    /// reference walk happens once, and release plus persistence flow
+    /// through commit_mutation. Callers never hand-derive evicted files.
+    pub(crate) fn remove_all(&self, store: Store) -> StoreView {
+        let evicted = {
+            let mut store_state = self.store_of(store);
+            let evicted: Vec<String> = store_state
+                .items
+                .iter()
+                .flat_map(referenced_image_files)
+                .collect();
+            store_state.items.clear();
+            store_state.selection = 0;
+            evicted
+        };
         self.commit_mutation(evicted);
+        self.view()
     }
 
     /// One commit at the seam every eviction-bearing store mutation flows
@@ -246,6 +264,19 @@ impl AppState {
     fn commit_mutation(&self, evicted: Vec<String>) {
         self.delete_unreferenced_images(evicted);
         self.persist();
+    }
+
+    /// One removal through the Mutation seam: take the entry identified
+    /// by content out of a store, release its image file through the
+    /// reference GC, persist, and reclamp the selection. Every
+    /// remove-one-entry mutation flows through here; callers never
+    /// hand-derive evicted files or hand-run release and persistence.
+    fn remove_item(&self, store: Store, content: &str) -> StoreView {
+        if let Some(item) = self.store_of(store).take_content(content) {
+            self.commit_mutation(referenced_image_files(&item));
+            self.reclamp_selection();
+        }
+        self.view()
     }
 
     fn active(&self) -> Store {
@@ -416,50 +447,33 @@ impl AppState {
     }
 
     /// Delete the selected item from the active store only (the bezel's
-    /// Delete and Backspace keys outside search). Image-backed entries
-    /// release their PNG through the reference-counted GC in
-    /// commit_mutation; an empty selection is a clean no-op; the search
-    /// query survives and the selection reclamps onto the remaining
-    /// matches.
+    /// Delete and Backspace keys outside search). The removal flows
+    /// through the one Mutation seam: image-backed entries release
+    /// their PNG via the reference-counted GC, an empty selection is a
+    /// clean no-op, the search query survives and the selection
+    /// reclamps onto the remaining matches.
     pub fn delete_selected(&self) -> StoreView {
         let active = self.active();
         if let Some(item) = self.search_selected_item() {
-            self.remove_selected(active, &item);
+            self.remove_item(active, &item.content);
         }
         self.view()
     }
 
     /// Save the selected item to a Desktop clipping file (the S key).
-    /// Shift+S (delete flag) removes it from its store afterwards.
-    /// Text clips become .txt; image clips are copied as .png.
-    pub fn save_selected_to_file(&self, delete_after: bool) -> Option<PathBuf> {
-        let active = self.active();
+    /// Text clips become .txt; image clips are copied as .png. Deleting
+    /// afterwards composes at the executor, and only when the save
+    /// succeeded.
+    pub fn save_selected_to_file(&self) -> Option<PathBuf> {
         let item = self.search_selected_item()?;
         let dir = lock(&self.save_dir).clone()?;
-        let path = match &item.kind {
+        match &item.kind {
             ItemKind::Text => crate::clippings::save_text(&dir, &item.content),
             ItemKind::Image { file, .. } => {
                 let source = self.image_path(file)?;
                 crate::clippings::save_image(&dir, &source)
             }
-        };
-        if delete_after {
-            self.remove_selected(active, &item);
         }
-        path
-    }
-
-    /// Drop the selected item from its store, releasing an image-backed
-    /// entry's PNG through the reference-counted GC in commit_mutation,
-    /// and reclamp the selection onto the remaining matches.
-    fn remove_selected(&self, active: Store, item: &HistoryItem) {
-        self.store_of(active).take_content(&item.content);
-        let file = match &item.kind {
-            ItemKind::Image { file, .. } => Some(file.clone()),
-            ItemKind::Text => None,
-        };
-        self.commit_mutation(file.into_iter().collect());
-        self.reclamp_selection();
     }
 
     /// The item to paste: the selected (query-filtered) item of the active store.
@@ -830,9 +844,9 @@ mod tests {
         let s = state();
         s.configure(testutil::save(&dir));
         s.push_history("clipping body".into());
-        let path = s.save_selected_to_file(false).unwrap();
+        let path = s.save_selected_to_file().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "clipping body");
-        // still in history when delete_after is false
+        // saving alone removes nothing; the executor composes the removal
         assert_eq!(s.view().items.len(), 1);
         testutil::clean(&dir);
     }
@@ -1249,7 +1263,7 @@ mod tests {
         s.configure(testutil::save(&dir).with_images(&images));
         let item = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         s.push_item(item);
-        let saved = s.save_selected_to_file(false).unwrap();
+        let saved = s.save_selected_to_file().unwrap();
         assert!(saved.to_string_lossy().ends_with(".png"));
         assert!(saved
             .file_name()
