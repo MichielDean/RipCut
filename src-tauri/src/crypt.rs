@@ -104,7 +104,9 @@ fn key_source() -> Result<[u8; KEY_BYTES], String> {
 }
 
 fn decode_stored_key(b64: &str) -> Result<[u8; KEY_BYTES], String> {
-    let raw = B64.decode(b64.trim()).map_err(|e| format!("stored key not base64: {e}"))?;
+    let raw = B64
+        .decode(b64.trim())
+        .map_err(|e| format!("stored key not base64: {e}"))?;
     let key: [u8; KEY_BYTES] = raw
         .as_slice()
         .try_into()
@@ -114,8 +116,10 @@ fn decode_stored_key(b64: &str) -> Result<[u8; KEY_BYTES], String> {
 
 fn create_stored_key(entry: &keyring::Entry) -> Result<[u8; KEY_BYTES], String> {
     let mut key = [0u8; KEY_BYTES];
-    getrandom::getrandom(&mut key).map_err(|e| e.to_string())?;
-    entry.set_password(&B64.encode(key)).map_err(|e| e.to_string())?;
+    getrandom::fill(&mut key).map_err(|e| e.to_string())?;
+    entry
+        .set_password(&B64.encode(key))
+        .map_err(|e| e.to_string())?;
     Ok(key)
 }
 
@@ -123,9 +127,9 @@ fn create_stored_key(entry: &keyring::Entry) -> Result<[u8; KEY_BYTES], String> 
 fn seal(key: &[u8; KEY_BYTES], plaintext: &[u8]) -> Result<Vec<u8>, String> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| e.to_string())?;
     let mut nonce = [0u8; NONCE_BYTES];
-    getrandom::getrandom(&mut nonce).map_err(|e| e.to_string())?;
+    getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
     let ct = cipher
-        .encrypt(Nonce::from_slice(&nonce), plaintext)
+        .encrypt(&Nonce::try_from(&nonce[..]).expect("nonce size"), plaintext)
         .map_err(|e| e.to_string())?;
     let mut out = Vec::with_capacity(NONCE_BYTES + ct.len());
     out.extend_from_slice(&nonce);
@@ -140,7 +144,7 @@ fn open(key: &[u8; KEY_BYTES], sealed: &[u8]) -> Result<Vec<u8>, String> {
     let (nonce, ct) = sealed.split_at(NONCE_BYTES);
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| e.to_string())?;
     cipher
-        .decrypt(Nonce::from_slice(nonce), ct)
+        .decrypt(&Nonce::try_from(nonce).expect("nonce size"), ct)
         .map_err(|_| "decryption failed (wrong key or corrupted data)".to_string())
 }
 
@@ -235,7 +239,7 @@ mod tests {
 
     fn key() -> [u8; KEY_BYTES] {
         let mut k = [0u8; KEY_BYTES];
-        getrandom::getrandom(&mut k).unwrap();
+        getrandom::fill(&mut k).unwrap();
         k
     }
 

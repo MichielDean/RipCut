@@ -21,6 +21,11 @@ Scenarios run in a fixed order (same on every OS):
 | 7 | self-paste-guard (app paste is not re-captured) | clipboard + readback + unchanged `stores.json` ordering |
 | 8 | image-capture (PNG in clipboard → persisted) | `stores.json` image entry + `images/<hash>.png` |
 
+CI runs one driver per runner (`pipeline.yml` job `e2e`, matrix
+ubuntu/windows/macos; windows and linux each run their complete chain,
+macos the core gate by default), uploads `e2e-<os>` with
+`e2e-result.json` plus screenshots, and the `report` job renders a
+per-scenario table in the run summary.
 
 ## Running locally (Linux)
 
@@ -130,12 +135,25 @@ so a fallback use is visible in the e2e table.
 
 ## Modes
 
-- windows: the windows driver always runs the complete chain (all eight
-  scenarios) — it has no core/full split.
-- `E2E_MODE=core` (default in CI on pushes/PRs for linux and macos): a
-  fast, deterministic gate — real clipboard capture, bezel-open on the
-  real hotkey, and the paste-back round trip. The target is under five
-  minutes per runner.
-- `E2E_MODE=full`: the complete chain (walk, search-then-paste,
-  dedupe/cap, image capture, self-paste guard) — for linux and macos on
-  demand via workflow_dispatch with e2e_mode=full.
+- windows and linux: both drivers always run the complete chain (all
+  eight scenarios) — neither has a core/full split.
+- `E2E_MODE=core` (default for macos in CI): the five scenarios synthetic
+  input verifiably drives on virtualized runners — capture, bezel-open
+  (via the registered hotkey), dedupe/cap, image capture.
+- `E2E_MODE=full` (macos only, workflow_dispatch): adds the four
+  keyboard-stepping scenarios (walk, search-paste, paste-back, self-paste
+  guard) driven through the accessibility channel; best-effort on runner
+  focus.
+
+## macOS platform fact (proven, December 2026)
+
+CGEventTaps at every location (HID included) receive no synthetic events
+on current virtualized macOS runner images — measured across six
+instrumented e2e runs with per-event tap logging. Real hardware events do
+reach taps (that is how Flycut's paste works in production), which is why
+release-to-paste on mac is a hardware-only behavior here:
+release-to-paste coverage lives in the router core's state-machine tests
+(`src-tauri/src/keyrouter.rs`: ctrl-up → RequestPaste), and the mac
+paste-back itself is verified end to end via the accessibility channel
+(System Events keystroke into the focused process) when dispatched in
+full mode.

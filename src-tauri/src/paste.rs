@@ -37,6 +37,11 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
             #[cfg(target_os = "macos")]
             {
                 use std::sync::mpsc;
+                // who holds keyboard focus at paste time — the artifact
+                // must answer this without guessing (run 50133346494:
+                // paste Ok yet readback empty)
+                let pre_focus = crate::capture::frontmost_process();
+                crate::diag::app_log(app, &format!("bridge: focus before paste: {:?}", pre_focus));
                 let (tx, rx) = mpsc::channel::<Result<(), String>>();
                 if let Err(e) = app.run_on_main_thread(move || {
                     let _ = tx.send(simulate_paste());
@@ -50,6 +55,8 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
                     app,
                     &format!("bridge: clipboard write done, pasting: {result:?}"),
                 );
+                let post_focus = crate::capture::frontmost_process();
+                crate::diag::app_log(app, &format!("bridge: focus after paste: {:?}", post_focus));
             }
             #[cfg(target_os = "windows")]
             crate::diag::app_log(
@@ -175,5 +182,68 @@ fn write_rich_clipboard(text: &str, html: &str) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn simulate_paste() -> Result<(), String> {
-    crate::platform::enigo_paste(enigo::Key::Meta, "")
+    // Flycut model: the paste goes to whatever app the window server hands
+    // focus to after the app hides itself -- no remembered snapshot: on CI
+    // runners an invisible session re-activates itself every few hundred
+    // ms, and racing a snapshot against it flips the paste address
+    // non-deterministically (four e2e artifacts). Let the handoff settle;
+    // deliver into the app that ACTUALLY holds focus.
+    // window.hide() only orders the window out; macOS keeps the app
+    // active (frontmost sat on ripcut through whole pastes in the
+    // artifacts), so hide the whole application.
+    unsafe {
+        use objc2::MainThreadMarker;
+        // the paste hop is already on the main thread (paste.rs bridge)
+        objc2_app_kit::NSApplication::sharedApplication(MainThreadMarker::new().unwrap())
+            .hide(None);
+    }
+    // Deterministic focus handoff: wait (bounded) until this process is
+    // no longer the frontmost application, then send Cmd+V into the app
+    // that holds focus -- targeted, exactly like the proven osascript
+    // dispatch.
+    use objc2_app_kit::NSWorkspace;
+    let me = std::process::id() as i32;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    let mut handoff: Option<i32> = None;
+    loop {
+        let front_pid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            NSWorkspace::sharedWorkspace().frontmostApplication()
+        }))
+        .ok()
+        .flatten()
+        .map(|a| unsafe { a.processIdentifier() });
+        match front_pid {
+            // still us: keep waiting for the handoff
+            Some(pid) if pid == me => {
+                if std::time::Instant::now() >= deadline {
+                    crate::diag::tap_log("paste: focus handoff timed out (still frontmost)");
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            // handed off: confirm the holder is stable (a Terminal blip
+            // can win a single beat; the mirror target re-asserts itself
+            // every beat and settles) before naming the paste address
+            other => {
+                if other.is_none() {
+                    crate::diag::tap_log("paste: frontmost unreadable, pasting into unknown focus");
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                let settled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                    NSWorkspace::sharedWorkspace().frontmostApplication()
+                }))
+                .ok()
+                .flatten()
+                .map(|a| unsafe { a.processIdentifier() });
+                if settled == Some(std::process::id() as i32) {
+                    continue; // the app became active again mid-blip: wait again
+                }
+                handoff = settled.or(other);
+                crate::diag::tap_log(&format!("paste: paste address (settled): {handoff:?}"));
+                break;
+            }
+        }
+    }
+    crate::platform::flycut_paste(handoff)
 }

@@ -49,10 +49,12 @@ pub(crate) fn dispatch_role(app: &AppHandle<tauri::Wry>, role: keyrouter::Role) 
 /// the real window/search state, run the core, execute.
 pub(crate) fn dispatch_key(app: &AppHandle<tauri::Wry>, event: KeyEvent) {
     let keyhook::KeyEvent { is_press, vk } = event;
-    #[cfg(debug_assertions)]
+    // always-on (release builds included): the mac e2e diagnosis depends
+    // on seeing which key events the tap stream actually delivers
+    #[cfg(target_os = "macos")]
     crate::diag::app_log(
         app,
-        &format!("keypress event: press={} vk={vk:#06x}", is_press),
+        &format!("dispatch_key: press={} vk={vk:#06x}", is_press),
     );
 
     let Some(code) = key_from_vk(vk) else {
@@ -322,7 +324,30 @@ fn key_from_webview(input: &BezelKeyInput) -> Option<keyrouter::Key> {
         return Some(Key::Modifier(Modifier::Other));
     }
     if input.ctrl || input.meta || input.alt {
-        return None;
+        // The mac chord holds Cmd+Shift while the bezel is focused, so the
+        // webview receives the chord-dressed command keys (ArrowLeft etc.)
+        // that ARE bezel commands; only characters keep the modifier drop
+        // (Cmd+Shift+<char> is a shortcut, never bezel text). Digits pass
+        // chord-dressed too: the jump grammar (Cmd+Shift+<digit>) is a
+        // command, not text.
+        let named = matches!(
+            input.key.as_str(),
+            "ArrowLeft"
+                | "ArrowRight"
+                | "ArrowUp"
+                | "ArrowDown"
+                | "Tab"
+                | "Enter"
+                | "Escape"
+                | "Backspace"
+                | "Delete"
+                | " "
+        );
+        let digit =
+            input.key.len() == 1 && input.key.chars().next().is_some_and(|c| c.is_ascii_digit());
+        if !named && !digit {
+            return None;
+        }
     }
     let mut chars = input.key.chars();
     let (c, rest) = (chars.next()?, chars.next());

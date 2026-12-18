@@ -7,7 +7,8 @@ use crate::diag::tap_log as tap_diag;
 
 use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
 use core_graphics::event::{
-    CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType, EventField,
+    CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
+    CallbackResult, EventField,
 };
 
 pub struct KeyEvent {
@@ -34,6 +35,81 @@ pub fn accessibility_prompt() {
 extern "C" {
     fn AXIsProcessTrusted() -> bool;
     fn AXIsProcessTrustedWithOptions(options: *const std::ffi::c_void) -> bool;
+}
+
+// macOS kVK ANSI keycode → the shared Windows-vk space (vk.rs). Covers the
+// keys the router grammar consumes: modifiers (FlagsChanged events carry
+// the modifier keycodes), letters, digits, and the named command keys.
+// Unknown codes map to 0, which matches no key and is dropped downstream.
+fn ansi_to_vkey(kc: u32, flags_changed: bool) -> u32 {
+    if flags_changed {
+        return match kc {
+            54 | 55 => vk::CTRL_L,  // left/right command → the chord modifier
+            56 | 60 => vk::SHIFT_L, // left/right shift
+            58 | 61 => vk::ALT_L,   // option
+            59 | 62 => vk::CTRL_L,  // control
+            _ => 0,
+        };
+    }
+    // Letters arrive in keyboard-layout order (kVK_ANSI), one code each.
+    let letter = match kc {
+        0 => Some('A'),
+        1 => Some('S'),
+        2 => Some('D'),
+        3 => Some('F'),
+        4 => Some('H'),
+        5 => Some('G'),
+        6 => Some('Z'),
+        7 => Some('X'),
+        8 => Some('C'),
+        9 => Some('V'),
+        11 => Some('B'),
+        12 => Some('Q'),
+        13 => Some('W'),
+        14 => Some('E'),
+        15 => Some('R'),
+        16 => Some('Y'),
+        17 => Some('T'),
+        31 => Some('O'),
+        32 => Some('U'),
+        33 => Some('['),
+        34 => Some('I'),
+        35 => Some('P'),
+        37 => Some('L'),
+        38 => Some('J'),
+        40 => Some('K'),
+        45 => Some('N'),
+        46 => Some('M'),
+        _ => None,
+    };
+    if let Some(c) = letter {
+        // Only plain letters map to the letter vk space; punctuation keeps
+        // its own identity below.
+        return if c.is_ascii_uppercase() { c as u32 } else { 0 };
+    }
+    match kc {
+        18 => b'1' as u32,
+        19 => b'2' as u32,
+        20 => b'3' as u32,
+        21 => b'4' as u32,
+        22 => b'6' as u32,
+        23 => b'5' as u32,
+        25 => b'9' as u32,
+        26 => b'7' as u32,
+        28 => b'8' as u32,
+        29 => b'0' as u32, // digits (keyboard-order kVK_ANSI codes)
+        36 => vk::RETURN,
+        48 => vk::TAB,
+        49 => vk::SPACE,
+        51 => vk::BACKSPACE,
+        53 => vk::ESC,
+        117 => vk::DELETE,
+        123 => vk::LEFT,
+        124 => vk::RIGHT,
+        125 => vk::DOWN,
+        126 => vk::UP,
+        _ => 0,
+    }
 }
 
 /// Installs the event tap on a dedicated thread whose own run loop pumps the
@@ -65,12 +141,23 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                 ],
                 move |_proxy, event_type, event| {
                     let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
-                    tap_diag(&format!("tap recv: {event_type:?} kc={keycode}"));
+                    // No file I/O here: the tap is a ListenOnly tap, and
+                    // macOS auto-disables taps whose callback slows the
+                    // event stream (logged "tap enabled" then silence —
+                    // five e2e artifacts lost the whole stream to this).
+                    // The translated event is logged by the router worker
+                    // (dispatch_key) instead.
+                    let vk = ansi_to_vkey(
+                        keycode as u32,
+                        matches!(event_type, CGEventType::FlagsChanged),
+                    );
                     let _ = tx.send(KeyEvent {
                         is_press: matches!(event_type, CGEventType::KeyDown),
-                        vk: keycode as u32,
+                        vk,
                     });
-                    None
+                    // Keep: pass the event through to later consumers
+                    // (same semantics as the 0.24 Option<CGEvent>::None).
+                    CallbackResult::Keep
                 },
             )
         } {
@@ -82,7 +169,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
         };
 
         let runloop_source = event_tap
-            .mach_port
+            .mach_port()
             .create_runloop_source(0)
             .expect("create_runloop_source failed");
         unsafe {
