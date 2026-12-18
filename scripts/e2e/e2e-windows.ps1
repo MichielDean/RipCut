@@ -358,10 +358,14 @@ function Start-Target {
   Focus-Target
 }
 function Focus-Target {
-  (New-Object -ComObject WScript.Shell).AppActivate($script:targetProc.Id) | Out-Null
+  $id = $script:targetProc.Id
+  (New-Object -ComObject WScript.Shell).AppActivate($id) | Out-Null
   # AppActivate is async: poll until the target process actually owns the
   # foreground window (falls through if the platform lied)
-  Wait-Until { [WinE2E]::ForegroundProcessId() -eq $script:targetProc.Id } 3 | Out-Null
+  Wait-Until { [WinE2E]::ForegroundProcessId() -eq $id } 3 | Out-Null
+  if ([WinE2E]::ForegroundProcessId() -ne $id) {
+    Write-Host "e2e-windows: warn: target window never took the foreground (fg pid $([WinE2E]::ForegroundProcessId()), want $id)"
+  }
 }
 function Reset-Target {
   Focus-Target
@@ -589,7 +593,9 @@ function Scenario-SelfPasteGuard {
   }
   Reset-Target
   Open-Bezel
-  Wait-Until { Bezel-Visible } 5 250 | Out-Null
+  if (-not (Wait-Until { Bezel-Visible } 5 250)) {
+    Record "self-paste-guard" $false "bezel never became visible after the chord (fg pid $([WinE2E]::ForegroundProcessId()))"; return
+  }
   Send-Tap $VK_2                       # jump to position 2 -> the third-newest item
   Start-Sleep -Milliseconds 400        # input pacing: let the walk step settle before the paste key, or the paste races the in-flight selection
   [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
@@ -599,6 +605,12 @@ function Scenario-SelfPasteGuard {
   # matters: releasing inside the guard window is exactly what the guard
   # protects against)
   if (-not (Wait-ReadbackEndsWith "e2e-selfp-b" 15)) {
+    # print the app's own bridge log so a missed paste is diagnosable from
+    # the run log alone (which item, and what restore_and_send reported)
+    $applog = Join-Path $appData "ripcut-debug.log"
+    if (Test-Path $applog) { Get-Content $applog -Tail 40 | ForEach-Object { Write-Host "applog: $_" } }
+    $tlog = Join-Path $work "target-stderr.log"
+    if (Test-Path $tlog) { Get-Content $tlog -Tail 15 | ForEach-Object { Write-Host "target-stderr: $_" } }
     Record "self-paste-guard" $false "paste never landed in the mirror (readback='$(Invoke-Readback)')"; return
   }
   Start-Sleep -Seconds 2               # remaining guard window + delivery margin
@@ -654,6 +666,17 @@ try {
   $failed = @($script:Results | Where-Object { -not $_.pass })
   if ($failed.Count -gt 0) { exit 1 } else { exit 0 }
 } finally {
+  # ship the app's own bridge log and the target/app stdouts with the
+  # artifact so a failed paste or step is diagnosable from the run alone
+  try {
+    New-Item -ItemType Directory -Force -Path (Join-Path $out "logs") | Out-Null
+    $applog = Join-Path $appData "ripcut-debug.log"
+    if (Test-Path $applog) { Copy-Item $applog (Join-Path $out ("logs\ripcut-debug.log")) -Force }
+    foreach ($l in @("app-stdout.log", "app-stderr.log", "target-stdout.log", "target-stderr.log")) {
+      $p = Join-Path $work $l
+      if (Test-Path $p) { Copy-Item $p (Join-Path $out ("logs\" + $l)) -Force }
+    }
+  } catch { Write-Host "e2e-windows: warn: log collection failed: $_" }
   Stop-App
   if ($script:targetProc) {
     try { Stop-Process -Id $script:targetProc.Id -Force -ErrorAction SilentlyContinue } catch {}
