@@ -529,8 +529,6 @@ mod tests {
         images: VecDeque<Result<RawImage, String>>,
         html: OptionDeque,
         raw: Option<RawImage>,
-        image_reads: usize,
-        raw_reads: usize,
         gate_denied: bool,
         process: Option<String>,
     }
@@ -547,8 +545,6 @@ mod tests {
                 images: VecDeque::new(),
                 html: VecDeque::new(),
                 raw: None,
-                image_reads: 0,
-                raw_reads: 0,
                 gate_denied: false,
                 process: None,
             }
@@ -591,7 +587,6 @@ mod tests {
         }
 
         fn read_image(&mut self) -> Result<RawImage, String> {
-            self.image_reads += 1;
             self.images
                 .pop_front()
                 .unwrap_or_else(|| Err("no image on the clipboard".into()))
@@ -602,7 +597,6 @@ mod tests {
         }
 
         fn read_raw_image(&mut self) -> Option<RawImage> {
-            self.raw_reads += 1;
             self.raw.take()
         }
 
@@ -623,15 +617,16 @@ mod tests {
         crate::exclusions::ExclusionRules::none()
     }
 
-    fn rules_with(rules: Vec<crate::settings::ExclusionRule>) -> crate::exclusions::ExclusionRules {
-        crate::exclusions::ExclusionRules::compile(&rules)
+    /// A poll callback that counts every capture, paired with the counter
+    /// to assert against (`captured.get()`).
+    fn counter() -> (impl FnMut() + 'static, std::rc::Rc<std::cell::Cell<usize>>) {
+        let captured = std::rc::Rc::new(std::cell::Cell::new(0));
+        let incr = captured.clone();
+        (move || incr.set(incr.get() + 1), captured)
     }
 
-    fn rule(pattern: &str, process: Option<&str>) -> crate::settings::ExclusionRule {
-        crate::settings::ExclusionRule {
-            pattern: pattern.into(),
-            process: process.map(Into::into),
-        }
+    fn rules_with(rules: Vec<crate::settings::ExclusionRule>) -> crate::exclusions::ExclusionRules {
+        crate::exclusions::ExclusionRules::compile(&rules)
     }
 
     #[test]
@@ -644,8 +639,7 @@ mod tests {
             MockClip::text(vec![Ok("hunter2".into()), Ok("hunter2".into())])
                 .with_process("1Password"),
         );
-        let captured = std::cell::Cell::new(0);
-        let mut cb = || captured.set(captured.get() + 1);
+        let (mut cb, captured) = counter();
 
         watcher.poll_one(&state, &rules, &mut cb);
         watcher.poll_one(&state, &rules, &mut cb);
@@ -657,12 +651,14 @@ mod tests {
     #[test]
     fn content_regex_rule_skips_capture_anywhere_process_scoping_applies() {
         let state = state();
-        let rules = rules_with(vec![rule("BEGIN [A-Z ]*PRIVATE KEY", None)]);
+        let rules = rules_with(vec![crate::settings::ExclusionRule::scoped(
+            "BEGIN [A-Z ]*PRIVATE KEY",
+            None,
+        )]);
         let mut watcher = Watcher::new(MockClip::text(vec![Ok(
             "-----BEGIN OPENSSH PRIVATE KEY-----".to_string(),
         )]));
-        let captured = std::cell::Cell::new(0);
-        let mut cb = || captured.set(captured.get() + 1);
+        let (mut cb, captured) = counter();
         watcher.poll_one(&state, &rules, &mut cb);
         assert_eq!(captured.get(), 0);
         assert!(state.view_items_of(Store::History).is_empty());
@@ -670,16 +666,15 @@ mod tests {
         // A process-scoped rule only fires for that process: the same
         // content captured from another process goes through, while the
         // scoped process's copy is skipped.
-        let scoped = rules_with(vec![rule("hunter2", Some("SecretServer"))]);
+        let scoped = rules_with(vec![crate::settings::ExclusionRule::scoped(
+            "hunter2",
+            Some("SecretServer"),
+        )]);
         let captured_from = |process: &str| {
             let mut watcher =
                 Watcher::new(MockClip::text(vec![Ok("hunter2".into())]).with_process(process));
-            let captured = std::cell::Cell::new(0);
-            {
-                let mut cb = || captured.set(captured.get() + 1);
-                let fresh = AppState::with_limits(5);
-                watcher.poll_one(&fresh, &scoped, &mut cb);
-            }
+            let (mut cb, captured) = counter();
+            watcher.poll_one(&AppState::with_limits(5), &scoped, &mut cb);
             captured.get()
         };
         assert_eq!(captured_from("SecretServer"), 0, "scoped process excluded");
@@ -693,8 +688,7 @@ mod tests {
         let mut watcher = Watcher::new(MockClip::text(vec![Ok(
             "Clipboard Viewer Ignore\r\ns3cret".to_string(),
         )]));
-        let captured = std::cell::Cell::new(0);
-        let mut cb = || captured.set(captured.get() + 1);
+        let (mut cb, captured) = counter();
         watcher.poll_one(&state, &rules, &mut cb);
         assert_eq!(captured.get(), 0);
 
@@ -718,14 +712,11 @@ mod tests {
             .clip
             .images
             .push_back(Ok(MockClip::ok_image(testutil::fake_rgba())));
-        let captured = std::cell::Cell::new(0);
-        let _tick = {
-            let mut cb = || captured.set(captured.get() + 1);
-            watcher.poll_one(&state, &rules, &mut cb)
-        };
+        let (mut cb, captured) = counter();
+        let _tick = watcher.poll_one(&state, &rules, &mut cb);
         assert_eq!(captured.get(), 0, "image from an excluded process skipped");
         assert!(state.view_items_of(Store::History).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
+        testutil::clean(&dir);
     }
 
     #[test]
@@ -736,8 +727,7 @@ mod tests {
             Ok("a".into()),
             Ok("b".into()),
         ]));
-        let captured = std::cell::Cell::new(0);
-        let mut cb = || captured.set(captured.get() + 1);
+        let (mut cb, captured) = counter();
 
         watcher.poll_one(&state, &no_rules(), &mut cb);
         watcher.poll_one(&state, &no_rules(), &mut cb);
@@ -754,10 +744,8 @@ mod tests {
         let state = state();
         let mut watcher =
             Watcher::new(MockClip::text(vec![Ok("a".into())]).with_html(Some("<b>a</b>")));
-        let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &no_rules(), &mut || {
-            captured.set(captured.get() + 1)
-        });
+        let (mut cb, captured) = counter();
+        watcher.poll_one(&state, &no_rules(), &mut cb);
 
         let items = state.view_items_of(Store::History);
         assert_eq!(captured.get(), 1);
@@ -780,10 +768,8 @@ mod tests {
                 .with_html(None)
                 .with_html(Some("<b>a</b>")),
         );
-        let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &no_rules(), &mut || {
-            captured.set(captured.get() + 1)
-        });
+        let (mut cb, captured) = counter();
+        watcher.poll_one(&state, &no_rules(), &mut cb);
         watcher.poll_one(&state, &no_rules(), &mut || {
             captured.set(captured.get() + 1)
         });
@@ -803,10 +789,8 @@ mod tests {
                 .with_html(Some("<b>a</b>"))
                 .with_html(None),
         );
-        let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &no_rules(), &mut || {
-            captured.set(captured.get() + 1)
-        });
+        let (mut cb, captured) = counter();
+        watcher.poll_one(&state, &no_rules(), &mut cb);
         watcher.poll_one(&state, &no_rules(), &mut || {
             captured.set(captured.get() + 1)
         });
@@ -835,10 +819,8 @@ mod tests {
                 .with_html(None)
                 .with_html(Some("<b>a</b>")),
         );
-        let captured = std::cell::Cell::new(0);
-        watcher.poll_one(&state, &no_rules(), &mut || {
-            captured.set(captured.get() + 1)
-        });
+        let (mut cb, captured) = counter();
+        watcher.poll_one(&state, &no_rules(), &mut cb);
         watcher.poll_one(&state, &no_rules(), &mut || {
             captured.set(captured.get() + 1)
         });
@@ -851,8 +833,7 @@ mod tests {
 
     #[test]
     fn image_capture_path_is_unchanged_by_html_reads() {
-        let dir = std::env::temp_dir().join(format!("ripcut-html-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = testutil::temp_dir("html");
         let state = state();
         state.configure(crate::state::testutil::images(&dir));
         let mut watcher =
@@ -862,15 +843,13 @@ mod tests {
             .images
             .push_back(Ok(MockClip::ok_image(crate::state::testutil::fake_rgba())));
 
-        let captured = std::cell::Cell::new(0);
-        let tick = watcher.poll_one(&state, &no_rules(), &mut || {
-            captured.set(captured.get() + 1)
-        });
+        let (mut cb, captured) = counter();
+        let tick = watcher.poll_one(&state, &no_rules(), &mut cb);
 
         assert_eq!(tick, Tick::Sleep);
         assert_eq!(captured.get(), 1);
         assert_eq!(state.view_items_of(Store::History).len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
+        testutil::clean(&dir);
     }
 
     #[test]
@@ -882,11 +861,8 @@ mod tests {
         state.mark_self_paste("a");
         let mut watcher = Watcher::new(MockClip::text(vec![Ok("a".into())]));
 
-        let captured = std::cell::Cell::new(0);
-        let tick = {
-            let mut cb = || captured.set(captured.get() + 1);
-            watcher.poll_one(&state, &no_rules(), &mut cb)
-        };
+        let (mut cb, captured) = counter();
+        let tick = watcher.poll_one(&state, &no_rules(), &mut cb);
 
         let items = state.view_items_of(Store::History);
         let contents: Vec<&str> = items.iter().map(|i| i.content.as_str()).collect();
@@ -903,8 +879,7 @@ mod tests {
         // watcher keeps polling without capturing.
         let state = state();
         let mut watcher = Watcher::new(MockClip::text(vec![Err("gated".into())]).deny_gate());
-        let captured = std::cell::Cell::new(0);
-        let mut cb = || captured.set(captured.get() + 1);
+        let (mut cb, captured) = counter();
 
         let tick = watcher.poll_one(&state, &no_rules(), &mut cb);
 
@@ -931,11 +906,8 @@ mod tests {
             .images
             .push_back(Ok(MockClip::ok_image(testutil::fake_rgba())));
 
-        let captured = std::cell::Cell::new(0);
-        let tick = {
-            let mut cb = || captured.set(captured.get() + 1);
-            watcher.poll_one(&state, &no_rules(), &mut cb)
-        };
+        let (mut cb, captured) = counter();
+        let tick = watcher.poll_one(&state, &no_rules(), &mut cb);
 
         assert_eq!(tick, Tick::Sleep, "captured image returns to sleep cadence");
         assert_eq!(captured.get(), 1, "view emitted on capture");
@@ -954,7 +926,7 @@ mod tests {
         };
         assert!(path.exists(), "png written to disk by capture");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        testutil::clean(&dir);
     }
 
     #[test]
@@ -966,11 +938,8 @@ mod tests {
             .images
             .push_back(Ok(MockClip::ok_image(Vec::new())));
 
-        let captured = std::cell::Cell::new(0);
-        let tick = {
-            let mut cb = || captured.set(captured.get() + 1);
-            watcher.poll_one(&state, &no_rules(), &mut cb)
-        };
+        let (mut cb, captured) = counter();
+        let tick = watcher.poll_one(&state, &no_rules(), &mut cb);
         assert_eq!(tick, Tick::Immediate, "empty pixels re-poll immediately");
         assert_eq!(captured.get(), 0);
         assert!(state.view_items_of(Store::History).is_empty());

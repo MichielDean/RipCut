@@ -18,19 +18,29 @@ interface Settings {
   exclusions: ExclusionRuleInput[];
 }
 
+// The draft mirrors the settings fields (snake_case on both sides), so no
+// field-by-field conversion runs between load and save.
 interface Draft {
-  hotkeys: { hotkey: string; hotkey_prev: string; hotkey_next: string };
-  historyLimit: number;
-  startMinimized: boolean;
-  movePastedToTop: boolean;
+  hotkey: string;
+  hotkey_prev: string;
+  hotkey_next: string;
+  history_limit: number;
+  start_minimized: boolean;
+  move_pasted_to_top: boolean;
   exclusionsText: string;
 }
 
 // The three hotkey rows differ only in label and settings field.
-const HOTKEY_ROWS: Array<[string, keyof Draft["hotkeys"]]> = [
+const HOTKEY_ROWS: Array<[string, "hotkey" | "hotkey_prev" | "hotkey_next"]> = [
   ["Paste hotkey", "hotkey"],
   ["Walk-back hotkey", "hotkey_prev"],
   ["Walk-forward hotkey", "hotkey_next"],
+];
+
+// The two toggle rows differ only in settings field and label.
+const CHECK_ROWS: Array<["start_minimized" | "move_pasted_to_top", string]> = [
+  ["start_minimized", "Start minimized (bezel hidden; tray icon only)"],
+  ["move_pasted_to_top", "Move pasted item to top of history"],
 ];
 
 // One exclusion rule per editor line: `regex | process` (the process part
@@ -64,10 +74,12 @@ function textToExclusions(text: string): ExclusionRuleInput[] {
 
 export default function SettingsPage() {
   const [draft, setDraft] = useState<Draft>({
-    hotkeys: { hotkey: "Ctrl+Shift+V", hotkey_prev: "Ctrl+Shift+Left", hotkey_next: "Ctrl+Shift+Right" },
-    historyLimit: 100,
-    startMinimized: false,
-    movePastedToTop: true,
+    hotkey: "Ctrl+Shift+V",
+    hotkey_prev: "Ctrl+Shift+Left",
+    hotkey_next: "Ctrl+Shift+Right",
+    history_limit: 100,
+    start_minimized: false,
+    move_pasted_to_top: true,
     exclusionsText: "",
   });
   const [status, setStatus] = useState("");
@@ -80,13 +92,10 @@ export default function SettingsPage() {
 
   useEffect(() => {
     invoke<Settings>(commands.getSettings)
-      .then((s) =>
+      .then(({ exclusions, ...loaded }) =>
         setDraft({
-          hotkeys: { hotkey: s.hotkey, hotkey_prev: s.hotkey_prev, hotkey_next: s.hotkey_next },
-          historyLimit: s.history_limit,
-          startMinimized: s.start_minimized,
-          movePastedToTop: s.move_pasted_to_top,
-          exclusionsText: exclusionsToText(s.exclusions ?? []),
+          ...loaded,
+          exclusionsText: exclusionsToText(exclusions ?? []),
         }),
       )
       .catch(() => setStatus("failed to load settings"));
@@ -111,22 +120,14 @@ export default function SettingsPage() {
 
   const save = async () => {
     try {
-      const { hotkeys, historyLimit, startMinimized, movePastedToTop, exclusionsText } = draft;
+      const { exclusionsText, ...settings } = draft;
       const updated = await invoke<Settings>(commands.updateSettings, {
-        patch: {
-          hotkey: hotkeys.hotkey,
-          hotkey_prev: hotkeys.hotkey_prev,
-          hotkey_next: hotkeys.hotkey_next,
-          history_limit: historyLimit,
-          start_minimized: startMinimized,
-          move_pasted_to_top: movePastedToTop,
-          exclusions: textToExclusions(exclusionsText),
-        },
+        patch: { ...settings, exclusions: textToExclusions(exclusionsText) },
       });
       setDraft({
         ...draft,
-        hotkeys: { ...hotkeys, hotkey: updated.hotkey },
-        historyLimit: updated.history_limit,
+        hotkey: updated.hotkey,
+        history_limit: updated.history_limit,
       });
       setStatus("saved");
     } catch (error) {
@@ -144,8 +145,8 @@ export default function SettingsPage() {
           {label} <span className="hint">(applies immediately)</span>
           <HotkeyInput
             label={label}
-            value={draft.hotkeys[field]}
-            onCommit={(v) => setDraft((d) => ({ ...d, hotkeys: { ...d.hotkeys, [field]: v } }))}
+            value={draft[field]}
+            onCommit={(v) => setDraft((d) => ({ ...d, [field]: v }))}
           />
         </label>
       ))}
@@ -156,28 +157,21 @@ export default function SettingsPage() {
           type="number"
           min={10}
           max={1000}
-          value={draft.historyLimit}
-          onChange={(e) => setDraft((d) => ({ ...d, historyLimit: Number(e.target.value) }))}
+          value={draft.history_limit}
+          onChange={(e) => setDraft((d) => ({ ...d, history_limit: Number(e.target.value) }))}
         />
       </label>
 
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={draft.startMinimized}
-          onChange={(e) => setDraft((d) => ({ ...d, startMinimized: e.target.checked }))}
-        />
-        Start minimized (bezel hidden; tray icon only)
-      </label>
-
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={draft.movePastedToTop}
-          onChange={(e) => setDraft((d) => ({ ...d, movePastedToTop: e.target.checked }))}
-        />
-        Move pasted item to top of history
-      </label>
+      {CHECK_ROWS.map(([field, label]) => (
+        <label className="check" key={field}>
+          <input
+            type="checkbox"
+            checked={draft[field]}
+            onChange={(e) => setDraft((d) => ({ ...d, [field]: e.target.checked }))}
+          />
+          {label}
+        </label>
+      ))}
 
       <label>
         Exclusion rules

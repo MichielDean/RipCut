@@ -53,6 +53,16 @@ pub struct ExclusionRule {
     pub process: Option<String>,
 }
 
+impl ExclusionRule {
+    /// Rule for `pattern`, optionally scoped to one process.
+    pub fn scoped(pattern: &str, process: Option<&str>) -> Self {
+        ExclusionRule {
+            pattern: pattern.to_string(),
+            process: process.map(str::to_string),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
@@ -354,71 +364,65 @@ pub fn update_settings(
 /// records a key press, so recording doesn't trigger the actions).
 #[tauri::command]
 pub fn suspend_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
-    // Windows: the daemon hook stream owns the chords, so there is nothing
-    // to unregister (and the global-shortcut plugin is intentionally not
-    // installed there — registering it would double-dispatch every chord).
-    #[cfg(target_os = "windows")]
-    {
-        let _ = app;
+    if windows_daemon_owns_chords(&app) {
         return Ok(());
     }
-    #[allow(unreachable_code)]
-    {
-        use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-        app.global_shortcut()
-            .unregister_all()
-            .map_err(|e| e.to_string())
-    }
+    app.global_shortcut()
+        .unregister_all()
+        .map_err(|e| e.to_string())
 }
 
 /// Re-register the global hotkeys from the current settings.
 #[tauri::command]
 pub fn resume_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
-    // See suspend: chords are daemon-owned on Windows.
-    #[cfg(target_os = "windows")]
-    {
-        let _ = app;
+    if windows_daemon_owns_chords(&app) {
         return Ok(());
     }
-    #[allow(unreachable_code)]
-    {
-        let settings = app.state::<Settings>();
-        reregister_global_hotkeys(&app, &settings)
-    }
+    let settings = app.state::<Settings>();
+    reregister_global_hotkeys(&app, &settings)
+}
+
+/// On Windows the daemon hook stream owns the chords, so there is nothing
+/// to unregister (and the global-shortcut plugin is intentionally not
+/// installed there — registering it would double-dispatch every chord).
+fn windows_daemon_owns_chords(_app: &tauri::AppHandle) -> bool {
+    cfg!(target_os = "windows")
 }
 
 fn letter_code(letter: &str) -> Option<Code> {
     if letter.len() == 1 {
-        match letter.chars().next().unwrap().to_ascii_lowercase() {
-            'a' => Some(Code::KeyA),
-            'b' => Some(Code::KeyB),
-            'c' => Some(Code::KeyC),
-            'd' => Some(Code::KeyD),
-            'e' => Some(Code::KeyE),
-            'f' => Some(Code::KeyF),
-            'g' => Some(Code::KeyG),
-            'h' => Some(Code::KeyH),
-            'i' => Some(Code::KeyI),
-            'j' => Some(Code::KeyJ),
-            'k' => Some(Code::KeyK),
-            'l' => Some(Code::KeyL),
-            'm' => Some(Code::KeyM),
-            'n' => Some(Code::KeyN),
-            'o' => Some(Code::KeyO),
-            'p' => Some(Code::KeyP),
-            'q' => Some(Code::KeyQ),
-            'r' => Some(Code::KeyR),
-            's' => Some(Code::KeyS),
-            't' => Some(Code::KeyT),
-            'u' => Some(Code::KeyU),
-            'v' => Some(Code::KeyV),
-            'w' => Some(Code::KeyW),
-            'x' => Some(Code::KeyX),
-            'y' => Some(Code::KeyY),
-            'z' => Some(Code::KeyZ),
-            _ => None,
-        }
+        const LETTER_CODES: [Code; 26] = [
+            Code::KeyA,
+            Code::KeyB,
+            Code::KeyC,
+            Code::KeyD,
+            Code::KeyE,
+            Code::KeyF,
+            Code::KeyG,
+            Code::KeyH,
+            Code::KeyI,
+            Code::KeyJ,
+            Code::KeyK,
+            Code::KeyL,
+            Code::KeyM,
+            Code::KeyN,
+            Code::KeyO,
+            Code::KeyP,
+            Code::KeyQ,
+            Code::KeyR,
+            Code::KeyS,
+            Code::KeyT,
+            Code::KeyU,
+            Code::KeyV,
+            Code::KeyW,
+            Code::KeyX,
+            Code::KeyY,
+            Code::KeyZ,
+        ];
+        let index = letter.chars().next().unwrap().to_ascii_lowercase() as u8 - b'a';
+        (index < 26).then(|| LETTER_CODES[index as usize])
     } else {
         None
     }
@@ -480,10 +484,7 @@ mod tests {
             history_limit: 42,
             start_minimized: true,
             move_pasted_to_top: true,
-            exclusions: vec![crate::settings::ExclusionRule {
-                pattern: "secret-[0-9]+".into(),
-                process: Some("Vault".into()),
-            }],
+            exclusions: vec![ExclusionRule::scoped("secret-[0-9]+", Some("Vault"))],
         };
         settings.save(&path);
         let loaded = Settings::load(&path);
