@@ -46,11 +46,26 @@ pub fn append_path(path: &Path, line: &str) {
 }
 
 /// The platform profile root's ripcut app data dir, for code without an
-/// AppHandle (hook threads, tap thread, panic hook).
+/// AppHandle (hook threads, tap thread, panic hook). Windows resolves its
+/// profile root under $APPDATA; macOS mirrors the Tauri app data dir
+/// (~/Library/Application Support/<identifier>), matching APP_DATA in the
+/// e2e drivers so tap/panic logs ship in the same artifact as the store.
 pub fn env_dir() -> Option<PathBuf> {
-    std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(|base| PathBuf::from(base).join("app.ripcut.desktop"))
+    #[cfg(target_os = "macos")]
+    {
+        std::env::var_os("HOME").map(|base| {
+            PathBuf::from(base)
+                .join("Library")
+                .join("Application Support")
+                .join("app.ripcut.desktop")
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(|base| PathBuf::from(base).join("app.ripcut.desktop"))
+    }
 }
 
 /// Timestamped debug line into the Tauri-managed app data dir.
