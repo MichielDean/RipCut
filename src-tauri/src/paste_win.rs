@@ -7,10 +7,37 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static LAST_FOREGROUND: AtomicUsize = AtomicUsize::new(0);
 
+#[inline]
+fn foreground_pid() -> u32 {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    unsafe {
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        pid
+    }
+}
+
+/// Timestamped ground truth for capture and restore, so a missed paste is
+/// diagnosable from the artifact alone (ripcut-debug.log).
+fn fg_log(message: &str) {
+    #[cfg(target_os = "windows")]
+    crate::diag::env_log(message);
+    #[cfg(not(target_os = "windows"))]
+    let _ = message;
+}
+
 pub fn capture_foreground() {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     unsafe {
-        LAST_FOREGROUND.store(GetForegroundWindow().0 as usize, Ordering::SeqCst);
+        let fg = GetForegroundWindow();
+        LAST_FOREGROUND.store(fg.0 as usize, Ordering::SeqCst);
+        fg_log(&format!(
+            "bezel capture foreground: hwnd={:#x} fg_pid={}",
+            fg.0 as usize,
+            foreground_pid()
+        ));
     }
 }
 
@@ -19,7 +46,9 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
         SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP,
         VIRTUAL_KEY, VK_CONTROL,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, IsWindow, SetForegroundWindow,
+    };
 
     let raw = LAST_FOREGROUND.load(Ordering::SeqCst);
     let restored = if raw == 0 {
@@ -28,6 +57,12 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
         let hwnd = windows::Win32::Foundation::HWND(raw as *mut core::ffi::c_void);
         unsafe {
             if IsWindow(Some(hwnd)).as_bool() {
+                fg_log(&format!(
+                    "restore: captured={:#x} fg_before_pid={} fg_before={:#x}",
+                    raw,
+                    foreground_pid(),
+                    GetForegroundWindow().0 as usize
+                ));
                 let _ = SetForegroundWindow(hwnd);
                 String::from("focus-restored")
             } else {
