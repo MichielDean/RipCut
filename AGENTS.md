@@ -20,6 +20,10 @@ store (GPG-encrypted) and the GitHub secrets service. A weekly automated
 scan of `$HOME` and `/tmp` for the key's base64 prefix catches accidental
 plaintext copies; investigate and `shred` any hit it reports.
 
+## External Dependencies
+Always use the latest version of dependncies, do not assume that you know. 
+Always check the source for the latest version before using any library or building any code that uses it.
+
 ## Testing
 Hard sleeps in tests are not acceptable. Reactive polling is always more effective.
 If you find hard sleeps, they must be removed and never added back.
