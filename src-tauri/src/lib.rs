@@ -152,6 +152,8 @@ fn setup_app(
     let settings = load_settings(app);
 
     ensure_accessibility(&app_handle);
+    #[cfg(target_os = "macos")]
+    crate::platform::mac_warm_apple_events();
     app.manage(settings.clone());
 
     // Platform status: how shortcuts and paste currently work on
