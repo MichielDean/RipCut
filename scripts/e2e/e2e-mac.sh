@@ -759,7 +759,7 @@ want scenario_self_paste_guard && scenario_self_paste_guard
 
 # report accessibility coverage of the tap at the end for diagnosis
 if [[ -f "$APP_DATA/ripcut-tap.log" ]]; then
-  cp "$APP_DATA/ripcut-tap.log" "$OUT/" 2>/dev/null
+  cp "$APP_DATA/ripcut-tap.log" "$OUT/logs/" 2>/dev/null || echo "e2e-mac: warn: could not copy $APP_DATA/ripcut-tap.log" >&2
 fi
 
 write_manifest
