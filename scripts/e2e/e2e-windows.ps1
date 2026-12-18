@@ -232,14 +232,17 @@ function Wait-Until([scriptblock]$cond, [int]$secs = 15, [int]$pollMs = 150) {
   }
   return $false
 }
+# The helpers RETURN the boolean so callers can drive Record on it:
+# piping the result to Out-Null here made every helper return $null,
+# which every caller's if() reads as false.
 function Wait-ClipText([string]$text, [int]$secs = 15) {
-  Wait-Until { (Get-ClipText) -eq $text } $secs | Out-Null
+  Wait-Until { (Get-ClipText) -eq $text } $secs
 }
 function Wait-ReadbackEq([string]$expected, [int]$secs = 15) {
-  Wait-Until { (Invoke-Readback) -eq $expected } $secs | Out-Null
+  Wait-Until { (Invoke-Readback) -eq $expected } $secs
 }
 function Wait-ReadbackEndsWith([string]$expected, [int]$secs = 15) {
-  Wait-Until { (Invoke-Readback).EndsWith($expected) } $secs | Out-Null
+  Wait-Until { (Invoke-Readback).EndsWith($expected) } $secs
 }
 
 # -- results manifest -------------------------------------------------
@@ -424,6 +427,7 @@ function Scenario-Walk {
   Wait-Until { Bezel-Visible } 5 250 | Out-Null
   Take-Shot "bezel-walk.png"
   Send-Tap $VK_LEFT                    # daemon steps back exactly once
+  Start-Sleep -Milliseconds 400        # input pacing: settle the step before the release-paste, or the paste races the in-flight selection
   Close-Chord                          # ctrl release pastes the selection
   if (Wait-ReadbackEq $before 15) {
     Record "walk-prev-paste" $true "stepped Left once, pasted item 2: $before" "bezel-walk.png"
@@ -571,6 +575,7 @@ function Scenario-SelfPasteGuard {
   Open-Bezel
   Wait-Until { Bezel-Visible } 5 250 | Out-Null
   Send-Tap $VK_2                       # jump to position 2 -> the third-newest item
+  Start-Sleep -Milliseconds 400        # input pacing: let the walk step settle before the paste key, or the paste races the in-flight selection
   [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
   # ENTER pastes the selection; the paste must land, then the app's
   # documented 1.5 s self-paste guard window must fully elapse BEFORE the
