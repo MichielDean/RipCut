@@ -30,7 +30,10 @@ jobs:
       - name: update PR branches behind main
         run: |
           set -euo pipefail
-          for num in $(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number --limit 25 --jq '.[].number' < /dev/null); do
+          # dependabot branches are managed by dependabot (update-branch
+          # writes to them fail); skip them entirely so their own recreate
+          # flow stays in charge
+          for num in $(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number,author --limit 25 --jq '.[] | select(.author.login != "dependabot[bot]") | .number' < /dev/null); do
             # mergeStateStatus is computed lazily by GitHub and can be
             # reported as UNKNOWN right after the triggering push; poll
             # briefly until a real status lands
