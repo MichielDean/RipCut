@@ -361,7 +361,23 @@ pub fn get_view(state: tauri::State<AppState>) -> StoreView {
 /// searching fact is Rust-owned state, never something the frontend sends.
 #[tauri::command]
 pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
+    // Release-build ground truth for the mac e2e: every invoked identity
+    // and its adapter verdict, so a missing bezel step is diagnosable from
+    // the artifact alone (ripcut-debug.log runs in stores.json's dir).
+    #[cfg(target_os = "macos")]
+    crate::diag::app_log(
+        &app,
+        &format!(
+            "bezel_key received: key={:?} ctrl={} meta={} alt={}",
+            input.key, input.ctrl, input.meta, input.alt
+        ),
+    );
     let Some(code) = key_from_webview(&input) else {
+        #[cfg(target_os = "macos")]
+        crate::diag::app_log(
+            &app,
+            &format!("bezel_key dropped by adapter: key={:?}", input.key),
+        );
         return;
     };
     let bezel_visible = true;
