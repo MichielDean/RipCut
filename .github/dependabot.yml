@@ -4,11 +4,17 @@ updates:
     directory: "/src-tauri"
     schedule:
       interval: "weekly"
+    groups:
+      cargo:
+        patterns: ["*"]
 
   - package-ecosystem: "npm"
     directory: "/"
     schedule:
       interval: "weekly"
+    groups:
+      npm-and-yarn:
+        patterns: ["*"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
