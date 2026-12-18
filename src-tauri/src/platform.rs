@@ -119,7 +119,6 @@ pub fn current_platform() -> &'static str {
     }
 }
 
-
 /// The mac paste-back injection, lifted from the Flycut/Jumpcut recipe that
 /// has delivered Cmd+V into real apps for 15 years (AppController.m
 /// fakeCommandV): a raw CGEvent from the combined-session state, posted at
@@ -133,8 +132,8 @@ pub fn flycut_paste(target_pid: Option<i32>) -> Result<(), String> {
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
     const KVK_ANSI_V: u16 = 9; // keyboard-layout-independent on US ANSI
-    // CGEvent::new_keyboard_event consumes its source, so each event gets
-    // its own handle of the same combined-session state
+                               // CGEvent::new_keyboard_event consumes its source, so each event gets
+                               // its own handle of the same combined-session state
     let down = CGEvent::new_keyboard_event(
         CGEventSource::new(CGEventSourceStateID::CombinedSessionState)
             .map_err(|_| "cg event source unavailable".to_string())?,
@@ -144,9 +143,7 @@ pub fn flycut_paste(target_pid: Option<i32>) -> Result<(), String> {
     .map_err(|_| "cmd+v keydown event failed".to_string())?;
     // kCGEventFlagMaskCommand | NX_DEVICELCMDKEYMASK: some apps want the
     // device bit set for one of the command keys (Flycut fakeKey comment)
-    down.set_flags(
-        CGEventFlags::CGEventFlagCommand | CGEventFlags::from_bits_retain(0x000008),
-    );
+    down.set_flags(CGEventFlags::CGEventFlagCommand | CGEventFlags::from_bits_retain(0x000008));
     match target_pid {
         // The accessibility (Apple Event) dispatch is the only channel that
         // has verifiably delivered a paste into the e2e target: CGEvent

@@ -41,10 +41,7 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
                 // must answer this without guessing (run 50133346494:
                 // paste Ok yet readback empty)
                 let pre_focus = crate::capture::frontmost_process();
-                crate::diag::app_log(
-                    app,
-                    &format!("bridge: focus before paste: {:?}", pre_focus),
-                );
+                crate::diag::app_log(app, &format!("bridge: focus before paste: {:?}", pre_focus));
                 let (tx, rx) = mpsc::channel::<Result<(), String>>();
                 if let Err(e) = app.run_on_main_thread(move || {
                     let _ = tx.send(simulate_paste());
@@ -59,10 +56,7 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
                     &format!("bridge: clipboard write done, pasting: {result:?}"),
                 );
                 let post_focus = crate::capture::frontmost_process();
-                crate::diag::app_log(
-                    app,
-                    &format!("bridge: focus after paste: {:?}", post_focus),
-                );
+                crate::diag::app_log(app, &format!("bridge: focus after paste: {:?}", post_focus));
             }
             #[cfg(target_os = "windows")]
             crate::diag::app_log(
