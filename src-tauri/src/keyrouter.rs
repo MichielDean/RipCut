@@ -226,6 +226,10 @@ impl Core {
                     // Esc exits search first, leaves the bezel open.
                     vec![Action::ClearSearch]
                 } else {
+                    // Cancelling: hide the bezel and consume the pending
+                    // paste, so releasing the chord afterwards pastes
+                    // nothing.
+                    self.armed = false;
                     vec![Action::HideBezel]
                 }
             }
@@ -367,14 +371,28 @@ mod tests {
     }
 
     #[test]
-    fn esc_exits_search_first() {
+    fn esc_bezel_cancels_the_pending_paste() {
+        // Chord opens the bezel and arms a paste. Esc while the chord is
+        // still held (the user's "cancel" gesture) hides the bezel and
+        // MUST disarm: releasing the modifiers afterwards pastes nothing.
         let mut c = core();
-        assert_eq!(c.key(press(Key::Esc, true, true)), vec![A::ClearSearch]);
-        // Esc hides, and does NOT disarm: chord release after Esc still
-        // pastes (preserved behaviour).
         c.role(Role::Main, false);
         assert_eq!(c.key(press(Key::Esc, true, false)), vec![A::HideBezel]);
-        assert_eq!(c.key(ctrl_up(true)), vec![A::RequestPaste]);
+        assert!(c.key(ctrl_up(false)).is_empty());
+    }
+
+    #[test]
+    fn esc_exits_search_first() {
+        let mut c = core();
+        c.role(Role::Main, false);
+        // Searching Esc only clears the query; the bezel stays open.
+        c.key(press(Key::Tab, true, false));
+        assert_eq!(c.key(press(Key::Esc, true, true)), vec![A::ClearSearch]);
+        // A second Esc (bezel visible, not searching) also hides and
+        // cancels: the armed paste is consumed either way.
+        c.role(Role::Main, false);
+        assert_eq!(c.key(press(Key::Esc, true, false)), vec![A::HideBezel]);
+        assert!(c.key(ctrl_up(true)).is_empty());
     }
 
     #[test]

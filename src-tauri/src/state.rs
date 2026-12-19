@@ -1329,8 +1329,7 @@ mod tests {
         testutil::clean(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // no write permission on the destination directory
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555))
-            .unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         let s = state();
         s.configure(testutil::save(&dir));
         s.push_history("stays".into());
@@ -1338,8 +1337,7 @@ mod tests {
         assert!(saved.is_none());
         assert_eq!(s.view().items.len(), 1);
         // restore permissions so the cleanup can remove the tree
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         testutil::clean(&dir);
     }
 
