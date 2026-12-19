@@ -137,6 +137,18 @@ fn capture_all(app: &tauri::AppHandle<tauri::Wry>, outdir: PathBuf) -> i32 {
         &mut manifest_shots,
     );
 
+    // Empty-bezel regression gate: the frontend invokes `get_view` once
+    // during wiring, after its event listener is registered. Zero calls by
+    // capture time means the webview IPC chain broke before the view ever
+    // loaded (e.g. a missing capability file denies `plugin:event|listen`
+    // and the await throws before the invoke) — the bezel then renders
+    // counter 0/0 with the placeholder while the Rust state holds items.
+    if failures.is_empty()
+        && crate::executor::GET_VIEW_CALLS.load(std::sync::atomic::Ordering::Relaxed) == 0
+    {
+        failures.push("bezel frontend never invoked get_view: its view wiring broke (check src-tauri/capabilities and the frontend listen/invoke chain)");
+    }
+
     // 2. Bezel — search
     let _ = state.toggle_search();
     for ch in "depl".chars() {
