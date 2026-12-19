@@ -221,12 +221,10 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
             keyrouter::Action::Favorite => {
                 let _ = state.favorite_selected();
             }
-            keyrouter::Action::Save { with_shift } => {
-                match save_composed(&state, *with_shift) {
-                    Some(path) => log::info!("clipping saved: {}", path.display()),
-                    None => log::error!("clipping save failed"),
-                }
-            }
+            keyrouter::Action::Save { with_shift } => match save_composed(&state, *with_shift) {
+                Some(path) => log::info!("clipping saved: {}", path.display()),
+                None => log::error!("clipping save failed"),
+            },
             keyrouter::Action::ToggleStore => {
                 let _ = state.toggle_store();
             }
@@ -312,7 +310,7 @@ mod emit_rule_tests {
 #[cfg(test)]
 mod save_composed_tests {
     use super::save_composed;
-    use crate::state::{AppState, testutil};
+    use crate::state::{testutil, AppState};
 
     /// The Save action's routing: the plain variant saves only; the shift
     /// variant routes through the composed state method and removes the
