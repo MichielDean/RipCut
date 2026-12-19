@@ -20,6 +20,7 @@ Scenarios run in a fixed order (same on every OS):
 | 6 | dedupe-cap (cap at limit; re-copy moves, never duplicates) | `stores.json` |
 | 7 | self-paste-guard (app paste is not re-captured) | clipboard + readback + unchanged `stores.json` ordering |
 | 8 | image-capture (PNG in clipboard → persisted) | `stores.json` image entry + `images/<hash>.png` |
+| 9 | ui-renders (bezel actually rendered the store view) | `ripcut-debug.log` render receipt (`view rendered: … counter=N/M`, logged by the frontend for every rendered view; a missing line means the store state never crossed the IPC boundary — the empty-history class no disk assertion can catch) |
 
 CI runs one driver per runner (`pipeline.yml` job `e2e`, matrix
 ubuntu/windows/macos; windows and linux each run their complete chain,

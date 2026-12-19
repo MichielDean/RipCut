@@ -663,6 +663,7 @@ pub fn run() {
         .setup(move |app| Ok(setup_app(app, paste_tx, event_rx)?))
         .invoke_handler(tauri::generate_handler![
             executor::get_view,
+            executor::report_view,
             settings::suspend_global_hotkeys,
             settings::resume_global_hotkeys,
             executor::bezel_key,

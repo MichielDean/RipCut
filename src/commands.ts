@@ -7,6 +7,7 @@
 
 export const commands = {
   getView: "get_view",
+  reportView: "report_view",
   bezelKey: "bezel_key",
   platformStatus: "platform_status",
   encryptionNotice: "encryption_notice",

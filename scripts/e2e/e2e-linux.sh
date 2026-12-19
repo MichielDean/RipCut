@@ -134,6 +134,26 @@ print(h if isinstance(h, str) else "")
 
 store_len() { store_items | wc -l; }
 
+# render receipt: the app logs `view rendered: ... counter=N/M` to its
+# debug log for every view the webview actually renders — pollable proof
+# that the store state reached the UI across the IPC boundary
+VIEW_LOG="$APP_DATA/ripcut-debug.log"
+
+last_view_line() { grep "view rendered:" "$VIEW_LOG" 2>/dev/null | tail -1; }
+
+wait_view_counter() { # wait_view_counter <wanted-counter> [timeout]
+  local want="$1" timeout="${2:-$APP_TIMEOUT}"
+  local deadline=$((SECONDS + timeout))
+  while (( SECONDS < deadline )); do
+    [[ "$(last_view_line)" == *"counter=$want "* ]] && return 0
+    # `counter=` may end the line; tolerate both
+    [[ "$(last_view_line)" == *"counter=$want" ]] && return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+
 store_count_of() { # occurrences of one text item
   store_json | STORE_WANT="$1" python3 -c '
 import json, os, sys
@@ -352,6 +372,22 @@ scenario_capture_text() {
   clip_write_text "$beta"
   wait_front_text "$beta" 30 && record "capture-order" pass "second seed captured: newest-first order confirmed" \
     || record "capture-order" fail "second seed never captured (front=$(store_front_text))"
+}
+
+scenario_ui_renders() {
+  # The webview must have received and rendered the store state: the
+  # frontend reports every rendered view (counter format N/M matches the
+  # bezel badge). After two captured items the badge reads 1/2 (selection
+  # 0, no bezel interaction yet). No receipt means the IPC chain broke
+  # before the view ever loaded — exactly the empty-history class that
+  # slipped past every disk/clipboard assertion.
+  local expected_len
+  expected_len="$(store_len)"
+  if wait_view_counter "1/$expected_len" 30; then
+    record "ui-renders" pass "webview rendered the store view: $(last_view_line | sed 's/.*view rendered: //')"
+  else
+    record "ui-renders" fail "no render receipt for $expected_len items; last receipt: '$(last_view_line)' (view never reached the frontend — check capabilities/IPC)"
+  fi
 }
 
 scenario_bezel_open() {
@@ -614,6 +650,7 @@ start_app
 failures=0
 # linux always runs the complete chain -- no core/full mode split
 scenario_capture_text || failures=$((failures+1))
+scenario_ui_renders || failures=$((failures+1))
 scenario_bezel_open || failures=$((failures+1))
 scenario_walk || failures=$((failures+1))
 scenario_search_paste || failures=$((failures+1))
