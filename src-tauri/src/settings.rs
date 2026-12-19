@@ -73,6 +73,13 @@ pub struct Settings {
     /// Walk forward through history (global), e.g. "Ctrl+Shift+Right".
     pub hotkey_next: String,
     pub history_limit: usize,
+    /// Key that cancels the bezel (closes it and consumes the pending
+    /// paste) while the chord is held: "escape" (mac/linux default) or
+    /// "space" (Windows default — Ctrl+Shift+Esc is taken by Task
+    /// Manager). The other key keeps its non-cancelling behaviour
+    /// (backspace/delete, search typing) except that Esc always exits
+    /// search mode.
+    pub cancel_key: String,
     /// Start with the bezel window hidden (tray only). Default true.
     pub start_minimized: bool,
     /// After a paste, move the used clip to the top of its store (bezel-manager convention).
@@ -93,6 +100,11 @@ impl Default for Settings {
                 "Ctrl+Shift+V".to_string()
             },
             history_limit: 100,
+            cancel_key: if cfg!(target_os = "windows") {
+                "space".to_string()
+            } else {
+                "escape".to_string()
+            },
             hotkey_prev: "Ctrl+Shift+Left".to_string(),
             hotkey_next: "Ctrl+Shift+Right".to_string(),
             start_minimized: true,
@@ -257,12 +269,20 @@ pub struct SettingsPatch {
     pub hotkey_prev: Option<String>,
     pub hotkey_next: Option<String>,
     pub history_limit: Option<usize>,
+    pub cancel_key: Option<String>,
     pub start_minimized: Option<bool>,
     pub move_pasted_to_top: Option<bool>,
     pub exclusions: Option<Vec<ExclusionRule>>,
 }
 
 impl Settings {
+    /// The cancelled-key fact the router consults: whether the configured
+    /// cancel gesture is the space bar (the router's default assumption
+    /// is Escape otherwise).
+    pub fn cancel_is_space(&self) -> bool {
+        self.cancel_key == "space"
+    }
+
     pub fn load(path: &PathBuf) -> Settings {
         std::fs::read_to_string(path)
             .ok()
@@ -289,7 +309,7 @@ pub fn get_settings(settings: tauri::State<Settings>) -> Settings {
 /// (re-registering the global shortcuts); other fields apply on next use.
 /// The patch's flat optional fields are the tauri command contract with the
 /// frontend (JSON keys: hotkey, hotkey_prev, hotkey_next, history_limit,
-/// start_minimized, move_pasted_to_top).
+/// cancel_key, start_minimized, move_pasted_to_top).
 /// Unregister everything and register the three hotkeys from `settings`.
 /// Shared by the settings patch path and the resume-from-recording path.
 fn reregister_global_hotkeys(app: &tauri::AppHandle, hotkeys: &Settings) -> Result<(), String> {
@@ -335,6 +355,16 @@ pub fn update_settings(
         updated.history_limit = limit.max(1);
         let state: tauri::State<crate::state::AppState> = app.state();
         state.set_limits(updated.history_limit);
+    }
+    if let Some(cancel_key) = patch.cancel_key {
+        const CANCEL_KEYS: [&str; 2] = ["escape", "space"];
+        if !CANCEL_KEYS.contains(&cancel_key.to_lowercase().as_str()) {
+            return Err(format!(
+                "unrecognized cancel key {:?} (expected escape or space)",
+                cancel_key
+            ));
+        }
+        updated.cancel_key = cancel_key.to_lowercase();
     }
     if let Some(start_minimized) = patch.start_minimized {
         updated.start_minimized = start_minimized;
@@ -473,6 +503,35 @@ mod tests {
     }
 
     #[test]
+    fn cancel_key_defaults_per_platform() {
+        // Windows binds Space (Ctrl+Shift+Esc belongs to Task Manager);
+        // the other platforms keep Escape.
+        let expected = if cfg!(target_os = "windows") {
+            "space"
+        } else {
+            "escape"
+        };
+        assert_eq!(Settings::default().cancel_key, expected);
+    }
+
+    #[test]
+    fn cancel_key_patch_validates() {
+        let dir = std::env::temp_dir().join("ripcut-settings-test-patch");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let settings = Settings::default();
+        settings.save(&path);
+        let patched = Settings {
+            cancel_key: "space".into(),
+            ..Settings::default()
+        };
+        patched.save(&path);
+        let loaded = Settings::load(&path);
+        assert!(loaded.cancel_is_space());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn settings_round_trip() {
         let dir = std::env::temp_dir().join("ripcut-settings-test");
         std::fs::create_dir_all(&dir).unwrap();
@@ -482,6 +541,7 @@ mod tests {
             hotkey_prev: "Ctrl+Shift+Left".into(),
             hotkey_next: "Ctrl+Shift+Right".into(),
             history_limit: 42,
+            cancel_key: "space".into(),
             start_minimized: true,
             move_pasted_to_top: true,
             exclusions: vec![ExclusionRule::scoped("secret-[0-9]+", Some("Vault"))],
@@ -490,6 +550,8 @@ mod tests {
         let loaded = Settings::load(&path);
         assert_eq!(loaded.history_limit, 42);
         assert_eq!(loaded.hotkey, "Ctrl+Alt+B");
+        assert_eq!(loaded.cancel_key, "space");
+        assert!(loaded.cancel_is_space());
         assert_eq!(loaded.exclusions.len(), 1);
         assert_eq!(loaded.exclusions[0].pattern, "secret-[0-9]+");
         assert_eq!(loaded.exclusions[0].process.as_deref(), Some("Vault"));

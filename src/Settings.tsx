@@ -13,6 +13,7 @@ interface Settings {
   hotkey_prev: string;
   hotkey_next: string;
   history_limit: number;
+  cancel_key: string;
   start_minimized: boolean;
   move_pasted_to_top: boolean;
   exclusions: ExclusionRuleInput[];
@@ -25,6 +26,7 @@ interface Draft {
   hotkey_prev: string;
   hotkey_next: string;
   history_limit: number;
+  cancel_key: string;
   start_minimized: boolean;
   move_pasted_to_top: boolean;
   exclusionsText: string;
@@ -80,6 +82,7 @@ export default function SettingsPage() {
     history_limit: 100,
     start_minimized: false,
     move_pasted_to_top: true,
+    cancel_key: "escape",
     exclusionsText: "",
   });
   const [status, setStatus] = useState("");
@@ -160,6 +163,18 @@ export default function SettingsPage() {
           value={draft.history_limit}
           onChange={(e) => setDraft((d) => ({ ...d, history_limit: Number(e.target.value) }))}
         />
+      </label>
+
+      <label>
+        Cancel key{" "}
+        <span className="hint">(with the paste chord: closes the bezel, no paste)</span>
+        <select
+          value={draft.cancel_key}
+          onChange={(e) => setDraft((d) => ({ ...d, cancel_key: e.target.value }))}
+        >
+          <option value="escape">Escape</option>
+          <option value="space">Space</option>
+        </select>
       </label>
 
       {CHECK_ROWS.map(([field, label]) => (
