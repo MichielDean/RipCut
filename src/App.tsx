@@ -64,14 +64,30 @@ export default function App() {
     const unlisteners: Array<() => void> = [];
 
     const wire = async () => {
+      // Every rendered view reports itself back (render receipt for the
+      // e2e ui-renders assertion). IPC failure is swallowed here the same
+      // as everywhere: a broken chain then has NO receipts at all, which
+      // is exactly the externally observable signature the drivers poll.
+      const apply = (view: StoreView) => {
+        setView(view);
+        void invoke(commands.reportView, {
+          store: view.store,
+          items: view.items.length,
+          selection: view.selection,
+          searching: view.searching,
+          query: view.query,
+        })
+          .then(() => undefined)
+          .catch(() => {});
+      };
       unlisteners.push(
         await listen<StoreView>(events.viewUpdated, (event) => {
-          setView(event.payload);
+          apply(event.payload);
         }),
       );
 
       const initial = await invoke<StoreView>(commands.getView);
-      setView(initial);
+      apply(initial);
       await invoke<PlatformStatus>(commands.platformStatus)
         .then(setPlatform)
         .catch(() => {});
