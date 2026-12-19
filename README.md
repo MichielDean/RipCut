@@ -65,10 +65,17 @@ automatically. History and favorites survive restarts.
 | <kbd>Shift</kbd>+<kbd>S</kbd> | same + remove from store |
 | <kbd>Esc</kbd> | cancel |
 
+The cancel key is configurable in settings: `Escape` (default on
+macOS/Linux) or `Space` (default on Windows — Ctrl+Shift+Esc belongs to
+Task Manager). Space always aborts the chord regardless of the binding;
+with Space bound, the plain space key cancels too and Esc in browse view
+does nothing.
+
 ### Settings
 
 A preferences window is available from the tray icon: press-to-record hotkey
-inputs (separate main, prev, next chord strings), a move-pasted-to-top toggle,
+inputs (separate main, prev, next chord strings), a cancel-key selector
+(escape or space), a move-pasted-to-top toggle,
 and live-apply of changes. The hotkey also lives in the settings JSON in the
 app config dir (`hotkey` field, e.g. `"Ctrl+Alt+B"`).
 

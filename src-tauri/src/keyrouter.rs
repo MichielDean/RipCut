@@ -144,6 +144,9 @@ pub struct Core {
     shift_held: bool,
     ctrl_held: bool,
     chord_uses_ctrl: bool,
+    /// The configured cancel gesture is the space bar (Windows default);
+    /// otherwise Escape cancels and space only aborts the chord.
+    cancel_is_space: bool,
     armed: bool,
     policy: ShortcutPolicy,
 }
@@ -157,6 +160,7 @@ impl Core {
             shift_held: false,
             ctrl_held: false,
             chord_uses_ctrl,
+            cancel_is_space: false,
             armed: false,
             policy,
         }
@@ -167,6 +171,21 @@ impl Core {
     /// event that would consult it.
     pub fn set_chord_uses_ctrl(&mut self, uses: bool) {
         self.chord_uses_ctrl = uses;
+    }
+
+    /// Refresh the cancel-key fact before an Esc or Space event that would
+    /// consult it; adapters read it from the current settings.
+    pub fn set_cancel_is_space(&mut self, is_space: bool) {
+        self.cancel_is_space = is_space;
+    }
+
+    /// Whether this key's press is the bound cancel gesture.
+    fn press_is_cancel(&self, ev: &KeyInput) -> bool {
+        match ev.code {
+            Key::Esc => !self.cancel_is_space,
+            Key::Space => self.cancel_is_space,
+            _ => false,
+        }
     }
 
     /// A role trigger from a shortcut or the Wayland portal.
@@ -225,12 +244,16 @@ impl Core {
                 if ev.searching {
                     // Esc exits search first, leaves the bezel open.
                     vec![Action::ClearSearch]
-                } else {
+                } else if self.press_is_cancel(&ev) {
                     // Cancelling: hide the bezel and consume the pending
                     // paste, so releasing the chord afterwards pastes
                     // nothing.
                     self.armed = false;
                     vec![Action::HideBezel]
+                } else {
+                    // Space is the bound cancel key: Esc passes through to
+                    // the system (Ctrl+Shift+Esc belongs to Task Manager).
+                    Vec::new()
                 }
             }
             Key::Tab => {
@@ -263,7 +286,14 @@ impl Core {
                     self.armed = false;
                     vec![Action::HideBezel]
                 } else if ev.searching {
+                    // Search typing owns plain space under either binding.
                     vec![Action::PushSearch(' ')]
+                } else if self.press_is_cancel(&ev) {
+                    // The bound cancel key: when space is bound, the plain
+                    // space key cancels the bezel (Esc would be eaten by
+                    // the OS's Ctrl+Shift+Esc, so space is the gesture).
+                    self.armed = false;
+                    vec![Action::HideBezel]
                 } else {
                     Vec::new()
                 }
@@ -305,7 +335,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::Action as A;
-    use super::{Core, Key, KeyInput, Role, ShortcutPolicy};
+    use super::{Core, Key, KeyInput, Modifier, Role, ShortcutPolicy};
 
     fn press(code: Key, visible: bool, searching: bool) -> KeyInput {
         KeyInput {
@@ -379,6 +409,54 @@ mod tests {
         c.role(Role::Main, false);
         assert_eq!(c.key(press(Key::Esc, true, false)), vec![A::HideBezel]);
         assert!(c.key(ctrl_up(false)).is_empty());
+    }
+
+    #[test]
+    fn bound_space_cancels_with_or_without_the_chord() {
+        // Windows default: the cancel key is the space bar. Plain space
+        // (no chord held) cancels the bezel and disarms the pending paste.
+        let mut c = core();
+        c.set_cancel_is_space(true);
+        c.role(Role::Main, false);
+        assert_eq!(c.key(press(Key::Space, true, false)), vec![A::HideBezel]);
+        assert!(c.key(ctrl_up(false)).is_empty());
+        // Esc is then inert in browse view: the OS owns Ctrl+Shift+Esc.
+        c.role(Role::Main, false);
+        assert!(c.key(press(Key::Esc, true, false)).is_empty());
+        // Chord-held space cancels too (the pre-existing chord abort).
+        c.role(Role::Main, false);
+        c.key(press(Key::Modifier(Modifier::Shift), true, false));
+        c.key(press(Key::Modifier(Modifier::Ctrl), true, false));
+        assert_eq!(c.key(press(Key::Space, true, false)), vec![A::HideBezel]);
+        assert!(c.key(ctrl_up(false)).is_empty());
+    }
+
+    #[test]
+    fn bound_space_still_types_spaces_in_search() {
+        let mut c = core();
+        c.set_cancel_is_space(true);
+        c.role(Role::Main, false);
+        c.key(press(Key::Tab, true, false));
+        assert_eq!(
+            c.key(press(Key::Space, true, true)),
+            vec![A::PushSearch(' ')]
+        );
+    }
+
+    #[test]
+    fn space_aborts_the_chord_under_the_escape_binding() {
+        // While Escape is the cancel key, chord-held space keeps its
+        // existing abort, but plain space does nothing outside search.
+        let mut c = core();
+        c.role(Role::Main, false);
+        c.key(press(Key::Modifier(Modifier::Shift), true, false));
+        c.key(press(Key::Modifier(Modifier::Ctrl), true, false));
+        assert_eq!(c.key(press(Key::Space, true, false)), vec![A::HideBezel]);
+        // Plain space (no chord, not searching) does nothing.
+        c.key(release(Key::Modifier(Modifier::Shift), false));
+        c.key(release(Key::Modifier(Modifier::Ctrl), false));
+        c.role(Role::Main, false);
+        assert!(c.key(press(Key::Space, true, false)).is_empty());
     }
 
     #[test]
