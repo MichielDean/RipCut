@@ -644,6 +644,9 @@ scenario_self_paste_guard() {
   # clear any phase-1 image left on the pasteboard before the fresh app starts
   clip_write_text "e2e-phase2-reset"
   start_app
+  # wait for the startup capture before writing 'a' so the first poll
+  # cannot lose the reset item to a fast replacement
+  wait_front_text "e2e-phase2-reset" 10 || { record "self-paste-guard" fail "setup: phase2-reset never captured (front=$(store_front_text))"; return 0; }
   clip_write_text "e2e-selfp-a"; wait_front_text "e2e-selfp-a" 10
   clip_write_text "e2e-selfp-b"; wait_front_text "e2e-selfp-b" 10
   clip_write_text "e2e-selfp-c"; wait_front_text "e2e-selfp-c" 10
