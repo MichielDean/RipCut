@@ -229,20 +229,23 @@ pub fn run_selftest() -> i32 {
             "favorite-me must live only in favorites"
         );
 
-        // save-to-Desktop: text clip becomes a .txt file; the shift variant
-        // (delete_after) removes the item from its store afterwards
+        // save-to-Desktop: text clip becomes a .txt file. The shift
+        // variant composes the save with a removal at the executor, and
+        // only when the save succeeded.
         flow.jump(0); // select "newest"
-        let saved = flow.save_selected_to_file(false);
+        let saved = flow.save_selected_to_file();
         check!(
             "save writes a Desktop clipping file",
             saved
+                .as_ref()
                 .map(|p| p.exists()
                     && p.extension().map(|e| e == "txt").unwrap_or(false)
-                    && std::fs::read_to_string(&p).unwrap_or_default() == "newest")
+                    && std::fs::read_to_string(p).unwrap_or_default() == "newest")
                 .unwrap_or(false),
             "saved clip missing or wrong content"
         );
-        let gone = flow.save_selected_to_file(true);
+        // the shift variant: save + remove through one selection read
+        let gone = flow.save_selected_and_remove();
         check!(
             "save with delete removes the saved item",
             gone.is_some()

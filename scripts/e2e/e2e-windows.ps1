@@ -586,6 +586,10 @@ function Scenario-SelfPasteGuard {
   # clear any phase-1 image left on the clipboard before the fresh app starts
   Set-ClipText "e2e-phase2-reset"
   Start-App
+  # the watcher's first poll captures whatever is on the clipboard at
+  # startup; wait for it to land before writing 'a' — otherwise 'a' can
+  # replace the reset text BEFORE the first poll and the item is lost
+  Wait-FrontText "e2e-phase2-reset" 25 || { Record "self-paste-guard" $false "setup: phase2-reset never captured (front=$(Front-Item))"; return }
   foreach ($t in @("a", "b", "c", "d")) {
     $text = "e2e-selfp-$t"
     Set-ClipText $text

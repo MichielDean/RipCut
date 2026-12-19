@@ -8,7 +8,8 @@
 //!   F                          → switch between history and favorites stores
 //!   Shift+F                    → move selected item to favorites
 //!   S                          → save selected item as a Desktop clipping file
-//!   Shift+S                    → same, and remove it from the store ("save & delete")
+//!   Shift+S                    → same, and remove it from the store when
+//!                                the save succeeded ("save & delete")
 //!   Esc                        → cancel
 
 mod capture;

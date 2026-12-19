@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::keyhook::{self, KeyEvent};
 use crate::keyrouter;
 use crate::state::{AppState, StoreView};
+use std::path::PathBuf;
 
 use crate::events;
 
@@ -170,8 +171,22 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
 }
 
 /// What happens for each action. Deliberately thin: all state
-/// decisions live in the router core; which actions publish a view
-/// snapshot lives on the Action type itself.
+/// The Save action: S writes the selected entry to Desktop. Shift+S
+/// additionally removes it, through the composed state method so the
+/// saved entry and the removed entry are the same entry, and removal
+/// lands only on a successful save.
+fn save_composed(state: &AppState, with_shift: bool) -> Option<PathBuf> {
+    if with_shift {
+        state.save_selected_and_remove()
+    } else {
+        state.save_selected_to_file()
+    }
+}
+
+/// What the executor does with the bezel's actions: which effect each
+/// decision triggers, in order. Whether decisions live in the router
+/// core; which actions publish a view snapshot lives on the Action type
+/// itself.
 pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[keyrouter::Action]) {
     if actions.is_empty() {
         return;
@@ -207,7 +222,7 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
                 let _ = state.favorite_selected();
             }
             keyrouter::Action::Save { with_shift } => {
-                match state.save_selected_to_file(*with_shift) {
+                match save_composed(&state, *with_shift) {
                     Some(path) => log::info!("clipping saved: {}", path.display()),
                     None => log::error!("clipping save failed"),
                 }
@@ -291,6 +306,30 @@ mod emit_rule_tests {
         for a in [A::OpenBezel, A::HideBezel, A::RequestPaste] {
             assert!(!a.mutates_view(), "{a:?} decides nothing for the bezel");
         }
+    }
+}
+
+#[cfg(test)]
+mod save_composed_tests {
+    use super::save_composed;
+    use crate::state::{AppState, testutil};
+
+    /// The Save action's routing: the plain variant saves only; the shift
+    /// variant routes through the composed state method and removes the
+    /// saved entry.
+    #[test]
+    fn shift_save_removes_the_entry_plain_save_keeps_it() {
+        let dir = testutil::temp_dir("execsave");
+        for (with_shift, remaining) in [(true, 1usize), (false, 2usize)] {
+            let s = AppState::with_limits(5);
+            s.configure(testutil::save(&dir));
+            assert!(s.push_history("kept".into()));
+            assert!(s.push_history("saved body".into()));
+            let path = save_composed(&s, with_shift);
+            assert!(path.is_some(), "shift={with_shift}: save must succeed");
+            assert_eq!(s.view().items.len(), remaining);
+        }
+        testutil::clean(&dir);
     }
 }
 

@@ -22,7 +22,7 @@
 
 - **Paste-arm** — the armed state that permits exactly one paste. Armed is set when the bezel opens from the main chord and consumed by exactly one paste request; every paste trigger disarms it at the paste seam, so un-armed or already-fired requests are silently ignored.
 
-- **Mutation** — one committed change to either store. Every store mutation is committed through one step: the entries it evicted are released against both stores' reference set, and the serialized state lands on disk. A caller never hand-runs release or persistence.
+- **Mutation** — one committed change to either store. Every store mutation is committed through one step: the entries it evicted are released against both stores' reference set, and the serialized state lands on disk. A caller never hand-runs release or persistence, and never hand-derives the image files an entry releases.
 
 - **Persisted store** — the file on disk holding the entries of the store pair across launches. When the store cannot be read, it is **parked**: moved aside out of the load path so the app runs empty. A parked store locked away by a missing key restores automatically once the key returns; a corrupt parked store never restores on its own and must be rescued by hand. The user is told whenever their history is parked instead of loaded.
 
