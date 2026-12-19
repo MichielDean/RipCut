@@ -428,6 +428,33 @@ pub fn get_view(state: tauri::State<AppState>) -> StoreView {
 pub(crate) static GET_VIEW_CALLS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
+/// The webview's render receipt: the frontend calls this for every view it
+/// renders (initial load and each update). Its debug-log line is the
+/// externally observable proof that the store state actually reached the
+/// UI — the assertion source for the e2e ui-renders scenario, and the
+/// absence-of-line signature for the empty-bezel class of bugs (a broken
+/// IPC chain means no receipt ever lands).
+#[tauri::command]
+pub fn report_view(
+    app: AppHandle,
+    store: String,
+    items: usize,
+    selection: usize,
+    searching: bool,
+    query: String,
+) {
+    // The receipt mirrors the rendered badge exactly: counter = the UI's
+    // min(selection + 1, items) / items.
+    let counter = format!("{}/{}", (selection + 1).min(items), items);
+    crate::diag::app_log(
+        &app,
+        &format!(
+            "view rendered: store={store} items={items} selection={selection} counter={counter} searching={searching} query={:?}",
+            query
+        ),
+    );
+}
+
 /// The webview's bezel key press, routed through the router core like every
 /// other key source. The webview is focused, so the bezel is visible; the
 /// searching fact is Rust-owned state, never something the frontend sends.

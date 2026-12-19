@@ -391,6 +391,38 @@ function Bezel-Visible {
   (@( [WinE2E]::VisibleWindowTitles("RipCut") ) | Measure-Object).Count -gt 0
 }
 
+# -- render-receipt assertions -----------------------------------------
+# The frontend reports every view it renders (counter format N/M, the
+# bezel badge) into ripcut-debug.log next to stores.json. A missing line
+# proves the view never crossed the IPC boundary -- the empty-history
+# class that no store/clipboard assertion can catch.
+$renderLog = Join-Path $appData "ripcut-debug.log"
+
+function Wait-ViewCounter([string]$want, [int]$secs = 30) {
+  $deadline = (Get-Date).AddSeconds($secs)
+  $last = ""
+  while ((Get-Date) -lt $deadline) {
+    if (Test-Path $renderLog) {
+      $last = (Select-String -LiteralPath $renderLog -Pattern "view rendered:" |
+        Select-Object -Last 1)
+      if ($null -ne $last -and $last.Line -match "counter=$want(\s|$)") { return $last.Line }
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  return $null
+}
+
+function Scenario-UiRenders {
+  $len = (Read-Store).history.Count
+  $wanted = "1/$len"
+  $line = Wait-ViewCounter $wanted
+  if ($null -ne $line) {
+    Record "ui-renders" $true "webview rendered the store view: $($line -replace '^.*view rendered: ', '')"
+  } else {
+    Record "ui-renders" $false "no '$wanted' render receipt; store holds $len items but the bezel never received them (checks capabilities/IPC): $line"
+  }
+}
+
 function Scenario-CaptureText {
   $text = "e2e-aabb-alpha-$([guid]::NewGuid().ToString('N').Substring(0,8))"
   if (-not (Seed-AndWaitFront $text)) {
@@ -663,6 +695,7 @@ try {
   # windows always runs the complete chain -- no core/full mode split:
   # every scenario is a bounded poll now, so the full chain is the gate
   Scenario-CaptureText
+  Scenario-UiRenders
   Scenario-BezelOpen
   Scenario-Walk
   Scenario-SearchPaste
