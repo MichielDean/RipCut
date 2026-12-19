@@ -18,7 +18,9 @@ function invokeLog(): InvokeCmd[] {
       ([cmd]) =>
         cmd !== "get_view" &&
         cmd !== "platform_status" &&
-        cmd !== "encryption_notice",
+        cmd !== "encryption_notice" &&
+        // render receipts are wiring byproducts, not dispatch behavior
+        cmd !== "report_view",
     )
     .map((call) => ({ cmd: call[0], args: (call[1] ?? {}) as Record<string, unknown> }));
 }
