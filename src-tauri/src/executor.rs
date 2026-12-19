@@ -378,8 +378,16 @@ fn key_from_webview(input: &BezelKeyInput) -> Option<keyrouter::Key> {
 /// Current bezel view: active store, items, selection.
 #[tauri::command]
 pub fn get_view(state: tauri::State<AppState>) -> StoreView {
+    GET_VIEW_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     state.view()
 }
+
+/// How often the frontend invoked `get_view` this process run. The shots
+/// mode counts this as its empty-bezel regression gate: the frontend
+/// invokes `get_view` exactly once during wiring, so zero calls here means
+/// its `listen`/`invoke` chain broke before the view ever loaded.
+pub(crate) static GET_VIEW_CALLS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 /// The webview's bezel key press, routed through the router core like every
 /// other key source. The webview is focused, so the bezel is visible; the
