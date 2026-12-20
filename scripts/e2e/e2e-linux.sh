@@ -153,6 +153,11 @@ wait_view_counter() { # wait_view_counter <wanted-counter> [timeout]
   return 1
 }
 
+# the built package version, for the render-receipt version check: a stale
+# cached frontend logs an old app= value — the empty-bezel false diagnosis
+# this repo once chased
+expected_version() { node -e "console.log(require('$REPO_ROOT/package.json').version)"; }
+
 
 store_count_of() { # occurrences of one text item
   store_json | STORE_WANT="$1" python3 -c '
@@ -375,18 +380,66 @@ scenario_capture_text() {
 }
 
 scenario_ui_renders() {
-  # The webview must have received and rendered the store state: the
-  # frontend reports every rendered view (counter format N/M matches the
-  # bezel badge). After two captured items the badge reads 1/2 (selection
-  # 0, no bezel interaction yet). No receipt means the IPC chain broke
-  # before the view ever loaded — exactly the empty-history class that
-  # slipped past every disk/clipboard assertion.
+  # The webview must have received and rendered the store state... and the
+  # receipt must carry this build's version: a stale cached frontend logs
+  # an old app= value.
   local expected_len
   expected_len="$(store_len)"
+  local line
   if wait_view_counter "1/$expected_len" 30; then
-    record "ui-renders" pass "webview rendered the store view: $(last_view_line | sed 's/.*view rendered: //')"
+    line="$(last_view_line)"
+    local got_want
+    got_want="$(node -e 'const m = process.argv[1].match(/app=([0-9.]+)/); console.log(m ? m[1] : "none")' "$line")"
+    if [[ "$got_want" == "$(expected_version)" ]]; then
+      record "ui-renders" pass "webview rendered v$got_want store view: ${line#*view rendered: }"
+    else
+      record "ui-renders" fail "receipt app=$got_want but the built package is $(expected_version) (stale frontend suspect): $line"
+    fi
   else
     record "ui-renders" fail "no render receipt for $expected_len items; last receipt: '$(last_view_line)' (view never reached the frontend — check capabilities/IPC)"
+  fi
+}
+
+scenario_cancel() {
+  # The documented cancel gesture with the bound key (Escape on Linux):
+  # bezel open, Esc pressed while the chord is held, chord released —
+  # nothing may paste and the bezel must actually close.
+  focus_target
+  reset_target
+  chord_open
+  # chord_open releases the modifiers; re-hold so Esc lands chord-held
+  xdotool keydown ctrl+shift; sleep 0.2
+  xdotool key Escape; sleep 0.5
+  xdotool keyup ctrl+shift; sleep 0.8
+  local got; got="$(readback_target)"
+  if [[ -z "$got" && "$(bezel_active_name)" != "RipCut" ]]; then
+    record "cancel-paste" pass "the bound cancel key disarmed the paste; chord release pasted nothing (readback empty, bezel closed)"
+  else
+    record "cancel-paste" fail "readback '$(printf '%s' "$got" | head -c 80)', bezel state: $(bezel_active_name) — the cancel did not disarm the paste"
+  fi
+  xdotool key Escape 2>/dev/null; sleep 0.3
+}
+
+scenario_duplicate_launch() {
+  # One instance owns the clipboard: the singleton guard makes a second
+  # launch exit with a diagnostic line instead of double-capturing. The
+  # count matches the process NAME exactly — the app runs under
+  # dbus-run-session, whose cmdline contains the app path and would
+  # otherwise double-count.
+  count_of_ripcut_is_one() { [[ $(pgrep -cx ripcut || true) -eq 1 ]]; }
+  local count0; count0="$(pgrep -cx ripcut || true)"
+  if [[ "$count0" -ne 1 ]]; then
+    record "duplicate-launch" fail "expected exactly 1 running app before the duplicate, found $count0"; return
+  fi
+  # Reap: launched inside a subshell so the zombie (a dead-but-unnamed
+  # process pgrep still counts) disappears the moment the guard exits.
+  ( "$APP" >"$WORK/dup-launch.log" 2>&1 ) &
+  wait_for 15 count_of_ripcut_is_one \
+    || { ps -eo pid,comm,stat,etimes | awk '/COMMAND/ || $2 == "ripcut"' >"$WORK/dup-procs.txt"; record "duplicate-launch" fail "a second instance kept running (procs: $(cat "$WORK/dup-procs.txt" 2>/dev/null | tr '\n' ' '))"; return; }
+  if grep -q "singleton: duplicate launch exits" "$VIEW_LOG" 2>/dev/null; then
+    record "duplicate-launch" pass "guard active: second instance exited, singleton diagnostic logged"
+  else
+    record "duplicate-launch" fail "second instance exited but the singleton diagnostic line is missing from $VIEW_LOG"
   fi
 }
 
@@ -651,6 +704,7 @@ failures=0
 # linux always runs the complete chain -- no core/full mode split
 scenario_capture_text || failures=$((failures+1))
 scenario_ui_renders || failures=$((failures+1))
+scenario_cancel || failures=$((failures+1))
 scenario_bezel_open || failures=$((failures+1))
 scenario_walk || failures=$((failures+1))
 scenario_search_paste || failures=$((failures+1))
@@ -658,6 +712,7 @@ scenario_round_trip || failures=$((failures+1))
 scenario_dedupe_cap || failures=$((failures+1))
 scenario_image || failures=$((failures+1))
 scenario_self_paste_guard || failures=$((failures+1))
+scenario_duplicate_launch || failures=$((failures+1))
 
 write_manifest
 grep -q '	fail	' "$RESULTS_TSV" && exit 1

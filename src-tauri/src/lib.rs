@@ -12,6 +12,8 @@
 //!                                the save succeeded ("save & delete")
 //!   Esc                        → cancel
 
+#[cfg(test)]
+mod acl_guard;
 mod capture;
 mod clippings;
 mod diag;
