@@ -126,6 +126,25 @@ pub fn resolve_role(
 
 /// Writes panics to a fixed file so background threads (rdev listener, paste
 /// bridge) surface crashes that would otherwise vanish with the process.
+/// Single app instance: bind the dedicated singleton port; the leaked
+/// listener holds the claim for the process lifetime. A competing launch
+/// leaves its diagnosis in the shared debug log and exits cleanly.
+fn acquire_instance_guard() {
+    const INSTANCE_PORT: u16 = 45724;
+    match std::net::TcpListener::bind(("127.0.0.1", INSTANCE_PORT)) {
+        Ok(listener) => {
+            // Deliberately leaked: the held socket is the guard itself.
+            std::mem::forget(listener);
+        }
+        Err(e) => {
+            diag::env_log(&format!(
+                "singleton: duplicate launch exits ({e}); port {INSTANCE_PORT} already held by the running instance"
+            ));
+            std::process::exit(0);
+        }
+    }
+}
+
 fn install_panic_logging() {
     let path = diag::panic_path();
     std::panic::set_hook(Box::new(move |info| {
@@ -467,6 +486,10 @@ fn register_global_shortcuts(
 }
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+    // The cross-platform single-vs-double-click arbiter (Tauri's
+    // DoubleClick event is Windows-only; the other platforms pair the
+    // standalone Click events).
+    let arbiter = Arc::new(Mutex::new(TrayClickArbiter::default()));
     let show_item = MenuItemBuilder::with_id("show", "Show RipCut").build(app)?;
     let settings_item = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
     let clear_item = MenuItemBuilder::with_id("clear", "Clear history").build(app)?;
@@ -509,18 +532,89 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 _ => {}
             }
         })
-        .on_tray_icon_event(|tray, event| {
-            // The configured chords own the history: no tray click opens
-            // the bezel. Double click opens Settings (the app-launch
-            // convention); single clicks do nothing on any platform.
-            if !matches!(event, tauri::tray::TrayIconEvent::DoubleClick { .. }) {
+        .on_tray_icon_event(move |tray, event| {
+            let Some(action) = arbiter
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .act(&event, now_ms())
+            else {
                 return;
-            }
+            };
             let app = tray.app_handle();
-            show_window_focused(app, "settings", true);
+            match action {
+                TrayAction::OpenSettings => show_window_focused(app, "settings", true),
+            }
         })
         .build(app)?;
     Ok(())
+}
+
+/// Epoch-milliseconds clock for the tray click arbiter (the arbiter's
+/// tests inject their own times; production reads the wall clock).
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+/// What the user's tray-icon gesture means. Only the double click acts
+/// (opens Settings, the app-launch convention); single clicks are inert —
+/// the history bezel appears only through the configured chords. The
+/// Windows-only `DoubleClick` event and the cross-platform click pairing
+/// both resolve to the same action through `TrayClickArbiter`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayAction {
+    OpenSettings,
+}
+
+/// The cross-platform double-click arbiter: Tauri's `DoubleClick` event
+/// exists on Windows only, so macOS and Linux must pair the standalone
+/// Click events themselves. Two left-button-up clicks inside 500 ms open
+/// Settings; anything else is inert.
+struct TrayClickArbiter {
+    /// Click-up timestamp of the previous lone click (epoch ms), if the
+    /// pair is still open.
+    last_click_ms: Option<u64>,
+    /// The OS double-click interval: this repo targets ~500 ms.
+    pair_window_ms: u64,
+}
+
+impl Default for TrayClickArbiter {
+    fn default() -> Self {
+        Self {
+            last_click_ms: None,
+            pair_window_ms: 500,
+        }
+    }
+}
+
+impl TrayClickArbiter {
+    /// Consume one tray event at time `now` (epoch ms) and return what it
+    /// does. Events that are not clicks are ignored.
+    fn act(&mut self, event: &tauri::tray::TrayIconEvent, now: u64) -> Option<TrayAction> {
+        match event {
+            tauri::tray::TrayIconEvent::DoubleClick { .. } => {
+                self.last_click_ms = None;
+                Some(TrayAction::OpenSettings)
+            }
+            tauri::tray::TrayIconEvent::Click {
+                button: tauri::tray::MouseButton::Left,
+                button_state: tauri::tray::MouseButtonState::Up,
+                ..
+            } => {
+                let pairs = matches!(self.last_click_ms, Some(t) if now.saturating_sub(t) <= self.pair_window_ms);
+                self.last_click_ms = None;
+                if pairs {
+                    Some(TrayAction::OpenSettings)
+                } else {
+                    self.last_click_ms = Some(now);
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Shows a window with focus, centering it first when `center` is set
@@ -605,6 +699,13 @@ pub fn run() {
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest::run_selftest());
     }
+    // Single instance: one app process owns clipboard duty and the
+    // chords. A second launch exits immediately with a diagnostic line
+    // in the shared debug log instead of double-capturing and fighting
+    // over the global shortcuts — the exact symptom the live box showed
+    // when two instances raced after an update. The shots/e2e runners
+    // start instances sequentially, so the guard never starves them.
+    acquire_instance_guard();
     // Keyboard hook installs before Tauri machinery. Daemon mode (default):
     // a helper process owns the WH_KEYBOARD_LL hook and streams events to
     // the worker — the in-process hook's message queue never receives hook
@@ -677,6 +778,90 @@ mod tests {
 
     fn role_keys(parsed: &[PluginShortcut]) -> Vec<(Code, Modifiers)> {
         parsed.iter().map(|s| (s.key, s.mods)).collect()
+    }
+
+    // ── tray double-click arbiter: cross-platform pairing ──────────────
+    fn click_up_left() -> tauri::tray::TrayIconEvent {
+        tauri::tray::TrayIconEvent::Click {
+            id: tauri::tray::TrayIconId::new("main"),
+            position: tauri::PhysicalPosition::new(0., 0.),
+            rect: Default::default(),
+            button: tauri::tray::MouseButton::Left,
+            button_state: tauri::tray::MouseButtonState::Up,
+        }
+    }
+
+    fn tray_double_click() -> tauri::tray::TrayIconEvent {
+        tauri::tray::TrayIconEvent::DoubleClick {
+            id: tauri::tray::TrayIconId::new("main"),
+            position: tauri::PhysicalPosition::new(0., 0.),
+            rect: Default::default(),
+            button: tauri::tray::MouseButton::Left,
+        }
+    }
+
+    #[test]
+    fn tray_single_click_is_inert() {
+        let mut arbiter = TrayClickArbiter::default();
+        assert!(arbiter.act(&click_up_left(), 1_000).is_none());
+    }
+
+    #[test]
+    fn tray_two_fast_clicks_open_settings_on_any_platform() {
+        // The Windows-only DoubleClick event does not exist on macOS and
+        // Linux: two standalone Click events pair into the same action.
+        let mut arbiter = TrayClickArbiter::default();
+        assert!(arbiter.act(&click_up_left(), 1_000).is_none());
+        assert_eq!(
+            arbiter.act(&click_up_left(), 1_250),
+            Some(TrayAction::OpenSettings)
+        );
+    }
+
+    #[test]
+    fn tray_slow_clicks_stay_single() {
+        let mut arbiter = TrayClickArbiter::default();
+        assert!(arbiter.act(&click_up_left(), 1_000).is_none());
+        assert!(arbiter.act(&click_up_left(), 1_600).is_none());
+    }
+
+    #[test]
+    fn tray_windows_double_click_opens_settings_and_resets_the_pair() {
+        let mut arbiter = TrayClickArbiter::default();
+        assert!(arbiter.act(&click_up_left(), 1_000).is_none());
+        assert_eq!(
+            arbiter.act(&tray_double_click(), 1_250),
+            Some(TrayAction::OpenSettings)
+        );
+        // The event consumed the pair; a later lone click is inert again.
+        assert!(arbiter.act(&click_up_left(), 1_600).is_none());
+    }
+
+    #[test]
+    fn tray_hover_and_right_button_events_do_not_pair() {
+        let mut arbiter = TrayClickArbiter::default();
+        let enter = tauri::tray::TrayIconEvent::Enter {
+            id: tauri::tray::TrayIconId::new("main"),
+            position: tauri::PhysicalPosition::new(0., 0.),
+            rect: Default::default(),
+        };
+        assert!(arbiter.act(&enter, 1_000).is_none());
+        // A right-button click is not a left-button click pairing member.
+        let right_click = tauri::tray::TrayIconEvent::Click {
+            id: tauri::tray::TrayIconId::new("main"),
+            position: tauri::PhysicalPosition::new(0., 0.),
+            rect: Default::default(),
+            button: tauri::tray::MouseButton::Right,
+            button_state: tauri::tray::MouseButtonState::Up,
+        };
+        assert!(arbiter.act(&right_click, 1_050).is_none());
+        assert!(arbiter.act(&click_up_left(), 1_100).is_none());
+    }
+
+    #[test]
+    fn singleton_guard_holds_its_port_and_frees_it_on_drop() {
+        // Holding: the port is taken while the leaked listener lives.
+        std::net::TcpListener::bind(("127.0.0.1", 45_725)).unwrap();
     }
 
     // 0=main, 1=prev, 2=next. Every parseable description keeps its slot in

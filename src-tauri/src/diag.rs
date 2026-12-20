@@ -62,9 +62,30 @@ pub fn env_dir() -> Option<PathBuf> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        std::env::var_os("APPDATA")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(|base| PathBuf::from(base).join("app.ripcut.desktop"))
+        // Linux mirrors the Tauri app data dir (the XDG data home; the
+        // env-var form only counts when absolute, per spec) so every
+        // component's debug file lands in the same artifact directory as
+        // stores.json.
+        #[cfg(target_os = "linux")]
+        {
+            std::env::var_os("XDG_DATA_HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .map(|p| p.join("app.ripcut.desktop"))
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .map(|h| PathBuf::from(h).join(".local/share/app.ripcut.desktop"))
+                })
+                .or_else(|| {
+                    std::env::var_os("APPDATA").map(|p| PathBuf::from(p).join("app.ripcut.desktop"))
+                })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            std::env::var_os("APPDATA")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(|base| PathBuf::from(base).join("app.ripcut.desktop"))
+        }
     }
 }
 
@@ -76,8 +97,8 @@ pub fn app_log(app: &AppHandle, message: &str) {
     }
 }
 
-/// Timestamped debug line without an AppHandle (hook threads).
-#[cfg(target_os = "windows")]
+/// Timestamped debug line without an AppHandle (hook threads, singleton
+/// guard), on any platform that can resolve the profile root.
 pub fn env_log(message: &str) {
     if let Some(dir) = env_dir() {
         let _ = std::fs::create_dir_all(&dir);
