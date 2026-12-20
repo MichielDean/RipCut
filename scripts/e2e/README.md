@@ -20,7 +20,10 @@ Scenarios run in a fixed order (same on every OS):
 | 6 | dedupe-cap (cap at limit; re-copy moves, never duplicates) | `stores.json` |
 | 7 | self-paste-guard (app paste is not re-captured) | clipboard + readback + unchanged `stores.json` ordering |
 | 8 | image-capture (PNG in clipboard → persisted) | `stores.json` image entry + `images/<hash>.png` |
-| 9 | ui-renders (bezel actually rendered the store view) | `ripcut-debug.log` render receipt (`view rendered: … counter=N/M`, logged by the frontend for every rendered view; a missing line means the store state never crossed the IPC boundary — the empty-history class no disk assertion can catch) |
+| 9 | ui-renders (bezel actually rendered the store view) | `ripcut-debug.log` render receipt (`view rendered: … counter=N/M`, logged by the frontend for every rendered view; a missing line means the store state never crossed the IPC boundary — the empty-history class no disk assertion can catch). The receipt's `app=<version>` must match the built package: a stale cached frontend logs an old version. |
+| 10 | cancel-paste (bound cancel key during the chord) | mirror readback stays empty after the chord release while the bezel was open — the Esc/paste "cancel" regression is caught at the gesture, not in a unit test |
+| 11 | duplicate-launch (singleton guard) | a second app instance exits within the guard window and logs `singleton: duplicate launch exits`; the first instance keeps clipboard duty |
+| 12 | no-stray-console (Windows) | no visible console window exists while the app and its helpers run — the hook-daemon/taskkill spawn regression that flashed a command window beside the app |
 
 CI runs one driver per runner (`pipeline.yml` job `e2e`, matrix
 ubuntu/windows/macos; windows and linux each run their complete chain,
