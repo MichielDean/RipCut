@@ -14,6 +14,27 @@ pub const DAEMON_PORT: u16 = 45721;
 #[cfg(target_os = "windows")]
 pub const DAEMON_PROC: &str = "hookdaemon.exe";
 
+/// Windows console suppression: the helper daemon is a console binary and
+/// taskkill allocates a console, so every spawn must run window-less or a
+/// stray command window pops up beside the app (visible after an in-app
+/// update relaunch, which resets the spawn environment).
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// A Command configured to never flash or keep a console window on
+/// Windows (a plain builder elsewhere; the flag is Windows-only).
+#[cfg(target_os = "windows")]
+fn silent_command(program: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+    command
+}
+
+#[cfg(not(target_os = "windows"))]
+fn silent_command(program: &str) -> std::process::Command {
+    std::process::Command::new(program)
+}
+
 pub struct KeyEvent {
     pub is_press: bool,
     pub vk: u32,
@@ -40,7 +61,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     // app channel. It never returns: accept-loop for the app's lifetime.
     // Kill ALL stale daemons BEFORE binding, so a dead app's daemon cannot
     // linger with its hook and confuse a new app instance.
-    let _ = std::process::Command::new("taskkill")
+    let _ = silent_command("taskkill")
         .args(["/F", "/IM", DAEMON_PROC])
         .output();
     std::thread::spawn(move || {
@@ -97,11 +118,11 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                 spawn_check = std::time::Instant::now();
                 if let Some(path) = exe_path() {
                     log::info!("hook broker respawning daemon");
-                    let _ = std::process::Command::new("taskkill")
+                    let _ = silent_command("taskkill")
                         .args(["/F", "/IM", DAEMON_PROC])
                         .output();
                     std::thread::sleep(std::time::Duration::from_millis(200));
-                    if let Ok(child) = std::process::Command::new(&path).spawn() {
+                    if let Ok(child) = silent_command(&path).spawn() {
                         std::mem::forget(child);
                     }
                 }
@@ -113,7 +134,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     // Launch the hook daemon from the executable's own directory.
     if let Some(path) = exe_path() {
         if std::path::Path::new(&path).exists() {
-            match std::process::Command::new(&path).spawn() {
+            match silent_command(&path).spawn() {
                 Ok(child) => {
                     std::mem::forget(child);
                     log::info!("hook daemon launched: {path}");
