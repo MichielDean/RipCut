@@ -510,28 +510,14 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .on_tray_icon_event(|tray, event| {
-            // Left click shows the bezel; double click opens Settings,
-            // like the tray menu item (app-launch behavior).
-            let click = matches!(
-                event,
-                tauri::tray::TrayIconEvent::Click {
-                    button: tauri::tray::MouseButton::Left,
-                    button_state: tauri::tray::MouseButtonState::Up,
-                    ..
-                }
-            );
-            let double_click = matches!(event, tauri::tray::TrayIconEvent::DoubleClick { .. });
-            if !click && !double_click {
+            // The configured chords own the history: no tray click opens
+            // the bezel. Double click opens Settings (the app-launch
+            // convention); single clicks do nothing on any platform.
+            if !matches!(event, tauri::tray::TrayIconEvent::DoubleClick { .. }) {
                 return;
             }
             let app = tray.app_handle();
-            if double_click {
-                show_window_focused(app, "settings", true);
-                return;
-            }
-            let state: tauri::State<AppState> = app.state();
-            emit_view(app, &state);
-            show_window_focused(app, "main", false);
+            show_window_focused(app, "settings", true);
         })
         .build(app)?;
     Ok(())
