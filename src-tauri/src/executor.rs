@@ -449,10 +449,14 @@ pub fn report_view(
     // The receipt mirrors the rendered badge exactly: counter = the UI's
     // min(selection + 1, items) / items.
     let counter = format!("{}/{}", (selection + 1).min(items), items);
+    // The app version rides on every receipt, so an e2e driver can detect
+    // a stale cached frontend rendering an old bundle against a newer
+    // backend (the empty-bezel false diagnosis this repo once chased).
     crate::diag::app_log(
         &app,
         &format!(
-            "view rendered: store={store} items={items} selection={selection} counter={counter} searching={searching} query={:?}",
+            "view rendered: app={} store={store} items={items} selection={selection} counter={counter} searching={searching} query={:?}",
+            env!("CARGO_PKG_VERSION"),
             query
         ),
     );
