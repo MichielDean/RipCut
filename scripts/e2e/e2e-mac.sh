@@ -203,6 +203,76 @@ wait_front_text() {
   return 1
 }
 
+# render receipt (the empty-bezel class, plus version stamp): the frontend
+# logs `view rendered: app=<version> ... counter=N/M` for every rendered view
+VIEW_LOG="$APP_DATA/ripcut-debug.log"
+last_view_line() { grep "view rendered:" "$VIEW_LOG" 2>/dev/null | tail -1; }
+wait_view_counter() { # wait_view_counter <wanted-counter> [timeout]
+  local want="$1" timeout="${2:-30}"
+  local deadline=$((SECONDS + timeout))
+  while (( SECONDS < deadline )); do
+    [[ "$(last_view_line)" == *"counter=$want"* ]] && return 0
+    sleep 0.5
+  done
+  return 1
+}
+expected_version() { node -e "console.log(require('$REPO_ROOT/package.json').version)"; }
+
+scenario_ui_renders() {
+  # The webview must render the store state — and the receipt must carry
+  # this build's version (a stale cached frontend logs an old app=).
+  local expected_len
+  expected_len="$(store_items_json | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
+  if wait_view_counter "1/$expected_len" 30; then
+    local line got
+    line="$(last_view_line)"
+    got="$(node -e 'const m = process.argv[1].match(/app=([0-9.]+)/); console.log(m ? m[1] : "none")' "$line")"
+    if [[ "$got" == "$(expected_version)" ]]; then
+      record "ui-renders" pass "webview rendered v$got store view: ${line#*view rendered: }"
+    else
+      record "ui-renders" fail "receipt app=$got but the built package is $(expected_version) (stale frontend suspect): $line"
+    fi
+  else
+    record "ui-renders" fail "no render receipt for $expected_len items; last receipt: '$(last_view_line)' (view never reached the frontend — check capabilities/IPC)"
+  fi
+}
+
+scenario_cancel() {
+  # The bound cancel gesture (Escape on macOS): bezel open, Esc while the
+  # Cmd+Shift chord is held, chord released — nothing may paste.
+  local expected_state="$1"
+  require_target "cancel-paste" || return 0
+  reset_target || return 0
+  chord_hold
+  fast tap esc pause 0.4 release
+  sleep 1
+  local got; got="$(readback_target)"
+  if [[ -z "$got" ]]; then
+    record "cancel-paste" pass "the bound cancel key disarmed the paste; chord release pasted nothing (readback empty)"
+  else
+    record "cancel-paste" fail "readback '$(printf '%.80s' "$got")' — the cancel did not disarm the paste"
+  fi
+}
+
+scenario_duplicate_launch() {
+  # One instance owns the clipboard: the singleton guard makes a second
+  # launch exit with a diagnostic line. Count by exact name; reap via a
+  # subshell so no zombie lingers in pgrep's view.
+  rip_count_is_one() { [[ $(pgrep -xc ripcut || true) -eq 1 ]]; }
+  local count0; count0="$(pgrep -xc ripcut || true)"
+  if [[ "$count0" -ne 1 ]]; then
+    record "duplicate-launch" fail "expected exactly 1 running app before the duplicate, found $count0"; return
+  fi
+  ( "$APP" >"$WORK/dup-launch.log" 2>&1 ) &
+  wait_for 15 rip_count_is_one \
+    || { record "duplicate-launch" fail "a second instance kept running (procs: $(ps -eo comm,stat | grep '^ripcut' | tr '\n' ' '))"; return; }
+  if grep -q "singleton: duplicate launch exits" "$VIEW_LOG" 2>/dev/null; then
+    record "duplicate-launch" pass "guard active: second instance exited, singleton diagnostic logged"
+  else
+    record "duplicate-launch" fail "second instance exited but the singleton diagnostic line is missing from $VIEW_LOG"
+  fi
+}
+
 # ── key injection (OS-native: osascript System Events) ───────────────
 ae() { osascript -e 'tell application "System Events"' "$@" -e 'end tell'; }
 
@@ -382,6 +452,7 @@ json.dump({
     "hotkey_prev": "Ctrl+Shift+Left",
     "hotkey_next": "Ctrl+Shift+Right",
     "history_limit": limit,
+    "cancel_key": "escape",
     "start_minimized": True,
     "move_pasted_to_top": move,
 }, open(path, "w"), indent=1)
@@ -728,10 +799,16 @@ want() {
   [[ "$MODE" == full ]] && return 0
   case "$1" in
     scenario_capture_text|scenario_bezel_open|scenario_dedupe_cap|scenario_image) return 0 ;;
+    # ui-renders + duplicate-launch need no synthetic keystrokes; the
+    # cancel gesture depends on chord delivery, which is full-mode only
+    scenario_ui_renders|scenario_duplicate_launch) return 0 ;;
   esac
   return 1
 }
 want scenario_capture_text && scenario_capture_text
+want scenario_ui_renders && scenario_ui_renders
+want scenario_cancel && scenario_cancel
+want scenario_duplicate_launch && scenario_duplicate_launch
 want scenario_bezel_open && scenario_bezel_open
 want scenario_walk && scenario_walk
 want scenario_search_paste && scenario_search_paste

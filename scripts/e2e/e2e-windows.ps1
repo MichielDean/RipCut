@@ -339,6 +339,8 @@ function Write-Settings([int]$limit, [bool]$moveToTop) {
     hotkey = "Ctrl+Shift+V"; hotkey_prev = "Ctrl+Shift+Left"; hotkey_next = "Ctrl+Shift+Right"
     history_limit = $limit; start_minimized = $true
     move_pasted_to_top = $moveToTop
+    # pinned so the esc-cancels scenario exercises the bound key exactly
+    cancel_key = "space"
   } | ConvertTo-Json | Set-Content $settings -Encoding UTF8
 }
 
@@ -417,9 +419,98 @@ function Scenario-UiRenders {
   $wanted = "1/$len"
   $line = Wait-ViewCounter $wanted
   if ($null -ne $line) {
-    Record "ui-renders" $true "webview rendered the store view: $($line -replace '^.*view rendered: ', '')"
+    # version check: a stale cached frontend renders an old bundle — the
+    # receipt's app= must match the package version this run ships
+    $expectedVersion = ((Get-Content -LiteralPath (Join-Path $script:RepoRoot "package.json") -Raw | ConvertFrom-Json).version)
+    if ($line -match ("app=" + [regex]::Escape($expectedVersion))) {
+      Record "ui-renders" $true "webview rendered the store view: $($line -replace '^.*view rendered: ', '')"
+    } else {
+      Record "ui-renders" $false "render receipt carries app version 'unknown' but the built package is $expectedVersion (stale frontend suspect): $line"
+    }
   } else {
     Record "ui-renders" $false "no '$wanted' render receipt; store holds $len items but the bezel never received them (checks capabilities/IPC): $line"
+  }
+}
+
+function Scenario-CancelPaste {
+  # The documented cancel: bezel open, press the bound cancel key while
+  # the chord is held, then release the chord — nothing may paste. The
+  # driver pins cancel_key to space and asserts exactly that path.
+  Reset-Target
+  Open-Bezel
+  Wait-Until { Bezel-Visible } 5 | Out-Null
+  Send-Tap 0x20                      # the bound cancel key: space
+  Close-Chord                        # release must be a no-op after a cancel
+  $pasted = Wait-Until { (Invoke-Readback) -ne "" } 6
+  if ($pasted) {
+    Record "cancel-paste" $false "the chord release pasted after the cancel key: '$(Invoke-Readback)'"
+  } else {
+    Record "cancel-paste" $true "the bound cancel key disarmed the paste; chord release pasted nothing"
+  }
+  Send-Tap $VK_ESC                   # defensive close under the escape binding
+}
+
+function Scenario-DuplicateLaunch {
+  # One instance owns the clipboard; the guard makes a duplicate launch
+  # exit with a diagnostic instead of double-capturing.
+  $before = @(Get-Process -Name ripcut -ErrorAction SilentlyContinue).Count
+  if ($before -ne 1) { Record "duplicate-launch" $false "expected exactly 1 running ripcut before the duplicate, found $before"; return }
+  Start-Process -FilePath $app -PassThru | Out-Null
+  Wait-Until { @(Get-Process -Name ripcut -ErrorAction SilentlyContinue).Count -le $before } 15 | Out-Null
+  $after = @(Get-Process -Name ripcut -ErrorAction SilentlyContinue).Count
+  if ($after -ne 1) {
+    Record "duplicate-launch" $false "a second instance kept running ($after after the guard window)"
+    return
+  }
+  $logged = Select-String -LiteralPath $renderLog -Pattern "singleton: duplicate launch exits" |
+    Select-Object -Last 1
+  if ($null -ne $logged) {
+    Record "duplicate-launch" $true "duplicate exit logged: $($logged.Line -replace '^.*singleton: ', '')"
+  } else {
+    Record "duplicate-launch" $false "second instance exited but the singleton diagnostic line is missing (expected 'singleton: duplicate launch exits')"
+  }
+}
+
+function Scan-ConsoleWindows {
+  # Visible console windows (class ConsoleWindowClass) — the helper daemon
+  # and taskkill must spawn without one; a leftover command window after
+  # the app starts is exactly what this asserts against.
+  Add-Type -TypeDefinition @"
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+public class ConsoleScan {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, StringBuilder cls, int max);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  public static List<string> Scan() {
+    var found = new List<string>();
+    EnumWindows((h, l) => {
+      if (!IsWindowVisible(h)) return true;
+      var cls = new StringBuilder(64);
+      GetClassNameW(h, cls, 64);
+      if (cls.ToString() == "ConsoleWindowClass") {
+        uint pid;
+        GetWindowThreadProcessId(h, out pid);
+        found.Add("pid=" + pid);
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+"@
+  [ConsoleScan]::Scan()
+}
+
+function Scenario-NoStrayConsole {
+  # the app spawned its hook daemon by the time the first capture ran;
+  # any visible console it (or taskkill) left behind is the bug
+  $found = Scan-ConsoleWindows
+  if ($found.Count -eq 0) {
+    Record "no-stray-console" $true "no visible console windows while the app and its helpers run"
+  } else {
+    Record "no-stray-console" $false "visible console window(s) present: $($found -join ', ')"
   }
 }
 
@@ -696,6 +787,8 @@ try {
   # every scenario is a bounded poll now, so the full chain is the gate
   Scenario-CaptureText
   Scenario-UiRenders
+  Scenario-NoStrayConsole
+  Scenario-CancelPaste
   Scenario-BezelOpen
   Scenario-Walk
   Scenario-SearchPaste
@@ -703,6 +796,7 @@ try {
   Scenario-DedupeCap
   Scenario-Image
   Scenario-SelfPasteGuard
+  Scenario-DuplicateLaunch
 
   Write-Manifest
   $failed = @($script:Results | Where-Object { -not $_.pass })

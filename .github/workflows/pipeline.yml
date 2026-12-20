@@ -263,3 +263,20 @@ jobs:
           gh release upload "$TAG" "${ASSETS[@]}" latest.json --repo "${{ github.repository }}" --clobber
           gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false --latest
           gh release view "$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
+          # the feed contract, verified on this runner right after publish
+          python3 scripts/verify-latest-json.py "$TAG"
+  verify-feed-per-platform:
+    # the same feed contract exercised on all three operating systems, so a
+    # platform-specific payload regression is caught on the platform it breaks
+    name: verify updater feed
+    needs: [promote]
+    timeout-minutes: 10
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 scripts/verify-latest-json.py "${GITHUB_REF#refs/tags/}"
+
