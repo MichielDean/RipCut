@@ -257,9 +257,10 @@ scenario_cancel() {
 scenario_duplicate_launch() {
   # One instance owns the clipboard: the singleton guard makes a second
   # launch exit with a diagnostic line. Count by exact name; reap via a
-  # subshell so no zombie lingers in pgrep's view.
-  rip_count_is_one() { [[ $(pgrep -xc ripcut || true) -eq 1 ]]; }
-  local count0; count0="$(pgrep -xc ripcut || true)"
+  # subshell so no zombie lingers in pgrep's view. Counting avoids BSD
+  # pgrep's missing -c flag (macOS): list pids, count lines.
+  rip_count_is_one() { [[ "$(pgrep -x ripcut | wc -l | tr -d ' ')" -eq 1 ]]; }
+  local count0; count0="$(pgrep -x ripcut | wc -l | tr -d ' ')"
   if [[ "$count0" -ne 1 ]]; then
     record "duplicate-launch" fail "expected exactly 1 running app before the duplicate, found $count0"; return
   fi
