@@ -305,6 +305,54 @@ pub fn get_settings(settings: tauri::State<Settings>) -> Settings {
     (*settings).clone()
 }
 
+// Launch-at-login lives outside settings.json: the OS registration itself
+// (registry Run key, macOS LaunchAgent plist, XDG autostart .desktop file)
+// is the persistent state, so the two commands below read and write it live
+// through the autostart plugin instead of mirroring a settings field.
+//
+// Known platform limits this design accepts:
+// - Linux: only the per-user file (~/.config/autostart, honoring
+//   XDG_CONFIG_HOME) is read; a system-wide /etc/xdg/autostart entry reads
+//   as disabled and enabling would add a second launch.
+// - macOS: the LaunchAgent plist is created under ~/Library/LaunchAgents
+//   with the current binary path baked in. Disabling happens here; a user
+//   removing the plist file directly also clears it, whereas renaming or
+//   moving the app leaves the plist pointing at a dead path while the
+//   entry still reads as enabled.
+// - Dev builds register the running target/debug binary path; in this
+//   mode the toggle reports why it refuses instead of registering a
+//   throwaway binary.
+
+/// Current launch-at-login state of the running application.
+#[tauri::command]
+pub fn get_autostart(app: tauri::AppHandle) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    app.autolaunch()
+        .is_enabled()
+        .map_err(|e| e.to_string())
+}
+
+/// Enable or disable launch-at-login and return the state the OS reports
+/// afterwards, so the toggle reflects the real registration. The verify
+/// read only shapes the returned value: when the registration write
+/// succeeded but the verify read fails, the write is what the user asked
+/// for, so the expected value is returned rather than an error the
+/// frontend would misread as "the write failed".
+#[tauri::command]
+pub fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<bool, String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let manager = app.autolaunch();
+    if cfg!(debug_assertions) {
+        return Err("launch-at-login is disabled in dev builds; it would register the target/debug binary path".to_string());
+    }
+    if enabled {
+        manager.enable().map_err(|e| e.to_string())?;
+    } else {
+        manager.disable().map_err(|e| e.to_string())?;
+    }
+    Ok(manager.is_enabled().unwrap_or(enabled))
+}
+
 /// Update settings and persist them. Changed hotkeys take effect immediately
 /// (re-registering the global shortcuts); other fields apply on next use.
 /// The patch's flat optional fields are the tauri command contract with the
