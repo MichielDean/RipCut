@@ -36,12 +36,6 @@ jobs:
             exit 0
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
-      - name: no-bump push — nothing to release
-        # log-only step so a skipped release reads as an expected outcome
-        if: steps.taggate.outputs.skip != 'true' && steps.rc.outputs.new_version == ''
-        run: |
-          echo "no feat/fix/breaking commits since the last tag; no release"
-
       - uses: mathieudutour/github-tag-action@v7
         if: steps.taggate.outputs.skip != 'true'
         id: rc
@@ -53,6 +47,26 @@ jobs:
           # feat/fix/breaking commits release. use a fix: commit on the
           # push when a change in those types should ship.
           default_bump: false
+      - name: mint the release-sync app token (when the app is configured)
+        # the owned release-sync GitHub App is the bypass actor on main's
+        # ruleset; its installation token pushes the sync commit and PRs
+        id: app-token
+        env:
+          RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
+          RELEASE_APP_KEY: ${{ secrets.RELEASE_APP_KEY }}
+        if: env.RELEASE_APP_ID != '' && env.RELEASE_APP_KEY != ''
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+      - name: no-bump push — nothing to release
+        # log-only step so a skipped release reads as an expected outcome;
+        # runs after the version calculus so the gate sees its real output;
+        # a sync-commit push exits at taggate and reaches neither this nor rc
+        if: steps.taggate.outputs.skip != 'true' && steps.rc.outputs.new_version == ''
+        run: |
+          echo "no feat/fix/breaking commits since the last tag; no release"
       - name: keep the version modules in sync with the tag
         # the version modules sync and the pipeline dispatch require a tag;
         # a no-bump push (docs/test/chore/ci/refactor only) has none
@@ -60,12 +74,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ACTIONS_PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
           VERSION: ${{ steps.rc.outputs.new_version }}
           TAG: ${{ steps.rc.outputs.new_tag }}
         run: |
+          # push identity in preference order: the owned release-sync GitHub
+          # App (bypass actor on the main ruleset, no expiry), then the
+          # admin PAT until the app exists
+          PUSH_TOKEN="${APP_TOKEN:-${ACTIONS_PUSH_TOKEN}}"
+          [[ -n "$PUSH_TOKEN" ]] || { echo "no push token available"; exit 1; }
+
           # a tag created with GITHUB_TOKEN does not trigger other workflows;
           # dispatch the release pipeline explicitly
-          gh workflow run pipeline.yml --ref "$TAG"
+          GH_TOKEN="$PUSH_TOKEN" gh workflow run pipeline.yml --ref "$TAG"
 
           python3 -c "
           import json
@@ -89,14 +110,15 @@ jobs:
           git add -A
           git commit -m "chore: sync version modules to $TAG [skip release-tag]" --no-verify
 
-          if git push "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main 2>push-err.log; then
+          if git push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main 2>push-err.log; then
             echo "version sync pushed directly to main"
             exit 0
           fi
-          # branch protection rejected the direct push: show why, then land
-          # it as a PR instead. ACTIONS_PUSH_TOKEN must create and merge
-          # (the default GITHUB_TOKEN is not permitted to create PRs).
+          # the ruleset rejected the push: show why, then land it as a PR
+          # instead. the push identity (release-sync app, or admin PAT)
+          # bypasses the main ruleset; a rejection here means that identity
+          # lost bypass — the log names the exact reason.
           cat push-err.log
-          git push -f "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/sync/$TAG"
-          gh pr create --head "sync/$TAG" --title "chore: sync version modules to $TAG [skip release-tag]" --body "automated version-module sync for $TAG" --repo "${GITHUB_REPOSITORY#*/}"
-          gh pr merge "sync/$TAG" --auto --squash --repo "${GITHUB_REPOSITORY#*/}"
+          git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/sync/$TAG"
+          GH_TOKEN="$PUSH_TOKEN" gh pr create --head "sync/$TAG" --title "chore: sync version modules to $TAG [skip release-tag]" --body "automated version-module sync for $TAG" --repo "${GITHUB_REPOSITORY#*/}"
+          GH_TOKEN="$PUSH_TOKEN" gh pr merge "sync/$TAG" --auto --squash --repo "${GITHUB_REPOSITORY#*/}"
