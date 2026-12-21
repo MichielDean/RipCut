@@ -58,6 +58,8 @@ automatically. History and favorites survive restarts.
 | <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> (chord repeat) | step back one position |
 | prev / next chord (configurable) | step back / forward one position |
 | release modifiers | paste the selected item |
+| <kbd>Left</kbd> / <kbd>Up</kbd> | step back one position |
+| <kbd>Right</kbd> / <kbd>Down</kbd> | step forward one position |
 | <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd> | jump to that position (0 = 10th) |
 | <kbd>F</kbd> | toggle history ↔ favorites (favorites is yellow-tinted) |
 | <kbd>Shift</kbd>+<kbd>F</kbd> | move displayed item to favorites |
@@ -75,8 +77,12 @@ does nothing.
 
 A preferences window is available from the tray icon: press-to-record hotkey
 inputs (separate main, prev, next chord strings), a cancel-key selector
-(escape or space), a move-pasted-to-top toggle,
-and live-apply of changes. The hotkey also lives in the settings JSON in the
+(escape or space), a move-pasted-to-top toggle, a launch-at-login toggle,
+and exclusion rules. Every field applies the moment its value is complete (a hotkey on recording finish,
+a toggle or limit on change, rules on leaving the editor) — no Save button,
+no restart. A change that cannot persist (a failed write, an invalid regex or
+hotkey) is rejected before it goes live: the field snaps back and the error
+shows in the window. The hotkey also lives in the settings JSON in the
 app config dir (`hotkey` field, e.g. `"Ctrl+Alt+B"`).
 
 ## Platform notes
