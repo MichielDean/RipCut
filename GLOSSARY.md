@@ -26,4 +26,6 @@
 
 - **Persisted store** — the file on disk holding the entries of the store pair across launches. When the store cannot be read, it is **parked**: moved aside out of the load path so the app runs empty. A parked store locked away by a missing key restores automatically once the key returns; a corrupt parked store never restores on its own and must be rescued by hand. The user is told whenever their history is parked instead of loaded.
 
+- **Settings** — the persisted user preferences (hotkeys, history limit, cancel key, exclusions, and similar). A change applies live: every consumer observes the new value on its next read, without a restart.
+
 - **Hotkey** — the structured form of a configurable trigger description: its modifiers (a closed set: ctrl, cmd, shift, alt) plus its key. Descriptions are parsed once into the Hotkey; every consumer (chord-release policy, shortcut registration, compositor binding) reads the same parse.

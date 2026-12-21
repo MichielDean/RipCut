@@ -1,4 +1,4 @@
-import { render, screen, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -45,24 +45,46 @@ describe("Settings page", () => {
     });
   });
 
-  it("saves a snake_case patch and reports saved", async () => {
+  it("applies a committed toggle immediately as one field", async () => {
     await renderLoaded();
-    await userEvent.click(screen.getByText("Save"));
+    await userEvent.click(screen.getByLabelText(/Move pasted item to top/i));
 
     expect(mockedInvoke).toHaveBeenCalledWith(
       "update_settings",
-      expect.objectContaining({
-        patch: expect.objectContaining({
-          hotkey: "Ctrl+Shift+V",
-          hotkey_prev: "Ctrl+Shift+Left",
-          hotkey_next: "Ctrl+Shift+Right",
-          history_limit: 250,
-          start_minimized: true,
-          move_pasted_to_top: false,
-        }),
-      }),
+      expect.objectContaining({ patch: { field: "move_pasted_to_top", value: true } }),
     );
-    await waitFor(() => expect(screen.getByText("saved")).toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText("saved")).not.toBeInTheDocument());
+  });
+
+  it("commits the cancel-key select as one field", async () => {
+    await renderLoaded();
+    await userEvent.selectOptions(
+      screen.getByRole("combobox"),
+      screen.getByRole("option", { name: "Space" }),
+    );
+
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "update_settings",
+      expect.objectContaining({ patch: { field: "cancel_key", value: "space" } }),
+    );
+  });
+
+  it("commits history depth on blur", async () => {
+    await renderLoaded();
+    const depth = screen.getByDisplayValue("250");
+    fireEvent.change(depth, { target: { value: "300" } });
+    expect(mockedInvoke).not.toHaveBeenCalledWith(
+      "update_settings",
+      expect.objectContaining({ patch: { field: "history_limit", value: 300 } }),
+    );
+    fireEvent.blur(depth);
+
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "update_settings",
+        expect.objectContaining({ patch: { field: "history_limit", value: 300 } }),
+      ),
+    );
   });
 
   it("applies the normalized settings response back to the draft", async () => {
@@ -70,25 +92,27 @@ describe("Settings page", () => {
     mockedInvoke.mockImplementation((cmd: string) =>
       cmd === "update_settings"
         ? Promise.resolve({
-            hotkey: "Ctrl+Alt+X", // rust normalized the combo
-            hotkey_prev: "Ctrl+Shift+Left",
-            hotkey_next: "Ctrl+Shift+Right",
-            history_limit: 300,
-            start_minimized: true,
-            move_pasted_to_top: false,
+            ...savedSettings,
+            cancel_key: "space",
+            history_limit: 300, // rust clamped/normalized the limit
           })
         : Promise.resolve(savedSettings),
     );
 
-    await userEvent.click(screen.getByText("Save"));
+    const depth = screen.getByDisplayValue("250");
+    fireEvent.change(depth, { target: { value: "300" } });
+    fireEvent.blur(depth);
 
-    await waitFor(() => {
-      expect(screen.getByText("Ctrl+Alt+X")).toBeInTheDocument();
-      expect(screen.getByDisplayValue("300")).toBeInTheDocument();
-    });
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith(
+        "update_settings",
+        expect.objectContaining({ patch: { field: "history_limit", value: 300 } }),
+      ),
+    );
+    await waitFor(() => expect(screen.getByDisplayValue("300")).toBeInTheDocument());
   });
 
-  it("propagates a save failure into the status line", async () => {
+  it("on a failed apply, reports the error and snaps the value back", async () => {
     await renderLoaded();
     mockedInvoke.mockImplementation((cmd: string) =>
       cmd === "update_settings"
@@ -96,21 +120,14 @@ describe("Settings page", () => {
         : Promise.resolve(savedSettings),
     );
 
-    await userEvent.click(screen.getByText("Save"));
+    await userEvent.click(screen.getByLabelText(/Move pasted item to top/i));
 
     await waitFor(() => expect(screen.getByText(/disk full/i)).toBeInTheDocument());
-  });
-
-  it("toggles move-pasted-to-top before saving", async () => {
-    await renderLoaded();
-    await userEvent.click(screen.getByLabelText(/Move pasted item to top/i));
-    await userEvent.click(screen.getByText("Save"));
-
-    expect(mockedInvoke).toHaveBeenCalledWith(
-      "update_settings",
-      expect.objectContaining({
-        patch: expect.objectContaining({ move_pasted_to_top: true }),
-      }),
+    // the backend never went live, so the visible value snaps back
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText(/Move pasted item to top/i) as HTMLInputElement).checked,
+      ).toBe(false),
     );
   });
 

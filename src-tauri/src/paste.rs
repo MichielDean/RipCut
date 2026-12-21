@@ -83,7 +83,10 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
                     }
                 }
             }
-            if app.state::<crate::settings::Settings>().move_pasted_to_top {
+            if app
+                .state::<crate::settings::SettingsCell>()
+                .with(|s| s.move_pasted_to_top)
+            {
                 app.state::<crate::AppState>().promote_pasted();
                 log::debug!("promoted pasted clip to top");
             }

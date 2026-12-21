@@ -14,6 +14,7 @@ use crate::settings::ExclusionRule;
 /// A compiled ruleset: content regex (with an optional process scope).
 /// Invalid user patterns degrade to a literal substring match — a typo
 /// in a rules entry must not silently loosen exclusion coverage.
+#[derive(Clone)]
 pub struct ExclusionRules {
     rules: Vec<(Regex, Option<String>)>,
 }
@@ -43,6 +44,7 @@ impl ExclusionRules {
     }
 
     /// An empty ruleset (only the built-in marker conventions stay active).
+    #[cfg(test)]
     pub fn none() -> ExclusionRules {
         ExclusionRules { rules: Vec::new() }
     }
