@@ -383,14 +383,26 @@ focus_target() {
   # scenario into the wrong app (run 50168347711: focus after paste was
   # "Terminal"). The target is only settled when System Events names it
   # frontmost.
-  local fn=""
-  for _ in 1 2 3 4 5 6 7 8 9 10; do
+  # The accessibility grant goes live on its own clock (CI run
+  # 50895642508: the window-existence poll confirmed the target a second
+  # before the frontmost reads still returned empty), so this poll runs
+  # a generous deadline and re-grants when reads come back denied,
+  # matching provision_tcc's retry discipline.
+  local fn="" i
+  sudo -v || { echo "e2e-mac: warn: sudo unavailable; focus re-grants skipped" >&2; }
+  for i in {1..120}; do
     osascript -e 'tell application "System Events" to set frontmost of (first process whose name contains "ython") to true' >/dev/null 2>&1 || true
     fn="$(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>/dev/null || true)"
     [[ "$fn" == *"ython"* ]] && return 0
-    sleep 0.3
+    # a denied (empty) read means tccd lost the grant again: re-grant on a
+    # slow cadence so each restart gets its settle time before the next one
+    if [[ -z "$fn" ]] && (( i % 10 == 0 )); then
+      tcc_grant '/Library/Application Support/com.apple.TCC/TCC.db' kTCCServiceAccessibility /usr/bin/osascript
+      sudo killall tccd 2>/dev/null || true
+    fi
+    sleep 0.5
   done
-  echo "e2e-mac: warn: mirror target never became frontmost (last: $fn)" >&2
+  echo "e2e-mac: warn: mirror target never became frontmost (last: $fn, attempts: $i)" >&2
   false
 }
 reset_target() {
