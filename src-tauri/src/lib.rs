@@ -421,19 +421,12 @@ fn register_shortcut_plugin(
 }
 
 fn parse_role_shortcuts(settings: &settings::Settings) -> Vec<PluginShortcut> {
-    // Windows: the daemon LL-hook stream dispatches every key by itself;
-    // it acts while the bezel is open and passes everything through while
-    // it is closed. Registering the walk roles (Prev/Next) as OS-level
-    // global shortcuts would steal Ctrl+Shift+Arrow from other apps all
-    // day for actions the router discards anyway, so only the main chord
-    // gets a real registration. Non-Windows keeps all three: the shortcut
-    // sources own the bezel-open walk there.
-    #[cfg(target_os = "windows")]
-    let roles: &[keyrouter::Role] = &[keyrouter::Role::Main];
-    #[cfg(not(target_os = "windows"))]
-    let roles: &[keyrouter::Role] = &keyrouter::Role::ALL;
-    roles
+    // Only roles with an OS registration are parsed (see
+    // Role::os_registered): on Windows the walk roles stay unregistered so
+    // other apps keep Ctrl+Shift+Arrow while the bezel is closed.
+    keyrouter::Role::ALL
         .iter()
+        .filter(|role| role.os_registered())
         .filter_map(|role| settings::parse_hotkey(settings.hotkey_desc(*role)))
         .collect()
 }
