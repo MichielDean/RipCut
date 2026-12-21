@@ -247,10 +247,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          # user-facing release body from the conventional commits since
+          # the previous tag; see scripts/release-notes.py
+          PREV_TAG=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+          RANGE="${PREV_TAG:+$PREV_TAG..}$TAG"
+          python3 scripts/release-notes.py "$RANGE" | tee release-notes.md
           gh release create "$TAG" --repo "${{ github.repository }}" \
             --draft --verify-tag \
             --title "RipCut $TAG" \
-            --notes "Installers for Linux, macOS and Windows. Signed for the in-app updater."
+            --notes-file release-notes.md
           ASSETS=()
           for f in bundles/*/*; do
             case "$(basename "$f")" in
