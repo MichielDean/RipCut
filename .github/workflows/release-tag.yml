@@ -43,6 +43,10 @@ jobs:
           github_token: ${{ github.token }}
           tag_prefix: v
           create_annotated_tag: true
+          # docs/test/chore/ci/refactor-only pushes get no tag: only
+          # feat/fix/breaking commits release. use a fix: commit on the
+          # push when a change in those types should ship.
+          default_bump: false
       - name: keep the version modules in sync with the tag
         # best effort: the tag is authoritative for shipped builds. the sync
         # commit pushes to main when the PAT can bypass; any rejection falls

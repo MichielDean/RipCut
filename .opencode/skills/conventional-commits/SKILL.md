@@ -27,8 +27,10 @@ Rules:
   - `feat!` (or `!:` anywhere in the subject) — breaks compatibility →
     major version.
   - `fix` — user-visible defect repair → patch version.
-  - `chore`, `docs`, `ci`, `refactor`, `test` — everything else → patch
-    version (every approved main push ships).
+  - `chore`, `docs`, `ci`, `refactor`, `test` — releases nothing: when the
+    push consists only of these types it gets no tag and no release. A
+    change in one of these types that should ship gets a `fix:` (or
+    `feat:`) subject itself, or a `fix:` companion commit on the same push.
 - Mark a breaking change even when the version bump consequence feels
   large: the `!:` marker is the only mechanism the script honors, so an
   unmarked breaking `feat` silently ships as a minor bump.

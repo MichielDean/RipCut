@@ -7,8 +7,9 @@ description: Semantic versioning and CI release flow for this repo. Use for any 
 Version calculation is off the shelf: **conventional-changelog-action**
 running as the `release-tag` workflow. No homegrown script participates in
 the decision. Subjects containing `!:` → major, `feat`-prefixed → minor,
-everything else → patch — the mechanical rules the conventional-changelog
-preset implements and the repo follows. Commit-message authoring rules live
+`fix`-prefixed → patch, any other type → no release (the workflow runs
+with `default_bump: false`, so pushes made only of `chore`/`docs`/`ci`/
+`refactor`/`test` subjects get no tag). Commit-message authoring rules live
 in `.opencode/skills/conventional-commits/SKILL.md`; keep authoring
 guidance there and version calculation in this file.
 
@@ -42,6 +43,9 @@ Plain main pushes never build or promote here — only `v*` tags do.
 git log "$(git describe --tags --match 'v*' --abbrev=0)..main" --format=%s
 ```
 
-Read like conventional-changelog: `!:` in a subject → major, leading
-`feat` → minor, anything else → patch. A surprise bump means some subject
-parses as a different type than intended — reword it before the PR merges.
+Read like conventional-changelog with `default_bump: false`: `!:` in a
+subject → major, leading `feat` → minor, leading `fix` → patch, any other
+type → no bump. A push of only non-releasing types means the log produces
+no version — expected, not a failure. A surprise bump or an unintended
+skipped release means some subject parses as a different type than
+intended — reword it before the PR merges.
