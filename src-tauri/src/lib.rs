@@ -743,6 +743,13 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
+            // Launch-at-login registration for the settings toggle. On
+            // macOS a LaunchAgent is preferred over AppleScript/LaunchCtl
+            // so the entry survives without terminal automation prompts.
+            tauri_plugin_autostart::Builder::new()
+                .build(),
+        )
+        .plugin(
             // Console + persistent file, so SSH-only machines can be
             // diagnosed without a console window.
             tauri_plugin_log::Builder::new()
@@ -770,6 +777,8 @@ pub fn run() {
             platform::platform_status,
             settings::get_settings,
             settings::update_settings,
+            settings::get_autostart,
+            settings::set_autostart,
             updates::check_update,
             updates::install_update,
         ])

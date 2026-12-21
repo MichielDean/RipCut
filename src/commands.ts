@@ -17,6 +17,8 @@ export const commands = {
   resumeGlobalHotkeys: "resume_global_hotkeys",
   checkUpdate: "check_update",
   installUpdate: "install_update",
+  getAutostart: "get_autostart",
+  setAutostart: "set_autostart",
 } as const;
 
 export const events = {
