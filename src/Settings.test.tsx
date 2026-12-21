@@ -271,6 +271,9 @@ describe("Settings page", () => {
   });
 });
 
+const sortRules = (rules: { pattern: string; process?: string | null }[]) =>
+  [...rules].sort((a, b) => (a.pattern + (a.process ?? "")).localeCompare(b.pattern + (b.process ?? "")));
+
 describe("exclusion text round-trips", () => {
   it("keeps regex alternation patterns with pipes whole", () => {
     // the delimiter is ` | `, never the first pipe on the line
@@ -297,18 +300,32 @@ describe("exclusion text round-trips", () => {
       { pattern: "^ERROR|WARN$", process: "Terminal" },
       { pattern: "otp:", process: "1Password" },
     ];
-    // the editor sorts rules alphabetically on serialization
+    // the real round-trip: serialization output parses back to the same
+    // rules (the editor sorts lines alphabetically on serialization)
     expect(textToExclusions(exclusionsToText(rules))).toEqual(
-      textToExclusions(exclusionsToText(rules)), // round-trip stability
+      sortRules(
+        rules.map((r) =>
+          r.process ? r : { pattern: r.pattern, process: undefined },
+        ),
+      ),
     );
-    expect(textToExclusions(exclusionsToText(rules))).toContainEqual(
-      { pattern: "ssh|scp", process: undefined },
-    );
-    expect(textToExclusions(exclusionsToText(rules))).toContainEqual(
-      { pattern: "^ERROR|WARN$", process: "Terminal" },
-    );
-    expect(textToExclusions(exclusionsToText(rules))).toContainEqual(
-      { pattern: "otp:", process: "1Password" },
-    );
+  });
+
+  it("documents the parsed limits of the scope syntax", () => {
+    // a scoped alternation with spaces is ambiguous: `foo | bar` is
+    // serialized identically to pattern `foo` scoped to process `bar`,
+    // so the parse cannot distinguish them — use unspaced alternation
+    // (`foo|bar`) or quote-free anchoring instead. Multi-word process
+    // tails are not scopes and stay part of the pattern.
+    expect(textToExclusions("foo | bar")).toEqual([
+      { pattern: "foo", process: "bar" },
+    ]);
+    expect(textToExclusions("otp: | 1Password 7")).toEqual([
+      { pattern: "otp: | 1Password 7", process: undefined },
+    ]);
+    // a pipe with no space before it is regex alternation, not a scope
+    expect(textToExclusions("foo| Terminal")).toEqual([
+      { pattern: "foo| Terminal", process: undefined },
+    ]);
   });
 });
