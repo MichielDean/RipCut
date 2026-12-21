@@ -30,6 +30,15 @@ impl Role {
         }
     }
 
+    /// Whether this role holds an OS-level global registration. On Windows
+    /// the daemon LL-hook stream dispatches every key: while the bezel is
+    /// closed the walk roles act on nothing, so a global grab would only
+    /// steal Ctrl+Shift+Arrow from other apps — the open state is fully
+    /// covered by the stream (Keyrouter ADR 0001: one key, one dispatcher).
+    pub fn os_registered(self) -> bool {
+        !cfg!(target_os = "windows") || self == Role::Main
+    }
+
     /// The portal trigger id for this role.
     pub fn portal_name(self) -> &'static str {
         match self {
