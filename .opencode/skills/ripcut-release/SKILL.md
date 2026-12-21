@@ -16,6 +16,15 @@ description: RipCut release procedure. Triggers on releasing, tagging, bumping v
    approval-gated `promote` job ships. To cut a release, push a
    conventional-commit to `main`. Manual tagging is no longer part of the
    flow.
+
+   When the release-tag run completes, verify the version-module sync
+   actually landed: the run must show `version sync pushed directly to
+   main` (the `ACTIONS_PUSH_TOKEN` secret pushing as the admin identity)
+   or show a merged `sync/v*` PR. Any other outcome leaves main's version
+   modules on their stale old version — read the sync step's log for the
+   rejection reason before calling the release done. The current token is
+   the full-scope admin `ghp_` PAT; a contents-only fine-grained PAT
+   (repo-limited, 90-day) is the cleaner long-term swap.
 4. **Immutable releases**: the repo has GitHub immutable releases on (`gh api repos/MichielDean/RipCut/immutable-releases`). A release seals the instant it publishes: assets attach to draft releases only, and publishing burns the tag name forever — deleting a published release makes `vX.Y.Z` unusable for any future release (burned 2026-12-12: `v0.3.11`). A failed promote before publish is safe to re-run; a published-but-empty release cannot be repaired, so the promote job drafts, attaches every asset plus `latest.json`, and only then publishes.
 5. **Verify the release assets**: `gh release view vX.Y.Z -R MichielDean/RipCut` must list deb + AppImage (linux), dmg + app.tar.gz (macOS), setup.exe + msi (windows), each installer with its `.sig` signature file, plus `latest.json`.
 6. **Verify the live update feed**: `curl -sL https://github.com/MichielDean/RipCut/releases/latest/download/latest.json` shows the new version and signed entries under `platforms` for every platform.
