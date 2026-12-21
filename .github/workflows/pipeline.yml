@@ -107,13 +107,15 @@ jobs:
         run: npm ci
       - name: build frontend
         run: npm run build
-      - name: stamp the version (tag pushes stamp from the tag; PR builds use the tree)
+      - name: stamp the version (tag pushes stamp from the tag; PR builds from the newest tag)
         shell: bash
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER=$(grep -o '"version": *"[^"]*"' src-tauri/tauri.conf.json | head -1 | grep -o '[0-9][0-9.]*')
+            # PR and other non-tag builds carry the newest tag's version so
+            # artifacts are never stamped with the stale tree value
+            VER=$(git describe --tags --abbrev=0 --match 'v*' | sed 's/^v//')
           fi
           [[ -n "$VER" ]] || { echo "no version to stamp"; exit 1; }
           printf '{"version": "%s"}\n' "$VER" > src-tauri/version-override.json
