@@ -101,6 +101,11 @@ export default function SettingsPage() {
   });
   const [status, setStatus] = useState("");
   const [updateStatus, setUpdateStatus] = useState("");
+  // Launch-at-login is an OS-level registration, not a settings.json field:
+  // it loads from and writes to the OS directly (applies immediately, no
+  // Save needed), and the state tracks what the OS reports back.
+  const [autostart, setAutostart] = useState<boolean | null>(null);
+  const [autostartPending, setAutostartPending] = useState(false);
 
   useEffect(() => {
     document.body.classList.add("settings-open");
@@ -117,6 +122,40 @@ export default function SettingsPage() {
       )
       .catch(() => setStatus("failed to load settings"));
   }, []);
+
+  useEffect(() => {
+    // One retry: a transient registry/LaunchAgent read failure must not
+    // lock the checkbox for the whole settings session.
+    const load = () => invoke<boolean>(commands.getAutostart);
+    load()
+      .then(setAutostart)
+      .catch(() =>
+        load()
+          .then(setAutostart)
+          .catch(() => setAutostart(null)),
+      );
+  }, []);
+
+  const toggleAutostart = async (enabled: boolean) => {
+    // Reject overlapping toggles: the last-resolved write would otherwise
+    // beat the last user intent.
+    if (autostartPending) {
+      return;
+    }
+    setAutostartPending(true);
+    try {
+      const actual = await invoke<boolean>(commands.setAutostart, { enabled });
+      setAutostart(actual);
+      if (actual !== enabled) {
+        setStatus("launch-at-login state did not stick");
+      }
+    } catch (error) {
+      setAutostart(!enabled);
+      setStatus(`launch-at-login change failed: ${String(error)}`);
+    } finally {
+      setAutostartPending(false);
+    }
+  };
 
   const checkUpdate = async () => {
     setUpdateStatus("Checking for updates…");
@@ -232,6 +271,21 @@ export default function SettingsPage() {
           {label}
         </label>
       ))}
+
+      <label className="check">
+        <input
+          type="checkbox"
+          disabled={autostart === null || autostartPending}
+          checked={autostart === true}
+          onChange={(e) => toggleAutostart(e.target.checked)}
+        />
+        Launch at system login{" "}
+        {autostart === null ? (
+          <span className="hint">(state unavailable)</span>
+        ) : (
+          <span className="hint">(applies immediately)</span>
+        )}
+      </label>
 
       <label>
         Exclusion rules

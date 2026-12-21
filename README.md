@@ -75,8 +75,8 @@ does nothing.
 
 A preferences window is available from the tray icon: press-to-record hotkey
 inputs (separate main, prev, next chord strings), a cancel-key selector
-(escape or space), a move-pasted-to-top toggle, and exclusion rules. Every
-field applies the moment its value is complete (a hotkey on recording finish,
+(escape or space), a move-pasted-to-top toggle, a launch-at-login toggle,
+and exclusion rules. Every field applies the moment its value is complete (a hotkey on recording finish,
 a toggle or limit on change, rules on leaving the editor) — no Save button,
 no restart. A change that cannot persist (a failed write, an invalid regex or
 hotkey) is rejected before it goes live: the field snaps back and the error
