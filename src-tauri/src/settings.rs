@@ -311,9 +311,13 @@ pub fn get_settings(settings: tauri::State<Settings>) -> Settings {
 // through the autostart plugin instead of mirroring a settings field.
 //
 // Known platform limits this design accepts:
-// - Linux: only the per-user file (~/.config/autostart, honoring
-//   XDG_CONFIG_HOME) is read; a system-wide /etc/xdg/autostart entry reads
-//   as disabled and enabling would add a second launch.
+// - Linux: the per-user file (~/.config/autostart, honoring
+//   XDG_CONFIG_HOME) is what the plugin reads and writes. A system-wide
+//   entry that launches the same binary is detected before enabling
+//   (set_enable refuses, see xdg_system_autostart_conflicts) because such
+//   an entry can only be removed by an administrator and enabling on top
+//   of it would double-launch; a same-named system entry is overridden by
+//   the per-user file and stays harmless.
 // - macOS: the LaunchAgent plist is created under ~/Library/LaunchAgents
 //   with the current binary path baked in. Disabling happens here; a user
 //   removing the plist file directly also clears it, whereas renaming or
@@ -346,11 +350,89 @@ pub fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<bool, Strin
         return Err("launch-at-login is disabled in dev builds; it would register the target/debug binary path".to_string());
     }
     if enabled {
+        #[cfg(target_os = "linux")]
+        {
+            let conflicts = xdg_system_autostart_conflicts();
+            if let Some(first) = conflicts.first() {
+                return Err(format!(
+                    "a system-wide autostart entry already launches ripcut ({first}); \
+                     enabling would add a second launch — remove the system entry first"
+                ));
+            }
+        }
         manager.enable().map_err(|e| e.to_string())?;
     } else {
         manager.disable().map_err(|e| e.to_string())?;
     }
     Ok(manager.is_enabled().unwrap_or(enabled))
+}
+
+/// First token of a .desktop Exec line, lowercased, stripped of quotes,
+/// path and field codes: the binary name the entry launches. None when the
+/// content has no Exec line or one with an empty command.
+#[cfg(target_os = "linux")]
+pub fn xdg_desktop_exec_name(content: &str) -> Option<String> {
+    let exec = content.lines().find_map(|line| {
+        let line = line.trim();
+        line.starts_with("Exec=").then(|| line["Exec=".len()..].to_string())
+    })?;
+    let exec = exec.trim_start();
+    // Desktop spec allows a quoted first command; the quoted span is the
+    // whole command, with the remainder (args, field codes) after it.
+    let command = if let Some(rest) = exec.strip_prefix('"') {
+        rest.split('"').next()?
+    } else {
+        exec.split_whitespace().next()?
+    };
+    let name = command.rsplit('/').next()?.to_lowercase();
+    (!name.is_empty()).then_some(name)
+}
+
+/// True when a .desktop file's Exec launch binary basename matches the
+/// given running-binary basename (case-insensitive).
+#[cfg(target_os = "linux")]
+fn xdg_desktop_runs_app(content: &str, exe_name: &str) -> bool {
+    xdg_desktop_exec_name(content)
+        .is_some_and(|entry_name| entry_name == exe_name.to_lowercase())
+}
+
+/// True when a .desktop file's Exec launch binary basename matches the
+/// basename of the running executable, lowercased.
+#[cfg(target_os = "linux")]
+fn xdg_desktop_runs_current_app(content: &str) -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .is_some_and(|exe_name| xdg_desktop_runs_app(content, &exe_name))
+}
+
+/// System-wide XDG autostart entries (XDG_CONFIG_DIRS, default /etc/xdg,
+/// each joined with "autostart") whose Exec launches the running binary.
+/// XDG treats user-dir entries with the same *file name* as overrides, so a
+/// conflict is only the case the plugin cannot fix: a system entry the
+/// user-toggle cannot disable and, on enable, would double-launch.
+#[cfg(target_os = "linux")]
+fn xdg_system_autostart_conflicts() -> Vec<String> {
+    let dirs = std::env::var("XDG_CONFIG_DIRS")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "/etc/xdg".to_string());
+    let mut conflicts = Vec::new();
+    for dir in dirs.split(':') {
+        let dir = std::path::Path::new(dir.trim()).join("autostart");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(content) = std::fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            if xdg_desktop_runs_current_app(&content) {
+                conflicts.push(entry.path().to_string_lossy().to_string());
+            }
+        }
+    }
+    conflicts
 }
 
 /// Update settings and persist them. Changed hotkeys take effect immediately
@@ -626,5 +708,42 @@ mod letters {
             let desc = format!("Ctrl+Shift+{}", letter.to_uppercase());
             assert!(parse_hotkey(&desc).is_some(), "letter {} rejected", letter);
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[cfg(test)]
+mod xdg {
+    use super::*;
+
+    #[test]
+    fn exec_names_parse_paths_args_and_field_codes() {
+        assert_eq!(
+            xdg_desktop_exec_name("[Desktop Entry]\nExec=/usr/bin/RipCut --minimized\n"),
+            Some("ripcut".to_string())
+        );
+        assert_eq!(
+            xdg_desktop_exec_name("Exec=ripcut %f\n"),
+            Some("ripcut".to_string())
+        );
+        assert_eq!(
+            xdg_desktop_exec_name("Exec=\"ripcut-bin\" --flag\n"),
+            Some("ripcut-bin".to_string()),
+            "quoted first command is unquoted per the desktop spec"
+        );
+        assert_eq!(xdg_desktop_exec_name("Name=RipCut\n"), None);
+    }
+
+    #[test]
+    fn exec_match_compares_binary_basenames_case_insensitively() {
+        for path in [
+            "/usr/bin/ripcut --minimized",
+            "/usr/bin/RipCut --minimized",
+            "/opt/ripcut/ripcut",
+        ] {
+            assert!(xdg_desktop_runs_app(&format!("Exec={path}\n"), "ripcut"));
+        }
+        assert!(!xdg_desktop_runs_app("Exec=/usr/bin/ripcut-snap\n", "ripcut"));
+        assert!(!xdg_desktop_runs_app("Exec=/usr/bin/ripcut\n", "other"));
     }
 }
