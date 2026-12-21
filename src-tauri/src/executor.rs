@@ -67,12 +67,18 @@ pub(crate) fn dispatch_key(app: &AppHandle<tauri::Wry>, event: KeyEvent) {
         // The chord uses-ctrl fact is a run-time settings value; refresh it
         // before the ctrl-up event that would consult it.
         if matches!(code, keyrouter::Key::Modifier(keyrouter::Modifier::Ctrl)) && !is_press {
-            core.set_chord_uses_ctrl(chord_uses_ctrl(&app.state::<crate::settings::Settings>()));
+            let uses_ctrl = app
+                .state::<crate::settings::SettingsCell>()
+                .with(chord_uses_ctrl);
+            core.set_chord_uses_ctrl(uses_ctrl);
         }
         // The cancel-key fact is the same kind of run-time value; refresh
         // before the Esc/Space press that would consult it.
         if matches!(code, keyrouter::Key::Esc | keyrouter::Key::Space) {
-            core.set_cancel_is_space(app.state::<crate::settings::Settings>().cancel_is_space());
+            let is_space = app
+                .state::<crate::settings::SettingsCell>()
+                .with(|s| s.cancel_is_space());
+            core.set_cancel_is_space(is_space);
         }
         core.key(keyrouter::KeyInput {
             code,
@@ -492,7 +498,10 @@ pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
         // Same run-time fact the hook path refreshes; the webview path
         // consults it whenever the pressed key can cancel.
         if matches!(code, keyrouter::Key::Esc | keyrouter::Key::Space) {
-            core.set_cancel_is_space(app.state::<crate::settings::Settings>().cancel_is_space());
+            let is_space = app
+                .state::<crate::settings::SettingsCell>()
+                .with(|s| s.cancel_is_space());
+            core.set_cancel_is_space(is_space);
         }
         core.key(keyrouter::KeyInput {
             code,

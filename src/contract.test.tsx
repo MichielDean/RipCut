@@ -5,7 +5,7 @@
  * rename of a command or a settings-patch field turns this red instead of
  * silently degrading the app via `catch(() => {})` fallbacks.
  */
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -30,11 +30,15 @@ function rustCommands(): string[] {
     .map((s) => s.split("::").pop()!);
 }
 
-/** JSON field names of SettingsPatch in settings.rs. */
+/** Field names of the FieldPatch enum in settings.rs (variant names in
+ * snake_case — the serde rename_all the frontend's `{field, value}` wire
+ * shape must use). */
 function rustSettingsPatchFields(): string[] {
-  const block = read("settings.rs").match(/pub struct SettingsPatch \{([\s\S]*?)\n\}/)?.[1];
-  if (!block) throw new Error("SettingsPatch struct not found in src-tauri/src/settings.rs");
-  return [...block.matchAll(/pub ([a-z_]+):/g)].map((m) => m[1]);
+  const block = read("settings.rs").match(/pub enum FieldPatch \{([\s\S]*?)\n\}/)?.[1];
+  if (!block) throw new Error("FieldPatch enum not found in src-tauri/src/settings.rs");
+  return [...block.matchAll(/([A-Za-z]+)\(/g)].map((m) =>
+    m[1].replace(/[A-Z]/g, (c, i) => (i === 0 ? c.toLowerCase() : `_${c.toLowerCase()}`)),
+  );
 }
 
 function sampleView() {
@@ -82,7 +86,16 @@ async function exerciseAllInvokes() {
   render(<SettingsPage />);
   // start hotkey recording (suspends global hotkeys) and leave it (resumes)
   await userEvent.click(screen.getByText(sampleSettings().hotkey));
-  await userEvent.click(screen.getByText("Save"));
+  // commit one field of every commit-point type so each FieldPatch tag
+  // round-trips the backend contract at least once
+  await userEvent.click(screen.getByLabelText(/Move pasted item to top/i)); // checkbox → onChange
+  await userEvent.selectOptions(
+    screen.getByRole("combobox"),
+    screen.getByRole("option", { name: "Space" }),
+  ); // select → onChange
+  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "300" } });
+  fireEvent.blur(screen.getByRole("spinbutton")); // number → onBlur
+  fireEvent.blur(screen.getByRole("textbox")); // exclusions textarea → onBlur
   await userEvent.click(screen.getByText("Check for updates"));
 
   cleanup();
@@ -123,22 +136,21 @@ describe("rust↔frontend contract", () => {
     }
   });
 
-  it("the settings save patch uses SettingsPatch field names from rust", async () => {
+  it("the settings patch uses FieldPatch field tags from rust", async () => {
     stubBackend();
     await exerciseAllInvokes();
 
-    const [cmd, { patch }] = mockedInvoke.mock.calls.find(
+    const calls = mockedInvoke.mock.calls.filter(
       ([c]) => c === "update_settings",
-    ) as [string, { patch: Record<string, unknown> }];
+    ) as [string, { patch: Record<string, unknown> }][];
+    expect(calls.length).toBeGreaterThanOrEqual(4);
 
-    expect(cmd).toBe("update_settings");
-    expect(Object.keys(patch).length).toBeGreaterThan(0);
     const rustFields = new Set(rustSettingsPatchFields());
-    for (const key of Object.keys(patch)) {
-      expect(
-        rustFields.has(key),
-        `frontend patch field "${key}" has no SettingsPatch field in src-tauri/src/settings.rs`,
-      ).toBe(true);
+    for (const [, { patch }] of calls) {
+      // the wire shape is exactly one field: { field, value } — the backend
+      // enum is tagged, so anything else fails to deserialize
+      expect(patch.field).toBeTypeOf("string");
+      expect(rustFields.has(patch.field as string)).toBe(true);
     }
   });
 

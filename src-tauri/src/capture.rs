@@ -387,30 +387,22 @@ impl<C: ClipSource> Watcher<C> {
 }
 
 /// The production watcher thread: forever, poll every 400 ms against the
-/// tauri clipboard, emitting the view on every capture. Exclusion rules
-/// live-reload: each cycle compares the serialized rules against the
-/// compiled set and recompiles when settings changed.
+/// tauri clipboard, emitting the view on every capture. The compiled
+/// exclusion rules are read from the live rules cell, which apply() keeps
+/// the image of the live settings — nothing here re-derives them.
 pub fn run(app: AppHandle, event_name: &str) {
     log::info!("clipboard watcher online");
     let mut watcher = Watcher::new(TauriClip::new(app.clone()));
     watcher.probe_gate();
-    let mut compiled: crate::exclusions::ExclusionRules = crate::exclusions::ExclusionRules::none();
-    let mut rules_sig = String::new();
     loop {
-        let exclusions = {
-            let settings = app.state::<crate::settings::Settings>();
-            settings.exclusions.clone()
-        };
-        let sig = serde_json::to_string(&exclusions).unwrap_or_default();
-        if sig != rules_sig {
-            rules_sig = sig;
-            compiled = crate::exclusions::ExclusionRules::compile(&exclusions);
-        }
+        let rules_cell = app.state::<crate::settings::RulesCell>();
+        let rules = rules_cell.borrow();
         let state = app.state::<AppState>();
         let mut on_capture = || {
             let _ = app.emit(event_name, state.view());
         };
-        let tick = watcher.poll_one(&state, &compiled, &mut on_capture);
+        let tick = watcher.poll_one(&state, &rules, &mut on_capture);
+        drop(rules);
         if tick == Tick::Sleep {
             std::thread::sleep(POLL_INTERVAL);
         }

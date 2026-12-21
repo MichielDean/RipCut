@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
+use crate::exclusions::ExclusionRules;
 use crate::keyrouter::Role;
 
 impl Settings {
@@ -63,7 +64,7 @@ impl ExclusionRule {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
     /// Chord description, e.g. "Cmd+Shift+V" / "Ctrl+Shift+V".
@@ -260,19 +261,252 @@ pub fn parse_hotkey(desc: &str) -> Option<Shortcut> {
     Hotkey::parse(desc)?.to_shortcut()
 }
 
-/// Field updates applied to the current settings. Missing fields keep their
-/// current value (serde defaults make omitted JSON keys None).
-#[derive(Deserialize, Default)]
-#[serde(default)]
-pub struct SettingsPatch {
-    pub hotkey: Option<String>,
-    pub hotkey_prev: Option<String>,
-    pub hotkey_next: Option<String>,
-    pub history_limit: Option<usize>,
-    pub cancel_key: Option<String>,
-    pub start_minimized: Option<bool>,
-    pub move_pasted_to_top: Option<bool>,
-    pub exclusions: Option<Vec<ExclusionRule>>,
+/// One setting's new value. A change is exactly one field: the settings UI
+/// commits a field when its value is complete (a hotkey on recording finish,
+/// a toggle or limit on change, exclusions on saving a rule row), so apply
+/// is all-or-nothing per change — validate, persist, publish, effect, or
+/// nothing changes.
+#[derive(Deserialize)]
+#[serde(tag = "field", content = "value", rename_all = "snake_case")]
+pub enum FieldPatch {
+    Hotkey(String),
+    HotkeyPrev(String),
+    HotkeyNext(String),
+    HistoryLimit(usize),
+    CancelKey(String),
+    StartMinimized(bool),
+    MovePastedToTop(bool),
+    Exclusions(Vec<ExclusionRule>),
+}
+
+/// An apply-time side effect the settings module cannot perform itself.
+/// The production adapter (see [`TauriEffects`]) re-registers OS shortcuts
+/// and pushes the history limit into the store side; tests record effects
+/// through the same interface.
+pub enum Effect {
+    /// The hotkey set to register and the one it replaces: on failure the
+    /// previous set restores, so the OS never ends up worse than before.
+    ReRegisterHotkeys {
+        to: HotkeySet,
+        from: HotkeySet,
+    },
+    HistoryLimit(usize),
+}
+
+/// The hotkey descriptions of a settings snapshot, owned so an effect
+/// outlives the in-progress patch.
+#[derive(Clone)]
+pub struct HotkeySet {
+    pub hotkey: String,
+    pub hotkey_prev: String,
+    pub hotkey_next: String,
+}
+
+impl Settings {
+    pub fn hotkey_set(&self) -> HotkeySet {
+        HotkeySet {
+            hotkey: self.hotkey.clone(),
+            hotkey_prev: self.hotkey_prev.clone(),
+            hotkey_next: self.hotkey_next.clone(),
+        }
+    }
+}
+
+/// apply()'s environment-dependent side effects, injected behind one method.
+pub trait ApplyEffects {
+    fn effect(&mut self, effect: &Effect) -> Result<(), String>;
+}
+
+/// The live settings value: every consumer reads the current settings here,
+/// and apply() publishes into it. A consumer reading per event always sees
+/// the latest applied value — a change never waits for a restart. One apply
+/// at a time is serialized through the cell's gate, so concurrent applies
+/// never drop each other's fields.
+pub struct SettingsCell {
+    settings: std::sync::RwLock<Settings>,
+    gate: std::sync::Mutex<()>,
+}
+
+impl SettingsCell {
+    pub fn new(settings: Settings) -> Self {
+        Self {
+            settings: std::sync::RwLock::new(settings),
+            gate: std::sync::Mutex::new(()),
+        }
+    }
+
+    pub fn snapshot(&self) -> Settings {
+        self.settings
+            .read()
+            .expect("settings cell poisoned")
+            .clone()
+    }
+
+    pub fn with<R>(&self, read: impl FnOnce(&Settings) -> R) -> R {
+        read(&self.settings.read().expect("settings cell poisoned"))
+    }
+
+    fn publish(&self, settings: Settings) {
+        *self.settings.write().expect("settings cell poisoned") = settings;
+    }
+}
+
+/// The exclusions rules compiled from the live settings. apply() keeps it
+/// the compiled image of the live settings' exclusion list, so a consumer
+/// reads current rules and nothing re-derives them per poll.
+pub struct RulesCell(std::sync::RwLock<ExclusionRules>);
+
+impl RulesCell {
+    pub fn new(rules: ExclusionRules) -> Self {
+        Self(std::sync::RwLock::new(rules))
+    }
+
+    #[cfg(test)]
+    pub fn with<R>(&self, read: impl FnOnce(&ExclusionRules) -> R) -> R {
+        read(&self.0.read().expect("rules cell poisoned"))
+    }
+
+    /// Borrows the compiled rules for the duration of a poll cycle, so the
+    /// watcher reads live values without cloning them.
+    pub fn borrow(&self) -> std::sync::RwLockReadGuard<'_, ExclusionRules> {
+        self.0.read().expect("rules cell poisoned")
+    }
+
+    pub fn with_write<R>(&self, write: impl FnOnce(&mut ExclusionRules) -> R) -> R {
+        write(&mut self.0.write().expect("rules cell poisoned"))
+    }
+}
+
+/// Validate and fold a patch into `updated`.
+/// What apply() must run after a validated patch folds in.
+enum EffectKind {
+    Hotkeys,
+    HistoryLimit(usize),
+}
+
+fn commit(updated: &mut Settings, patch: FieldPatch) -> Result<Option<EffectKind>, String> {
+    let mut hotkey_change = false;
+    let mut limit = None;
+    match patch {
+        FieldPatch::Hotkey(next) => {
+            parse_hotkey(&next).ok_or_else(|| format!("unrecognized hotkey {:?}", next))?;
+            updated.hotkey = next;
+            hotkey_change = true;
+        }
+        FieldPatch::HotkeyPrev(next) => {
+            parse_hotkey(&next).ok_or_else(|| format!("unrecognized hotkey {:?}", next))?;
+            updated.hotkey_prev = next;
+            hotkey_change = true;
+        }
+        FieldPatch::HotkeyNext(next) => {
+            parse_hotkey(&next).ok_or_else(|| format!("unrecognized hotkey {:?}", next))?;
+            updated.hotkey_next = next;
+            hotkey_change = true;
+        }
+        FieldPatch::HistoryLimit(new_limit) => {
+            updated.history_limit = new_limit.max(1);
+            limit = Some(updated.history_limit);
+        }
+        FieldPatch::CancelKey(cancel_key) => {
+            const CANCEL_KEYS: [&str; 2] = ["escape", "space"];
+            let key = cancel_key.to_lowercase();
+            if !CANCEL_KEYS.contains(&key.as_str()) {
+                return Err(format!(
+                    "unrecognized cancel key {:?} (expected escape or space)",
+                    cancel_key
+                ));
+            }
+            updated.cancel_key = key;
+        }
+        FieldPatch::StartMinimized(value) => {
+            updated.start_minimized = value;
+        }
+        FieldPatch::MovePastedToTop(value) => {
+            updated.move_pasted_to_top = value;
+        }
+        FieldPatch::Exclusions(exclusions) => {
+            // Validate every content regex before saving so a typo in one
+            // entry cannot quietly disable the rules (compilation degrades
+            // to a literal match, but the editor tells the user up front).
+            for rule in &exclusions {
+                if !rule.pattern.is_empty() {
+                    regex::Regex::new(&rule.pattern).map_err(|e| {
+                        format!("invalid exclusion pattern {:?}: {}", rule.pattern, e)
+                    })?;
+                }
+            }
+            updated.exclusions = exclusions;
+        }
+    }
+    Ok(match (hotkey_change, limit) {
+        (true, _) => Some(EffectKind::Hotkeys),
+        (false, Some(limit)) => Some(EffectKind::HistoryLimit(limit)),
+        (false, None) => None,
+    })
+}
+
+/// Save the settings file, creating its parent directory. Persisting is
+/// all-or-nothing: reported errors are the caller's signal that the patch
+/// must not go live.
+fn persist(settings: &Settings, path: &PathBuf) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("creating {}: {}", path.display(), e))?;
+    }
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| format!("serializing settings: {}", e))?;
+    std::fs::write(path, json).map_err(|e| format!("writing {}: {}", path.display(), e))
+}
+
+/// Apply one field: validate it, persist the new settings, publish the live
+/// value (and its compiled rules), then run the effect. Any earlier step
+/// failing leaves the live value untouched — a patch either fully applies
+/// or nothing changes. Persisting is the gate: a failed write reports an
+/// error and the visible value snaps back because nothing was published.
+pub fn apply(
+    cell: &SettingsCell,
+    rules_cell: &RulesCell,
+    path: Option<&PathBuf>,
+    patch: FieldPatch,
+    effects: &mut dyn ApplyEffects,
+) -> Result<Settings, String> {
+    // Serializes the whole snapshot→publish window: two concurrent applies
+    // otherwise both fold onto the same base and the later persist/publish
+    // silently drops the earlier field until restart.
+    let _gate = cell.gate.lock().expect("settings gate poisoned");
+    let mut updated = cell.snapshot();
+    let from = updated.hotkey_set();
+    let effect = commit(&mut updated, patch)?;
+    let from = if matches!(effect, Some(EffectKind::Hotkeys)) {
+        Some(from)
+    } else {
+        None
+    };
+
+    // The effect runs before anything else changes: hotkeys prove the OS
+    // accepted the patch before disk or the live value commit it. A failed
+    // effect leaves the cell, the file and the compiled rules untouched;
+    // a failed hotkey registration restores the previous set first.
+    let effect = effect.map(|kind| match kind {
+        EffectKind::Hotkeys => Effect::ReRegisterHotkeys {
+            to: updated.hotkey_set(),
+            from: from.expect("hotkey effect carries its rollback set"),
+        },
+        EffectKind::HistoryLimit(limit) => Effect::HistoryLimit(limit),
+    });
+    if let Some(effect) = &effect {
+        effects.effect(effect)?;
+    }
+
+    if let Some(path) = path {
+        persist(&updated, path)?;
+    }
+    cell.publish(updated.clone());
+    // Cheap: exclusions are a handful of regexes; always recompiling keeps
+    // the compiled rules an invariant image of the live settings instead
+    // of a stateful refresh that can drift.
+    rules_cell.with_write(|rules| *rules = ExclusionRules::compile(&updated.exclusions));
+    Ok(updated)
 }
 
 impl Settings {
@@ -290,19 +524,29 @@ impl Settings {
             .unwrap_or_default()
     }
 
-    pub fn save(&self, path: &PathBuf) {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
-        }
+    pub fn save(&self, path: &PathBuf) -> Result<(), String> {
+        persist(self, path)
     }
 }
 
 #[tauri::command]
-pub fn get_settings(settings: tauri::State<Settings>) -> Settings {
-    (*settings).clone()
+pub fn get_settings(settings: tauri::State<SettingsCell>) -> Settings {
+    settings.snapshot()
+}
+
+/// Update one field and persist: validate, persist, publish the live value,
+/// then run the owned effect (hotkeys re-register; limits push). A failure
+/// anywhere before the effect leaves the live value untouched.
+#[tauri::command]
+pub fn update_settings(
+    app: tauri::AppHandle,
+    settings: tauri::State<SettingsCell>,
+    rules: tauri::State<RulesCell>,
+    patch: FieldPatch,
+) -> Result<Settings, String> {
+    let path = settings_path(&app);
+    let mut effects = TauriEffects { app: &app };
+    apply(&settings, &rules, path.as_ref(), patch, &mut effects)
 }
 
 // Launch-at-login lives outside settings.json: the OS registration itself
@@ -331,9 +575,7 @@ pub fn get_settings(settings: tauri::State<Settings>) -> Settings {
 #[tauri::command]
 pub fn get_autostart(app: tauri::AppHandle) -> Result<bool, String> {
     use tauri_plugin_autostart::ManagerExt;
-    app.autolaunch()
-        .is_enabled()
-        .map_err(|e| e.to_string())
+    app.autolaunch().is_enabled().map_err(|e| e.to_string())
 }
 
 /// Enable or disable launch-at-login and return the state the OS reports
@@ -374,7 +616,8 @@ pub fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<bool, Strin
 pub fn xdg_desktop_exec_name(content: &str) -> Option<String> {
     let exec = content.lines().find_map(|line| {
         let line = line.trim();
-        line.starts_with("Exec=").then(|| line["Exec=".len()..].to_string())
+        line.starts_with("Exec=")
+            .then(|| line["Exec=".len()..].to_string())
     })?;
     let exec = exec.trim_start();
     // Desktop spec allows a quoted first command; the quoted span is the
@@ -392,8 +635,7 @@ pub fn xdg_desktop_exec_name(content: &str) -> Option<String> {
 /// given running-binary basename (case-insensitive).
 #[cfg(target_os = "linux")]
 fn xdg_desktop_runs_app(content: &str, exe_name: &str) -> bool {
-    xdg_desktop_exec_name(content)
-        .is_some_and(|entry_name| entry_name == exe_name.to_lowercase())
+    xdg_desktop_exec_name(content).is_some_and(|entry_name| entry_name == exe_name.to_lowercase())
 }
 
 /// True when a .desktop file's Exec launch binary basename matches the
@@ -434,22 +676,22 @@ fn xdg_system_autostart_conflicts() -> Vec<String> {
     }
     conflicts
 }
-
-/// Update settings and persist them. Changed hotkeys take effect immediately
-/// (re-registering the global shortcuts); other fields apply on next use.
-/// The patch's flat optional fields are the tauri command contract with the
-/// frontend (JSON keys: hotkey, hotkey_prev, hotkey_next, history_limit,
-/// cancel_key, start_minimized, move_pasted_to_top).
-/// Unregister everything and register the three hotkeys from `settings`.
+/// Unregister everything and register the three role hotkeys.
 /// Shared by the settings patch path and the resume-from-recording path.
-fn reregister_global_hotkeys(app: &tauri::AppHandle, hotkeys: &Settings) -> Result<(), String> {
+fn reregister_hotkeys(app: &tauri::AppHandle, hotkeys: &HotkeySet) -> Result<(), String> {
     use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
     app.global_shortcut()
         .unregister_all()
         .map_err(|e| e.to_string())?;
+    let snapshot = Settings {
+        hotkey: hotkeys.hotkey.clone(),
+        hotkey_prev: hotkeys.hotkey_prev.clone(),
+        hotkey_next: hotkeys.hotkey_next.clone(),
+        ..Settings::default()
+    };
     for role in crate::keyrouter::Role::ALL {
-        let desc = hotkeys.hotkey_desc(role);
+        let desc = snapshot.hotkey_desc(role);
         let parsed = parse_hotkey(desc).ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
         // Windows walk roles hold no OS registration (they would steal
         // Ctrl+Shift+Arrow while the bezel is closed); keep validating the
@@ -464,66 +706,32 @@ fn reregister_global_hotkeys(app: &tauri::AppHandle, hotkeys: &Settings) -> Resu
     Ok(())
 }
 
-#[tauri::command]
-pub fn update_settings(
-    app: tauri::AppHandle,
-    settings: tauri::State<Settings>,
-    patch: SettingsPatch,
-) -> Result<Settings, String> {
-    let mut updated = (*settings).clone();
-    let dirty_hotkeys =
-        patch.hotkey.is_some() || patch.hotkey_prev.is_some() || patch.hotkey_next.is_some();
-    for (field, value) in [
-        (&mut updated.hotkey, patch.hotkey),
-        (&mut updated.hotkey_prev, patch.hotkey_prev),
-        (&mut updated.hotkey_next, patch.hotkey_next),
-    ] {
-        if let Some(value) = value {
-            parse_hotkey(&value).ok_or_else(|| format!("unrecognized hotkey {:?}", value))?;
-            *field = value;
-        }
-    }
-    if dirty_hotkeys {
-        // re-register all three from the updated settings
-        reregister_global_hotkeys(&app, &updated)?;
-    }
-    if let Some(limit) = patch.history_limit {
-        updated.history_limit = limit.max(1);
-        let state: tauri::State<crate::state::AppState> = app.state();
-        state.set_limits(updated.history_limit);
-    }
-    if let Some(cancel_key) = patch.cancel_key {
-        const CANCEL_KEYS: [&str; 2] = ["escape", "space"];
-        if !CANCEL_KEYS.contains(&cancel_key.to_lowercase().as_str()) {
-            return Err(format!(
-                "unrecognized cancel key {:?} (expected escape or space)",
-                cancel_key
-            ));
-        }
-        updated.cancel_key = cancel_key.to_lowercase();
-    }
-    if let Some(start_minimized) = patch.start_minimized {
-        updated.start_minimized = start_minimized;
-    }
-    if let Some(move_pasted_to_top) = patch.move_pasted_to_top {
-        updated.move_pasted_to_top = move_pasted_to_top;
-    }
-    if let Some(exclusions) = patch.exclusions {
-        // Validate every content regex before saving so a typo in one
-        // entry cannot quietly disable the rules (compilation degrades
-        // to a literal match, but the editor tells the user up front).
-        for rule in &exclusions {
-            if !rule.pattern.is_empty() {
-                regex::Regex::new(&rule.pattern)
-                    .map_err(|e| format!("invalid exclusion pattern {:?}: {}", rule.pattern, e))?;
+/// The production effect adapter: OS shortcut re-registration and the
+/// history-limit push into the store side.
+struct TauriEffects<'a> {
+    app: &'a tauri::AppHandle,
+}
+
+impl ApplyEffects for TauriEffects<'_> {
+    fn effect(&mut self, effect: &Effect) -> Result<(), String> {
+        match effect {
+            Effect::ReRegisterHotkeys { to, from } => match reregister_hotkeys(self.app, to) {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    // leave the OS no worse than before the patch
+                    match reregister_hotkeys(self.app, from) {
+                        Ok(()) => Err(err),
+                        Err(restore_err) => Err(format!("{err}/restore failed too: {restore_err}")),
+                    }
+                }
+            },
+            Effect::HistoryLimit(limit) => {
+                let state: tauri::State<crate::state::AppState> = self.app.state();
+                state.set_limits(*limit);
+                Ok(())
             }
         }
-        updated.exclusions = exclusions;
     }
-    if let Some(path) = settings_path(&app) {
-        updated.save(&path);
-    }
-    Ok(updated.clone())
 }
 
 /// Suspend all global hotkey registration (used while the settings UI
@@ -540,14 +748,15 @@ pub fn suspend_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// Re-register the global hotkeys from the current settings.
+/// Re-register the global hotkeys from the live settings.
 #[tauri::command]
 pub fn resume_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
     if windows_daemon_owns_chords(&app) {
         return Ok(());
     }
-    let settings = app.state::<Settings>();
-    reregister_global_hotkeys(&app, &settings)
+    let cell = app.state::<SettingsCell>();
+    let set = cell.with(|s| s.hotkey_set());
+    reregister_hotkeys(&app, &set)
 }
 
 /// On Windows the daemon hook stream owns the chords while the bezel is
@@ -656,15 +865,171 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.json");
         let settings = Settings::default();
-        settings.save(&path);
+        settings.save(&path).unwrap();
         let patched = Settings {
             cancel_key: "space".into(),
             ..Settings::default()
         };
-        patched.save(&path);
+        patched.save(&path).unwrap();
         let loaded = Settings::load(&path);
         assert!(loaded.cancel_is_space());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Records the effects apply() runs, standing in for the OS adapter.
+    #[derive(Default)]
+    struct RecordingEffects {
+        hotkeys: Vec<HotkeySet>,
+        limits: Vec<usize>,
+        fail: bool,
+    }
+
+    impl ApplyEffects for RecordingEffects {
+        fn effect(&mut self, effect: &Effect) -> Result<(), String> {
+            if self.fail {
+                return Err("effect failed".into());
+            }
+            match effect {
+                Effect::ReRegisterHotkeys { to, .. } => self.hotkeys.push(to.clone()),
+                Effect::HistoryLimit(limit) => self.limits.push(*limit),
+            }
+            Ok(())
+        }
+    }
+
+    fn test_apply(
+        dir_name: &str,
+        patch: FieldPatch,
+        effects: &mut RecordingEffects,
+    ) -> (SettingsCell, RulesCell, PathBuf) {
+        let dir = std::env::temp_dir()
+            .join("ripcut-settings-test-apply")
+            .join(dir_name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let cell = SettingsCell::new(Settings::default());
+        let rules = RulesCell::new(ExclusionRules::none());
+        apply(&cell, &rules, Some(&path), patch, effects).expect("apply");
+        (cell, rules, path)
+    }
+
+    #[test]
+    fn apply_publishes_live_and_persists() {
+        let mut effects = RecordingEffects::default();
+        let (cell, _rules, path) = test_apply(
+            "cancel",
+            FieldPatch::CancelKey("space".into()),
+            &mut effects,
+        );
+        assert!(cell.with(|s| s.cancel_is_space()));
+        let loaded = Settings::load(&path);
+        assert!(loaded.cancel_is_space());
+        assert!(effects.hotkeys.is_empty() && effects.limits.is_empty());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn apply_runs_owned_effects() {
+        let mut effects = RecordingEffects::default();
+        let (cell, _rules, _path) = test_apply(
+            "hotkey",
+            FieldPatch::Hotkey("Ctrl+Shift+G".into()),
+            &mut effects,
+        );
+        assert_eq!(cell.with(|s| s.hotkey.clone()), "Ctrl+Shift+G");
+        assert_eq!(effects.hotkeys.len(), 1);
+        assert_eq!(effects.hotkeys[0].hotkey, "Ctrl+Shift+G");
+        let mut effects = RecordingEffects::default();
+        let (cell, _rules, _path) = test_apply("limit", FieldPatch::HistoryLimit(7), &mut effects);
+        assert_eq!(cell.snapshot().history_limit, 7);
+        assert_eq!(effects.limits, vec![7]);
+        assert!(effects.hotkeys.is_empty());
+    }
+
+    #[test]
+    fn failed_persist_never_publishes() {
+        let mut effects = RecordingEffects::default();
+        let dir = std::env::temp_dir().join("ripcut-settings-test-apply-fail");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        // a directory where the file belongs makes every write fail
+        let blocker = dir.join("settings.json");
+        std::fs::create_dir(&blocker).unwrap();
+        let cell = SettingsCell::new(Settings::default());
+        let rules = RulesCell::new(ExclusionRules::none());
+        let err = apply(
+            &cell,
+            &rules,
+            Some(&path),
+            FieldPatch::CancelKey("space".into()),
+            &mut effects,
+        )
+        .expect_err("persist failure propagates");
+        assert!(err.contains("settings.json"));
+        assert!(!cell.with(|s| s.cancel_is_space()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_effect_never_commits_disk_or_live() {
+        let mut effects = RecordingEffects {
+            fail: true,
+            ..RecordingEffects::default()
+        };
+        let cell = SettingsCell::new(Settings::default());
+        let rules = RulesCell::new(ExclusionRules::none());
+        let dir = std::env::temp_dir().join("ripcut-settings-test-effect-fail");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        cell.snapshot().save(&path).unwrap();
+
+        let err = apply(
+            &cell,
+            &rules,
+            Some(&path),
+            FieldPatch::Hotkey("Ctrl+Shift+G".into()),
+            &mut effects,
+        )
+        .expect_err("effect failure propagates");
+        assert_eq!(err, "effect failed");
+        assert_eq!(cell.snapshot().hotkey, Settings::default().hotkey);
+        assert_eq!(Settings::load(&path).hotkey, Settings::default().hotkey);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn invalid_patch_rejects_before_publishing() {
+        let mut effects = RecordingEffects::default();
+        let dir = std::env::temp_dir().join("ripcut-settings-test-apply-invalid");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let cell = SettingsCell::new(Settings::default());
+        let rules = RulesCell::new(ExclusionRules::none());
+        assert!(apply(
+            &cell,
+            &rules,
+            Some(&path),
+            FieldPatch::Hotkey("Banana+Phone".into()),
+            &mut effects
+        )
+        .is_err());
+        assert!(cell.snapshot().hotkey != "Banana+Phone");
+        assert!(effects.hotkeys.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_recompiles_rules_from_live_settings() {
+        let mut effects = RecordingEffects::default();
+        let (cell, rules, path) = test_apply(
+            "rules",
+            FieldPatch::Exclusions(vec![ExclusionRule::scoped("secret-[0-9]+", None)]),
+            &mut effects,
+        );
+        let _ = cell;
+        assert!(rules.with(|r| r.matches("pass: secret-1234", None)));
+        assert!(!rules.with(|r| r.matches("hello world", None)));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
@@ -682,7 +1047,7 @@ mod tests {
             move_pasted_to_top: true,
             exclusions: vec![ExclusionRule::scoped("secret-[0-9]+", Some("Vault"))],
         };
-        settings.save(&path);
+        settings.save(&path).unwrap();
         let loaded = Settings::load(&path);
         assert_eq!(loaded.history_limit, 42);
         assert_eq!(loaded.hotkey, "Ctrl+Alt+B");
@@ -749,7 +1114,10 @@ mod xdg {
         ] {
             assert!(xdg_desktop_runs_app(&format!("Exec={path}\n"), "ripcut"));
         }
-        assert!(!xdg_desktop_runs_app("Exec=/usr/bin/ripcut-snap\n", "ripcut"));
+        assert!(!xdg_desktop_runs_app(
+            "Exec=/usr/bin/ripcut-snap\n",
+            "ripcut"
+        ));
         assert!(!xdg_desktop_runs_app("Exec=/usr/bin/ripcut\n", "other"));
     }
 }
