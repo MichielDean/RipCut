@@ -421,7 +421,18 @@ fn register_shortcut_plugin(
 }
 
 fn parse_role_shortcuts(settings: &settings::Settings) -> Vec<PluginShortcut> {
-    keyrouter::Role::ALL
+    // Windows: the daemon LL-hook stream dispatches every key by itself;
+    // it acts while the bezel is open and passes everything through while
+    // it is closed. Registering the walk roles (Prev/Next) as OS-level
+    // global shortcuts would steal Ctrl+Shift+Arrow from other apps all
+    // day for actions the router discards anyway, so only the main chord
+    // gets a real registration. Non-Windows keeps all three: the shortcut
+    // sources own the bezel-open walk there.
+    #[cfg(target_os = "windows")]
+    let roles: &[keyrouter::Role] = &[keyrouter::Role::Main];
+    #[cfg(not(target_os = "windows"))]
+    let roles: &[keyrouter::Role] = &keyrouter::Role::ALL;
+    roles
         .iter()
         .filter_map(|role| settings::parse_hotkey(settings.hotkey_desc(*role)))
         .collect()
@@ -478,12 +489,13 @@ fn register_global_shortcuts(
         return Ok(Vec::new());
     }
 
-    // Windows: the daemon LL-hook stream sees every key, but
-    // it only acts while the bezel is open. Reintroducing the
-    // global-shortcut plugin gives the bezel its opener; the
-    // handler skips while the bezel is visible so each key is
-    // dispatched exactly once (daemon owns the visible state;
-    // shortcuts own the closed state).
+    // Windows: the daemon LL-hook stream dispatches every key, acting
+    // while the bezel is open and passing everything through while it is
+    // closed. The global-shortcut plugin now provides only the bezel's
+    // opener (the main chord): walk roles stay unregistered so other apps
+    // keep Ctrl+Shift+Arrow. The handler still skips while the bezel is
+    // visible so each key is dispatched exactly once (daemon owns the
+    // visible state; the plugin owns opening it from the closed state).
     register_shortcut_plugin(app, &shortcuts)
 }
 
@@ -899,5 +911,16 @@ mod tests {
                 (Code::ArrowRight, mods_lr)
             ]
         );
+    }
+
+    // Windows registers only the main chord (see parse_role_shortcuts):
+    // the walk roles would be OS-level grabs that eat Ctrl+Shift+Arrow
+    // system-wide for chords the router discards while the bezel is closed.
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_registers_only_the_main_chord() {
+        let s = settings_with("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
+        let parsed = parse_role_shortcuts(&s);
+        assert_eq!(role_keys(&parsed), vec![(Code::KeyV, Modifiers::CONTROL | Modifiers::ALT)]);
     }
 }
