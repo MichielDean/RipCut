@@ -62,7 +62,7 @@ const CHECK_ROWS: Array<["start_minimized" | "move_pasted_to_top", string]> = [
 // One exclusion rule per editor line: `regex | process` (the process part
 // optional). Empty patterns with a process scope exclude every capture
 // from that process.
-function exclusionsToText(rules: ExclusionRuleInput[]): string {
+export function exclusionsToText(rules: ExclusionRuleInput[]): string {
   return rules
     .map((rule) =>
       rule.process ? `${rule.pattern} | ${rule.process}` : rule.pattern,
@@ -71,20 +71,26 @@ function exclusionsToText(rules: ExclusionRuleInput[]): string {
     .join("\n");
 }
 
-function textToExclusions(text: string): ExclusionRuleInput[] {
+export function textToExclusions(text: string): ExclusionRuleInput[] {
   return text
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
     .map((line) => {
-      const separator = line.indexOf("|");
-      if (separator === -1) {
-        return { pattern: line };
+      // The delimiter is ` | ` (space-pipe-space) at the END of the line,
+      // never a bare pipe inside the regex: a pattern like `ssh|scp` is
+      // alternation, while only the last ` <process>` token scopes the
+      // rule. An unanchored ` |` would corrupt regex alternations on
+      // every round-trip through the editor.
+      const m = line.match(/^(.*\S)?\s*\|\s(\S+)$/);
+      if (m) return { pattern: (m[1] ?? "").trimEnd(), process: m[2] };
+      // `pattern |` or a lone `|` keep the trailing scopeless pattern;
+      // a bare separator with nothing after it applies to nothing real
+      // but must not split the regex
+      if (line.endsWith("|")) {
+        return { pattern: line.slice(0, -1).trim() };
       }
-      return {
-        pattern: line.slice(0, separator).trim(),
-        process: line.slice(separator + 1).trim() || null,
-      };
+      return { pattern: line };
     });
 }
 
@@ -234,7 +240,14 @@ export default function SettingsPage() {
           min={10}
           max={1000}
           value={draft.history_limit}
-          onChange={(e) => setDraft((d) => ({ ...d, history_limit: Number(e.target.value) }))}
+          // a cleared or stripped field must never apply: Number("") is 0
+          // and the backend clamps it to 1, wiping the user's history
+          onChange={(e) => {
+            const n = e.target.value === "" ? NaN : Number(e.target.value);
+            if (!Number.isNaN(n) && n >= 10 && n <= 1000) {
+              setDraft((d) => ({ ...d, history_limit: n }));
+            }
+          }}
           onBlur={() =>
             void applyField("history_limit", draft.history_limit)
           }
