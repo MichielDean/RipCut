@@ -120,5 +120,5 @@ jobs:
           # lost bypass — the log names the exact reason.
           cat push-err.log
           git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/sync/$TAG"
-          GH_TOKEN="$PUSH_TOKEN" gh pr create --head "sync/$TAG" --title "chore: sync version modules to $TAG [skip release-tag]" --body "automated version-module sync for $TAG" --repo "${GITHUB_REPOSITORY#*/}"
-          GH_TOKEN="$PUSH_TOKEN" gh pr merge "sync/$TAG" --auto --squash --repo "${GITHUB_REPOSITORY#*/}"
+          GH_TOKEN="$PUSH_TOKEN" gh pr create --head "sync/$TAG" --title "chore: sync version modules to $TAG [skip release-tag]" --body "automated version-module sync for $TAG" --repo "${GITHUB_REPOSITORY}"
+          GH_TOKEN="$PUSH_TOKEN" gh pr merge "sync/$TAG" --auto --squash --repo "${GITHUB_REPOSITORY}"
