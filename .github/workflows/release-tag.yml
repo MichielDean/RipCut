@@ -77,25 +77,26 @@ jobs:
           "
           sed -i 's/^version = ".*"$/version = "'"$VERSION"'"/' src-tauri/Cargo.toml
           cd src-tauri && cargo update -p ripcut
+          # test BEFORE committing: after a commit the tree always matches
+          # HEAD, and the old post-commit test turned every failed push
+          # into a silent "already match" exit
+          if git diff --quiet; then
+            echo "version modules already match $TAG"
+            exit 0
+          fi
           git config user.name "ripcut-release-bot"
           git config user.email "noreply@users.noreply.github.com"
           git add -A
           git commit -m "chore: sync version modules to $TAG [skip release-tag]" --no-verify
 
-          if git push "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main 2>/dev/null; then
+          if git push "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main 2>push-err.log; then
             echo "version sync pushed directly to main"
-            git push -q "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ":refs/heads/sync/$TAG" 2>/dev/null || true
             exit 0
           fi
-          # if there is nothing to sync the modules were pre-bumped on main
-          if git diff --quiet HEAD; then
-            echo "version modules already match $TAG"
-            git push -q "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ":refs/heads/sync/$TAG" 2>/dev/null || true
-            exit 0
-          fi
-          # branch protection rejected the direct push: land it as a PR
-          # instead. ACTIONS_PUSH_TOKEN must create and merge (the default
-          # GITHUB_TOKEN is not permitted to create pull requests).
+          # branch protection rejected the direct push: show why, then land
+          # it as a PR instead. ACTIONS_PUSH_TOKEN must create and merge
+          # (the default GITHUB_TOKEN is not permitted to create PRs).
+          cat push-err.log
           git push -f "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/sync/$TAG"
           gh pr create --head "sync/$TAG" --title "chore: sync version modules to $TAG [skip release-tag]" --body "automated version-module sync for $TAG" --repo "${GITHUB_REPOSITORY#*/}"
           gh pr merge "sync/$TAG" --auto --squash --repo "${GITHUB_REPOSITORY#*/}"
