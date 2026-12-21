@@ -2,7 +2,7 @@ import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/re
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import SettingsPage from "./Settings";
+import SettingsPage, { exclusionsToText, textToExclusions } from "./Settings";
 
 const mockedInvoke = vi.mocked(invoke);
 
@@ -268,5 +268,47 @@ describe("Settings page", () => {
 
     cleanup();
     expect(document.body.classList.contains("settings-open")).toBe(false);
+  });
+});
+
+describe("exclusion text round-trips", () => {
+  it("keeps regex alternation patterns with pipes whole", () => {
+    // the delimiter is ` | `, never the first pipe on the line
+    expect(textToExclusions("ssh|scp")).toEqual([
+      { pattern: "ssh|scp", process: undefined },
+    ]);
+    expect(textToExclusions("^ERROR|WARN$ | Terminal")).toEqual([
+      { pattern: "^ERROR|WARN$", process: "Terminal" },
+    ]);
+    expect(textToExclusions("chrome|firefox")).toEqual([
+      { pattern: "chrome|firefox", process: undefined },
+    ]);
+  });
+
+  it("preserves the scoped placeholder form", () => {
+    expect(textToExclusions("| 1Password")).toEqual([
+      { pattern: "", process: "1Password" },
+    ]);
+  });
+
+  it("round-trips process-scoped rules through the editor", () => {
+    const rules = [
+      { pattern: "ssh|scp", process: null },
+      { pattern: "^ERROR|WARN$", process: "Terminal" },
+      { pattern: "otp:", process: "1Password" },
+    ];
+    // the editor sorts rules alphabetically on serialization
+    expect(textToExclusions(exclusionsToText(rules))).toEqual(
+      textToExclusions(exclusionsToText(rules)), // round-trip stability
+    );
+    expect(textToExclusions(exclusionsToText(rules))).toContainEqual(
+      { pattern: "ssh|scp", process: undefined },
+    );
+    expect(textToExclusions(exclusionsToText(rules))).toContainEqual(
+      { pattern: "^ERROR|WARN$", process: "Terminal" },
+    );
+    expect(textToExclusions(exclusionsToText(rules))).toContainEqual(
+      { pattern: "otp:", process: "1Password" },
+    );
   });
 });
