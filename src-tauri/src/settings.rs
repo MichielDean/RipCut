@@ -451,6 +451,12 @@ fn reregister_global_hotkeys(app: &tauri::AppHandle, hotkeys: &Settings) -> Resu
     for role in crate::keyrouter::Role::ALL {
         let desc = hotkeys.hotkey_desc(role);
         let parsed = parse_hotkey(desc).ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
+        // Windows walk roles hold no OS registration (they would steal
+        // Ctrl+Shift+Arrow while the bezel is closed); keep validating the
+        // description so a bad entry still errors loudly in the UI.
+        if !role.os_registered() {
+            continue;
+        }
         app.global_shortcut()
             .register(parsed)
             .map_err(|e| e.to_string())?;
@@ -544,9 +550,9 @@ pub fn resume_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
     reregister_global_hotkeys(&app, &settings)
 }
 
-/// On Windows the daemon hook stream owns the chords, so there is nothing
-/// to unregister (and the global-shortcut plugin is intentionally not
-/// installed there — registering it would double-dispatch every chord).
+/// On Windows the daemon hook stream owns the chords while the bezel is
+/// open, and only the main chord holds an OS registration (Role::os_registered)
+/// so walk chords stay free for other apps while it is closed.
 fn windows_daemon_owns_chords(_app: &tauri::AppHandle) -> bool {
     cfg!(target_os = "windows")
 }
