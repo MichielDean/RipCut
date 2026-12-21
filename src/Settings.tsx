@@ -32,6 +32,20 @@ interface Draft {
   exclusionsText: string;
 }
 
+// Field names of the backend FieldPatch enum; the wire shape of the patch
+// is `{ field, value }` — see FieldPatch in settings.rs.
+type FieldPatchTag =
+  | "hotkey"
+  | "hotkey_prev"
+  | "hotkey_next"
+  | "history_limit"
+  | "cancel_key"
+  | "start_minimized"
+  | "move_pasted_to_top"
+  | "exclusions";
+
+type FieldValue = string | number | boolean | ExclusionRuleInput[];
+
 // The three hotkey rows differ only in label and settings field.
 const HOTKEY_ROWS: Array<[string, "hotkey" | "hotkey_prev" | "hotkey_next"]> = [
   ["Paste hotkey", "hotkey"],
@@ -160,20 +174,37 @@ export default function SettingsPage() {
     }
   };
 
-  const save = async () => {
+  // One field applies when its value is complete: the change is all-or-
+  // nothing on the backend (validate, effect, persist, publish), and the
+  // error surfaces in the status line while the visible value snaps back
+  // by re-fetching — nothing went live, so the UI must not keep it. The
+  // exclusions text the user is editing survives snap-back so they can
+  // fix the flagged pattern against the last-applied rules.
+  const applyField = async (field: FieldPatchTag, value: FieldValue) => {
     try {
-      const { exclusionsText, ...settings } = draft;
       const updated = await invoke<Settings>(commands.updateSettings, {
-        patch: { ...settings, exclusions: textToExclusions(exclusionsText) },
+        patch: { field, value },
       });
-      setDraft({
-        ...draft,
-        hotkey: updated.hotkey,
-        history_limit: updated.history_limit,
+      // Merge only the applied field: with two applies in flight, a stale
+      // full-snapshot response would clobber the field the other just set.
+      setDraft((d) => {
+        if (field === "exclusions") return d;
+        if (field === "cancel_key") return { ...d, cancel_key: updated.cancel_key };
+        if (field === "history_limit") return { ...d, history_limit: updated.history_limit };
+        return { ...d, [field]: value };
       });
-      setStatus("saved");
+      setStatus("");
     } catch (error) {
       setStatus(String(error));
+      invoke<Settings>(commands.getSettings)
+        .then(({ exclusions, ...loaded }) =>
+          setDraft((d) => ({
+            ...loaded,
+            exclusionsText: d.exclusionsText,
+            exclusions,
+          })),
+        )
+        .catch(() => setStatus("failed to reload settings"));
     }
   };
 
@@ -188,7 +219,10 @@ export default function SettingsPage() {
           <HotkeyInput
             label={label}
             value={draft[field]}
-            onCommit={(v) => setDraft((d) => ({ ...d, [field]: v }))}
+            onCommit={(v) => {
+              setDraft((d) => ({ ...d, [field]: v }));
+              void applyField(field, v);
+            }}
           />
         </label>
       ))}
@@ -201,6 +235,9 @@ export default function SettingsPage() {
           max={1000}
           value={draft.history_limit}
           onChange={(e) => setDraft((d) => ({ ...d, history_limit: Number(e.target.value) }))}
+          onBlur={() =>
+            void applyField("history_limit", draft.history_limit)
+          }
         />
       </label>
 
@@ -209,7 +246,11 @@ export default function SettingsPage() {
         <span className="hint">(with the paste chord: closes the bezel, no paste)</span>
         <select
           value={draft.cancel_key}
-          onChange={(e) => setDraft((d) => ({ ...d, cancel_key: e.target.value }))}
+          onChange={(e) => {
+            const v = e.target.value;
+            setDraft((d) => ({ ...d, cancel_key: v }));
+            void applyField("cancel_key", v);
+          }}
         >
           <option value="escape">Escape</option>
           <option value="space">Space</option>
@@ -221,7 +262,11 @@ export default function SettingsPage() {
           <input
             type="checkbox"
             checked={draft[field]}
-            onChange={(e) => setDraft((d) => ({ ...d, [field]: e.target.checked }))}
+            onChange={(e) => {
+              const v = e.target.checked;
+              setDraft((d) => ({ ...d, [field]: v }));
+              void applyField(field, v);
+            }}
           />
           {label}
         </label>
@@ -256,6 +301,9 @@ export default function SettingsPage() {
           placeholder={"secret-[0-9]+\n| 1Password"}
           value={draft.exclusionsText}
           onChange={(e) => setDraft((d) => ({ ...d, exclusionsText: e.target.value }))}
+          onBlur={() =>
+            void applyField("exclusions", textToExclusions(draft.exclusionsText))
+          }
         />
       </label>
 
@@ -265,7 +313,6 @@ export default function SettingsPage() {
       </label>
       </div>
       <div className="actions">
-        <button onClick={save}>Save</button>
         {status && <div className="status">{status}</div>}
       </div>
     </div>

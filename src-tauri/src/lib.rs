@@ -81,8 +81,10 @@ pub struct RouterCell(pub Mutex<keyrouter::Core>);
 
 /// Bridge between a fired global shortcut and the router.
 fn shortcut_to_router(app: &tauri::AppHandle<tauri::Wry>, fired: &PluginShortcut) {
-    let current = app.state::<settings::Settings>();
-    let Some(role) = resolve_role(fired, &current) else {
+    let role = app
+        .state::<settings::SettingsCell>()
+        .with(|current| resolve_role(fired, current));
+    let Some(role) = role else {
         return;
     };
     executor::dispatch_role(app, role);
@@ -170,13 +172,17 @@ fn setup_app(
 
     e2e_watch_release(app);
 
-    // Settings: loaded before anything they configure
+    // Settings: loaded before anything they configure. The live cells are
+    // the one interface every settings consumer reads; see settings::apply.
     let settings = load_settings(app);
 
     ensure_accessibility(&app_handle);
     #[cfg(target_os = "macos")]
     crate::platform::mac_warm_apple_events();
-    app.manage(settings.clone());
+    app.manage(settings::SettingsCell::new(settings.clone()));
+    app.manage(settings::RulesCell::new(
+        crate::exclusions::ExclusionRules::compile(&settings.exclusions),
+    ));
 
     // Platform status: how shortcuts and paste currently work on
     // this session (Linux Wayland fallback surfaces it in the bezel).
@@ -299,7 +305,13 @@ fn load_settings(app: &tauri::App) -> settings::Settings {
         .map(settings::Settings::load)
         .unwrap_or_default();
     if let Some(path) = settings_path.clone() {
-        settings.save(&path);
+        // Startup rewrites defaults the load filled in. A write failure
+        // here (unwritable config dir, full disk) logs and continues on
+        // the loaded value — a startup crash is a harsher outcome than a
+        // file that stays as-loaded; the next apply persists properly.
+        if let Err(e) = settings.save(&path) {
+            log::warn!("could not rewrite loaded settings: {e}");
+        }
     }
 
     let _shortcut = settings::parse_hotkey(&settings.hotkey);
@@ -450,7 +462,9 @@ pub(crate) fn suppress_hotkeys_during_injection<T>(
     let removed = app.global_shortcut().unregister_all().is_ok();
     let result = run();
     if removed {
-        let shortcuts = parse_role_shortcuts(&app.state::<settings::Settings>());
+        let shortcuts = app
+            .state::<settings::SettingsCell>()
+            .with(parse_role_shortcuts);
         if let Err(e) = app.global_shortcut().register_multiple(shortcuts) {
             log::error!("hotkeys unavailable after paste injection (re-register failed): {e}");
         }
@@ -746,8 +760,7 @@ pub fn run() {
             // Launch-at-login registration for the settings toggle. On
             // macOS a LaunchAgent is preferred over AppleScript/LaunchCtl
             // so the entry survives without terminal automation prompts.
-            tauri_plugin_autostart::Builder::new()
-                .build(),
+            tauri_plugin_autostart::Builder::new().build(),
         )
         .plugin(
             // Console + persistent file, so SSH-only machines can be
@@ -923,6 +936,9 @@ mod tests {
     fn windows_registers_only_the_main_chord() {
         let s = settings_with("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
         let parsed = parse_role_shortcuts(&s);
-        assert_eq!(role_keys(&parsed), vec![(Code::KeyV, Modifiers::CONTROL | Modifiers::ALT)]);
+        assert_eq!(
+            role_keys(&parsed),
+            vec![(Code::KeyV, Modifiers::CONTROL | Modifiers::ALT)]
+        );
     }
 }
