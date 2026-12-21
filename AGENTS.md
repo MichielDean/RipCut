@@ -28,6 +28,15 @@ Always check the source for the latest version before using any library or build
 Hard sleeps in tests are not acceptable. Reactive polling is always more effective.
 If you find hard sleeps, they must be removed and never added back.
 
+## README Currency
+
+The README is the user-facing document for RipCut: treat it as part of every
+behavior change. Before declaring done, reread the README against the
+shipped change and update every section the change touched — bezel keys,
+settings, install flow, platform notes, the use-it walkthrough. Consider it
+automatically on any user-visible change (hotkeys, keys, UI, workflows,
+settings); when the change touches none of them, leave the README alone.
+
 ## Commits
 
 Enable the hooks once per clone or worktree:
