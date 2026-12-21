@@ -58,6 +58,8 @@ automatically. History and favorites survive restarts.
 | <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> (chord repeat) | step back one position |
 | prev / next chord (configurable) | step back / forward one position |
 | release modifiers | paste the selected item |
+| <kbd>Left</kbd> / <kbd>Up</kbd> | step back one position |
+| <kbd>Right</kbd> / <kbd>Down</kbd> | step forward one position |
 | <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd> | jump to that position (0 = 10th) |
 | <kbd>F</kbd> | toggle history ↔ favorites (favorites is yellow-tinted) |
 | <kbd>Shift</kbd>+<kbd>F</kbd> | move displayed item to favorites |
