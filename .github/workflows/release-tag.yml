@@ -36,6 +36,12 @@ jobs:
             exit 0
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
+      - name: no-bump push — nothing to release
+        # log-only step so a skipped release reads as an expected outcome
+        if: steps.taggate.outputs.skip != 'true' && steps.rc.outputs.new_version == ''
+        run: |
+          echo "no feat/fix/breaking commits since the last tag; no release"
+
       - uses: mathieudutour/github-tag-action@v7
         if: steps.taggate.outputs.skip != 'true'
         id: rc
@@ -48,10 +54,9 @@ jobs:
           # push when a change in those types should ship.
           default_bump: false
       - name: keep the version modules in sync with the tag
-        # best effort: the tag is authoritative for shipped builds. the sync
-        # commit pushes to main when the PAT can bypass; any rejection falls
-        # back to a PR that merges once the required checks pass.
-        if: steps.taggate.outputs.skip != 'true'
+        # the version modules sync and the pipeline dispatch require a tag;
+        # a no-bump push (docs/test/chore/ci/refactor only) has none
+        if: steps.taggate.outputs.skip != 'true' && steps.rc.outputs.new_version != ''
         env:
           GH_TOKEN: ${{ github.token }}
           ACTIONS_PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
