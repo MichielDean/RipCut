@@ -240,8 +240,8 @@ export default function SettingsPage() {
           min={10}
           max={1000}
           value={draft.history_limit}
-          // a cleared or stripped field must never apply: Number("") is 0
-          // and the backend clamps it to 1, wiping the user's history
+          // a cleared field must never apply: Number("") is 0 and the
+          // backend clamps it to 1, wiping the user's history
           onChange={(e) => {
             const n = e.target.value === "" ? NaN : Number(e.target.value);
             if (!Number.isNaN(n) && n >= 10 && n <= 1000) {
