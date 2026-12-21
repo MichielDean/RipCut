@@ -277,6 +277,7 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - shell: bash
+        run: |
           python3 scripts/verify-latest-json.py "${GITHUB_REF#refs/tags/}"
 
