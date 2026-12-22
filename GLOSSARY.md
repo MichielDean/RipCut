@@ -2,7 +2,7 @@
 
 <!-- Implementation-free domain definitions only. No mechanics, no file names. -->
 
-- **Bezel** — the focused popup overlay used to preview and pick one clipboard entry (walk/search view). Opening it on the main chord arms a pending paste; the single entry chosen in it is the only thing that pastes.
+- **Bezel** — the popup overlay used to preview and pick one clipboard entry (walk/search view). Opening it on the main chord arms a pending paste; the single entry chosen in it is the only thing that pastes. Whether it holds keyboard focus is a per-platform input fact.
 
 - **Chord** — a modifier combination (e.g. Ctrl+Shift) that, when released, triggers walk/search without opening the bezel. Every chord release must cause exactly one action; a press followed by another opening is not two actions.
 

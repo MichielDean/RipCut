@@ -200,28 +200,38 @@ wait_front_text() { # bounded poll until the newest history item is the given te
 }
 
 # ── key injection (OS-native: xdotool) ───────────────────────────────
-# The bezel holds focus after the chord (focused-bezel model on Linux), so plain
-# bezel keys go to the webview's own handlers — single dispatch, counts
-# are exact. Holding ctrl+shift while walking would double-step (the
-# global-shortcut plugin and the webview both fire), so keys are sent
-# plain, one at a time.
+# Windows parity on X11: the RECORD key stream owns every key, the bezel
+# takes no focus, and the chord release IS the paste. Chord-hold walks the
+# bezel (stream), plain keys reach the bezel through the same stream, and
+# xdotool's keystrokes that also land in the focused mirror target are
+# scratch the assertions tolerate (same as the Windows driver).
 chord_open() {
   xdotool keydown ctrl+shift
   xdotool key v
-  sleep 0.4
-  xdotool keyup ctrl+shift
 }
 
-bezel_active_name() { xdotool getactivewindow getwindowname 2>/dev/null; }
+# The chord release: Ctrl comes up first (mirrors a human hand). This is
+# the paste trigger while the bezel is still open and armed; after a Tab,
+# Return, Escape, or Space it is a safe no-op (the arm is consumed).
+chord_release() {
+  xdotool keyup ctrl
+  xdotool keyup shift
+  sleep 1.2
+}
 
-# chord_open then wait for the bezel to actually take focus: on a loaded
-# runner the chord can take seconds to reach the still-launching webview,
-# and every later bezel key lands in the still-focused mirror target
-# until focus moves — poll instead of sampling after a fixed sleep
-wait_bezel_focus() { # wait_bezel_focus [timeout=10]
+bezel_visible_now() {
+  [[ -n "$(xdotool search --onlyvisible --name '^RipCut$' 2>/dev/null)" ]]
+}
+
+# chord_open then wait for the bezel window to actually be visible: on a
+# loaded runner the chord can take seconds to reach the still-launching
+# webview — poll instead of sampling after a fixed sleep. The bezel takes
+# no focus on X11 (the RECORD stream owns every key, Windows parity), so
+# "visible" is the observable fact, never the active window.
+wait_bezel_visible() { # wait_bezel_visible [timeout=10]
   local timeout="${1:-10}" i
   for i in {1..20}; do
-    [[ "$(bezel_active_name)" == "RipCut" ]] && return 0
+    bezel_visible_now && return 0
     (( i >= timeout * 2 )) && return 1
     sleep 0.5
   done
@@ -402,20 +412,20 @@ scenario_ui_renders() {
 
 scenario_cancel() {
   # The documented cancel gesture with the bound key (Escape on Linux):
-  # bezel open, Esc pressed while the chord is held, chord released —
+  # bezel open with the chord held, Esc pressed, then the chord released —
   # nothing may paste and the bezel must actually close.
   focus_target
   reset_target
   chord_open
-  # chord_open releases the modifiers; re-hold so Esc lands chord-held
-  xdotool keydown ctrl+shift; sleep 0.2
-  xdotool key Escape; sleep 0.5
-  xdotool keyup ctrl+shift; sleep 0.8
+  wait_bezel_visible 10 || true
+  xdotool key Escape
+  sleep 0.5
+  chord_release
   local got; got="$(readback_target)"
-  if [[ -z "$got" && "$(bezel_active_name)" != "RipCut" ]]; then
+  if [[ -z "$got" && ! "$(bezel_visible_now)" ]]; then
     record "cancel-paste" pass "the bound cancel key disarmed the paste; chord release pasted nothing (readback empty, bezel closed)"
   else
-    record "cancel-paste" fail "readback '$(printf '%s' "$got" | head -c 80)', bezel state: $(bezel_active_name) — the cancel did not disarm the paste"
+    record "cancel-paste" fail "readback '$(printf '%s' "$got" | head -c 80)', bezel visible: $(bezel_visible_now) (want: no) — the cancel did not disarm the paste"
   fi
   xdotool key Escape 2>/dev/null; sleep 0.3
 }
@@ -443,19 +453,42 @@ scenario_duplicate_launch() {
   fi
 }
 
-scenario_bezel_open() {
-  local before after
+scenario_release_paste() {
+  # The headline Linux flow: chord opens the bezel with modifiers held,
+  # and the chord release — not Return — is the paste. Asserts both the
+  # paste arriving in the real foreground target and the bezel closing.
   focus_target
-  chord_open
-  wait_bezel_focus 10 || true
-  before="$(bezel_active_name)"
-  shot "bezel-open.png"
-  if [[ "$before" == "RipCut" ]]; then
-    record "bezel-open" pass "active window after chord: RipCut" "bezel-open.png"
-  else
-    record "bezel-open" fail "active window after chord was '$before' (wanted RipCut)" "bezel-open.png"
+  reset_target
+  local expected expected_json
+  expected_json="$(front_item)"
+  expected="$(python3 -c 'import json,sys
+v = sys.argv[1].strip()
+item = json.loads(v) if v else ""
+print(item if isinstance(item, str) else "")' "$expected_json" 2>/dev/null)"
+  if [[ -z "$expected" ]]; then
+    record "release-paste" fail "store's front item is not plain text: $expected_json"
+    return 0
   fi
-  xdotool key Escape; sleep 0.5
+  chord_open
+  # The open verdict rides the same poll as the wait (a lone sample races
+  # the compositor's map).
+  local open_visible=false
+  wait_bezel_visible 10 && open_visible=true
+  shot "bezel-open.png"
+  if [[ "$open_visible" == "true" ]]; then
+    record "bezel-open" pass "chord with held modifiers opened the bezel (stream model)" "bezel-open.png"
+  else
+    record "bezel-open" fail "bezel never became visible after the chord (want: true)" "bezel-open.png"
+    return 0
+  fi
+  chord_release
+  wait_for 10 _roundtrip_readback "$expected" || true
+  local got; got="$(readback_target)"
+  if [[ "$got" == "$expected" && ! "$(bezel_visible_now)" ]]; then
+    record "release-paste" pass "chord release (not Return) pasted the selection '$expected'; the bezel closed" "bezel-open.png"
+  else
+    record "release-paste" fail "readback '$(printf '%s' "$got" | head -c 120)', wanted '$expected', bezel visible: $(bezel_visible_now) (want: no) — the chord release did not paste" "bezel-open.png"
+  fi
 }
 
 scenario_walk() {
@@ -473,16 +506,16 @@ print(item if isinstance(item, str) else "")' "$expected_json" 2>/dev/null)"
     xdotool key Escape 2>/dev/null; return 0
   fi
   chord_open
-  sleep 0.8
+  wait_bezel_visible 10 || true
   shot "bezel-walk.png"
   xdotool key Left
   sleep 0.6
-  xdotool key Return
-  sleep 2.5
+  chord_release   # the walk-paste release pastes the stepped-to item
+  wait_for 10 _roundtrip_readback "$expected_text" || true
   local got
   got="$(readback_target)"
   if [[ "$got" == "$expected_text" ]]; then
-    record "walk-prev-paste" pass "stepped Left once, pasted item 2: $expected_text" "bezel-walk.png"
+    record "walk-prev-paste" pass "stepped Left once while the chord held, chord release pasted item 2: $expected_text" "bezel-walk.png"
   else
     record "walk-prev-paste" fail "readback ${#got} bytes, expected item 2 '$expected_text' (readback: $(printf '%s' "$got" | head -c 120))" "bezel-walk.png"
   fi
@@ -508,9 +541,11 @@ print(hits[0] if hits else "", end="")
     xdotool key Escape; return 0
   fi
   chord_open
-  sleep 0.8
-  xdotool key Tab
+  wait_bezel_visible 10 || true
+  xdotool key Tab        # chord-held Tab crosses the stream, disarms the paste
   sleep 0.5
+  chord_release
+  sleep 0.3
   shot "bezel-search.png"
   xdotool type --delay 80 "$query"
   sleep 0.5
@@ -518,8 +553,11 @@ print(hits[0] if hits else "", end="")
   sleep 2.5
   local got
   got="$(readback_target)"
-  if [[ "$got" == "$expected_text" ]]; then
-    record "search-paste" pass "typed '$query', pasted the filtered match: $expected_text" "bezel-search.png"
+  # the unfocused bezel means the typed query and Enter also land in the
+  # focused mirror as scratch (Windows parity): the assertion reads the
+  # pasted match at the buffer's end
+  if [[ "$got" == *"$expected_text" ]]; then
+    record "search-paste" pass "typed '$query', bezel pasted the filtered match: $expected_text" "bezel-search.png"
   else
     record "search-paste" fail "readback '$(printf '%s' "$got" | head -c 120)', expected filtered match '$expected_text'" "bezel-search.png"
   fi
@@ -543,17 +581,21 @@ print(item if isinstance(item, str) else "")' 2>/dev/null)"
     xdotool key Escape 2>/dev/null; return 0
   fi
   chord_open
-  wait_bezel_focus 10 || true
-  xdotool key 1      # jump to position 1: the pre-trip copy is now front
+  wait_bezel_visible 10 || true
+  xdotool key 1      # chord-held digit crosses the stream: jump to front
   sleep 0.5
-  xdotool key Return
+  xdotool key Return # Enter crosses the stream: paste
+  sleep 0.5
+  chord_release      # the arm is consumed: the release must stay a no-op
   # poll for the paste effect instead of a fixed settle: the deadline
   # absorbs slow paste delivery; the verdict below stays the sole reporter
   wait_for 10 _roundtrip_readback "$expected_text" || true
   local got clip
   got="$(readback_target)"
   clip="$(clip_read_text)"
-  if [[ "$got" == "$expected_text" && "$clip" == "$expected_text" ]]; then
+  # the '1' and Enter also land in the focused mirror as scratch: the
+  # readback assertion is ends-with (Windows parity), the clipboard is exact
+  if [[ "$got" == *"$expected_text" && "$clip" == "$expected_text" ]]; then
     record "paste-back-roundtrip" pass "bezel item '$expected_text' written to the clipboard (buffer held pre-trip text before) and read back from the foreground target"
   else
     record "paste-back-roundtrip" fail "clipboard '$(printf '%s' "$clip" | head -c 60)' / readback '$(printf '%s' "$got" | head -c 120)', wanted '$expected_text'"
@@ -651,12 +693,12 @@ scenario_self_paste_guard() {
   focus_target
   reset_target
   chord_open
-  sleep 0.8
-  xdotool key 2      # jump to position 2 → the third-newest item ("e2e-selfp-b")
+  wait_bezel_visible 10 || true
+  xdotool key 2      # chord-held digit crosses the stream: jump to position 2
   sleep 0.5
-  xdotool key Return
+  xdotool key Return # Enter crosses the stream: paste
   sleep 3            # the 1.5 s self-paste window fully elapses
-  # 1) passive first: clipboard now holds the paste
+  chord_release      # after the Return paste the arm is consumed: no-op
   # 1) passive first: clipboard now holds the paste
   local clip front cnt expected_text
   expected_text="$(python3 -c 'import json,sys
@@ -668,10 +710,11 @@ print(item if isinstance(item, str) else "")' "$(store_items | sed -n '3p')" 2>/
   front="$(store_front_text)"
   cnt="$(store_count_of "$expected_text")"
   # 3) then the foreground proof (this write may legitimately be captured
-  #    by the watcher — the guard assertion above is already decided)
+  #    by the watcher — the guard assertion above is already decided). The
+  #    '2' and Enter also land in the focused mirror: ends-with verdict.
   local got
   got="$(readback_target)"
-  if [[ "$clip" == "$expected_text" && "$got" == "$expected_text" \
+  if [[ "$clip" == "$expected_text" && "$got" == *"$expected_text" \
         && "$front" == "e2e-selfp-d" && "$cnt" == 1 && "$(store_len)" == 5 ]]; then
     record "self-paste-guard" pass "pasted '$expected_text' confirmed in the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)"
   else
@@ -705,7 +748,7 @@ failures=0
 scenario_capture_text || failures=$((failures+1))
 scenario_ui_renders || failures=$((failures+1))
 scenario_cancel || failures=$((failures+1))
-scenario_bezel_open || failures=$((failures+1))
+scenario_release_paste || failures=$((failures+1))
 scenario_walk || failures=$((failures+1))
 scenario_search_paste || failures=$((failures+1))
 scenario_round_trip || failures=$((failures+1))

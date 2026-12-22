@@ -3494,6 +3494,7 @@ dependencies = [
  "enigo",
  "futures-util",
  "getrandom 0.4.4",
+ "gtk",
  "image",
  "keyring",
  "log",
@@ -3513,6 +3514,7 @@ dependencies = [
  "tokio",
  "uuid",
  "windows 0.62.2",
+ "x11rb",
  "xcap",
 ]
 
@@ -5962,6 +5964,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9993aa5be5a26815fe2c3eacfc1fde061fc1a1f094bf1ad2a18bf9c495dd7414"
 dependencies = [
  "gethostname",
+ "libc",
  "rustix 1.1.6",
  "x11rb-protocol",
 ]

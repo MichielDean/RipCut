@@ -172,12 +172,14 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
         window.show().ok();
         #[cfg(target_os = "macos")]
         window.set_focus().ok();
-        // Linux bezel keys live in the webview (focused-bezel model):
-        // the bezel must take focus so the webview's key
-        // handlers drive digits/arrows/Enter — there is no
-        // global hook on Linux.
+        // The bezel-focus fact decides focus: sessions with a RECORD key
+        // stream own every key and keep the bezel unfocused; the
+        // focused-webview sessions (Wayland, X11 without RECORD) take
+        // focus so the webview's key handlers drive digits/arrows/Enter.
         #[cfg(target_os = "linux")]
-        window.set_focus().ok();
+        if crate::keyhook::bezel_focus_in_webview() {
+            window.set_focus().ok();
+        }
     }
 }
 
@@ -473,10 +475,9 @@ pub fn report_view(
 /// searching fact is Rust-owned state, never something the frontend sends.
 #[tauri::command]
 pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
-    // Release-build ground truth for the mac e2e: every invoked identity
-    // and its adapter verdict, so a missing bezel step is diagnosable from
+    // Release-build ground truth (mac e2e, Linux release-paste diagnosis):
+    // every invoked identity, so a missing bezel step is diagnosable from
     // the artifact alone (ripcut-debug.log runs in stores.json's dir).
-    #[cfg(target_os = "macos")]
     crate::diag::app_log(
         &app,
         &format!(
