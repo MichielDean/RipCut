@@ -30,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       e2e_mode:
-        description: mac/linux e2e gate (windows always runs the full chain)
+        description: mac e2e gate (linux/windows always run the full chain)
         type: choice
         options: [core, full]
         default: core
