@@ -170,25 +170,25 @@ jobs:
   test:
     name: rust tests + selftest
     needs: [version, classify]
-    # docs-only PRs skip (heavy != 'false' passes through as '' / 'true' elsewhere)
-    if: >-
-      ${{ (github.event_name != 'pull_request' || needs.classify.outputs.heavy != 'false')
-          && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.version.outputs.tag != '') }}
+    # always called (the ruleset requires the reusable workflow's child
+    # check runs to exist); the workflows themselves skip their jobs on a
+    # docs-only PR via the heavy input
     uses: ./.github/workflows/test.yml
+    with:
+      heavy: ${{ needs.classify.outputs.heavy }}
     secrets: inherit
 
   build-linux:
     name: build + sign
     needs: [version, classify]
     # releases and tag pushes build; PRs and manual dispatches build for
-    # the required checks (docs-only PRs skip); non-release /
-    # version-sync main pushes skip
-    if: >-
-      ${{ (github.event_name != 'pull_request' || needs.classify.outputs.heavy != 'false')
-          && (github.event_name != 'push' || needs.version.outputs.tag != '') }}
+    # the required checks (docs-only PRs skip via the heavy input);
+    # non-release / version-sync main pushes skip the caller job
+    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
+      heavy: ${{ needs.classify.outputs.heavy }}
       os: ubuntu-latest
       name: linux
       bundles: deb,appimage
@@ -197,12 +197,11 @@ jobs:
   build-macos:
     name: build + sign
     needs: [version, classify]
-    if: >-
-      ${{ (github.event_name != 'pull_request' || needs.classify.outputs.heavy != 'false')
-          && (github.event_name != 'push' || needs.version.outputs.tag != '') }}
+    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
+      heavy: ${{ needs.classify.outputs.heavy }}
       os: macos-latest
       name: macos
       bundles: dmg,app
@@ -211,12 +210,11 @@ jobs:
   build-windows:
     name: build + sign
     needs: [version, classify]
-    if: >-
-      ${{ (github.event_name != 'pull_request' || needs.classify.outputs.heavy != 'false')
-          && (github.event_name != 'push' || needs.version.outputs.tag != '') }}
+    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
+      heavy: ${{ needs.classify.outputs.heavy }}
       os: windows-latest
       name: windows
       bundles: msi,nsis
@@ -224,32 +222,35 @@ jobs:
 
   e2e-linux:
     # starts as soon as the linux build lands, not when all builds finish
-    # (docs-only PRs: the build parent skips, so e2e cascades to skipped)
+    # (docs-only PRs: reuse-parent skip inside the reusable workflows)
     name: e2e
-    needs: [build-linux]
+    needs: [build-linux, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       e2e_mode: ${{ inputs.e2e_mode || 'core' }}
+      heavy: ${{ needs.classify.outputs.heavy }}
       os: ubuntu-latest
       name: linux
     secrets: inherit
 
   e2e-macos:
     name: e2e
-    needs: [build-macos]
+    needs: [build-macos, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       e2e_mode: ${{ inputs.e2e_mode || 'core' }}
+      heavy: ${{ needs.classify.outputs.heavy }}
       os: macos-latest
       name: macos
     secrets: inherit
 
   e2e-windows:
     name: e2e
-    needs: [build-windows]
+    needs: [build-windows, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       e2e_mode: ${{ inputs.e2e_mode || 'core' }}
+      heavy: ${{ needs.classify.outputs.heavy }}
       os: windows-latest
       name: windows
     secrets: inherit

@@ -8,6 +8,10 @@ name: e2e (reusable)
 on:
   workflow_call:
     inputs:
+      heavy:
+        description: "'false' on a docs-only PR: the named job skips (still reported, so the ruleset sees its context)"
+        type: string
+        default: ''
       e2e_mode:
         description: mac e2e gate (linux/windows always run the full chain)
         type: string
@@ -24,7 +28,9 @@ on:
 jobs:
   e2e:
     # the job name is just the OS label so the check context reads
-    # "e2e / linux|macos|windows" (branch protection requires these)
+    # "e2e / linux|macos|windows" (branch protection requires these);
+    # skipped (skipped satisfies the ruleset) on a docs-only PR
+    if: inputs.heavy != 'false'
     name: ${{ inputs.name }}
     timeout-minutes: 60
     runs-on: ${{ inputs.os }}
