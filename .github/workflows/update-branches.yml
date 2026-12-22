@@ -1,0 +1,48 @@
+# Calls the reusable auto-update-branches workflow twice-over so the update
+# always lands on final main:
+#   1) on every push to main — including the release-sync version commit that
+#      release-tag pushes, so behind PRs pick up the version bump
+#   2) on workflow_run after each pipeline run — release pushes run the
+#      pipeline on a tag, and this second pass runs strictly after it
+# pipeline also runs per-PR; the gate job skips those so a PR run never
+# triggers a branch-update sweep. With concurrency cancel-in-progress only
+# the newest pass proceeds, so redundant passes coalesce.
+name: update-branches
+
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: [pipeline]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: update-branches-${{ github.ref }}
+  # each run rescans all behind PRs, so a superseded run is redundant and
+  # safe to cancel
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    # on push the run is always wanted; on workflow_run proceed only when the
+    # completed pipeline run was for main content (a v* tag push, a main
+    # dispatch, or main itself) — head_branch carries the triggering
+    # branch/tag of the pipeline run
+    if: >-
+      github.event_name == 'push' ||
+      startsWith(github.event.workflow_run.head_branch || '', 'v') ||
+      github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "proceeding"
+
+  update:
+    name: update outdated PR branches
+    needs: [gate]
+    uses: ./.github/workflows/auto-update-branches.yml
+    secrets: inherit
