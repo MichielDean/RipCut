@@ -157,7 +157,7 @@ so a fallback use is visible in the e2e table.
 CGEventTaps at every location (HID included) receive no synthetic events
 on current virtualized macOS runner images — measured across six
 instrumented e2e runs with per-event tap logging. Real hardware events do
-reach taps (that is how Flycut's paste works in production), which is why
+reach taps (that is how clipboard managers paste in production), which is why
 release-to-paste on mac is a hardware-only behavior here:
 release-to-paste coverage lives in the router core's state-machine tests
 (`src-tauri/src/keyrouter.rs`: ctrl-up → RequestPaste), and the mac
