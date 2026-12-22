@@ -279,8 +279,8 @@ impl Core {
                 self.armed = false;
                 vec![Action::RequestPaste, Action::HideBezel]
             }
-            // Flycut mapping: Right/Down walks backward (older), Left/Up
-            // walks forward (newer).
+            // The walk mapping: Right/Down goes backward (older), Left/Up
+            // goes forward (newer).
             Key::Right => vec![Action::StepBack],
             Key::Down => vec![Action::StepBack],
             Key::Left => vec![Action::StepForward],

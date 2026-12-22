@@ -54,7 +54,7 @@ Tray icon → Settings → **Check for updates**. Or download the latest install
 | <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> (chord repeat) | step back one position |
 | prev / next chord (configurable) | step back / forward one position |
 | release modifiers | paste the selected item |
-| <kbd>Right</kbd> / <kbd>Down</kbd> | step back one position (older, like Flycut) |
+| <kbd>Right</kbd> / <kbd>Down</kbd> | step back one position (older) |
 | <kbd>Left</kbd> / <kbd>Up</kbd> | step forward one position (newer) |
 | <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd> | jump to that position (0 = 10th) |
 | <kbd>F</kbd> | toggle history ↔ favorites (favorites is yellow-tinted) |

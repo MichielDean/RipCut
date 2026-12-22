@@ -297,7 +297,7 @@ scenario_duplicate_launch() {
 ae() { osascript -e 'tell application "System Events"' "$@" -e 'end tell'; }
 
 # fast() — one cgevent.py invocation posts the whole beat sequence as raw
-# HID CGEvents (the Flycut fakeCommandV recipe): hardware-equivalent events
+# HID CGEvents (hardware-equivalent events
 # that activate nothing, so the mirror target stays the active app for the
 # entire run and the app's CGEventTap sees every beat the way it would see
 # hardware. Grammar (one argument per token):
