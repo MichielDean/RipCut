@@ -123,43 +123,9 @@ jobs:
           # push identity in preference order: the owned release-sync GitHub
           # App (bypass actor on the main ruleset, no expiry), then the
           # admin PAT until the app exists
-          PUSH_TOKEN="${APP_TOKEN:-${ACTIONS_PUSH_TOKEN}}"
+          export PUSH_TOKEN="${APP_TOKEN:-${ACTIONS_PUSH_TOKEN}}"
           [[ -n "$PUSH_TOKEN" ]] || { echo "no push token available"; exit 1; }
-
-          python3 -c "
-          import json
-          for path in ('package.json', 'src-tauri/tauri.conf.json'):
-              doc = json.load(open(path))
-              doc['version'] = '$VERSION'
-              json.dump(doc, open(path, 'w'), indent=2)
-              open(path, 'a').write('\n')
-          "
-          sed -i 's/^version = ".*"$/version = "'"$VERSION"'"/' src-tauri/Cargo.toml
-          cd src-tauri && cargo update -p ripcut
-          cd "$GITHUB_WORKSPACE"
-          # test BEFORE committing: after a commit the tree always matches
-          # HEAD, and the old post-commit test turned every failed push
-          # into a silent "already match" exit
-          if git diff --quiet; then
-            echo "version modules already match $TAG"
-            scripts/verify-main-version.sh "$VERSION"
-            exit 0
-          fi
-          git config user.name "ripcut-release-bot"
-          git config user.email "noreply@users.noreply.github.com"
-          git add -A
-          git commit -m "chore: sync version modules to $TAG [skip release-tag]" --no-verify
-
-          if ! git push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main 2>push-err.log; then
-            # a rejected push means the release-sync App lost its bypass on
-            # the main ruleset (or the PAT fallback lost admin rights): fail
-            # loudly at the release so the identity gets repaired before the
-            # next release — main must never silently fall behind its tags.
-            cat push-err.log
-            exit 1
-          fi
-          echo "version sync pushed directly to main"
-          scripts/verify-main-version.sh "$VERSION"
+          scripts/sync-version-modules.sh
 
   test:
     name: rust tests + selftest
