@@ -51,7 +51,10 @@ Every commit subject is a release input: the pipeline's version job reads
 it from main to decide the version bump, so write it in conventional commit
 form. Squash merges take the PR title as the subject and the PR body as the
 message, so title the PR in conventional commit form and put the change
-summary in the PR body. Commit-message authoring, type selection, and the pre-push dry run
+summary in the PR body. Enable auto-merge on every PR right after opening it
+(`gh pr merge <number> --repo MichielDean/RipCut --squash --auto`) so the PR
+merges as soon as all required checks pass. Commit-message authoring, type
+selection, and the pre-push dry run
 live in `.opencode/skills/conventional-commits/SKILL.md`.
 Load that skill whenever writing or reviewing a commit message in this repo.
 
