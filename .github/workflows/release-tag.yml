@@ -76,8 +76,10 @@ jobs:
         # right after tagging. The push rides the owned release-sync App
         # installation token (no expiry) so it can bypass the main ruleset
         # the way the workflow itself cannot; the admin PAT is the legacy
-        # fallback. Requires a tag; a no-bump push (docs/test/chore/ci/
-        # refactor only) has none.
+        # fallback. A rejected push fails the release loudly so the bypass
+        # identity gets repaired; main must never fall behind its tags.
+        # Requires a tag; a no-bump push (docs/test/chore/ci/refactor
+        # only) has none.
         if: steps.taggate.outputs.skip != 'true' && steps.rc.outputs.new_version != ''
         env:
           GH_TOKEN: ${{ github.token }}
@@ -120,12 +122,10 @@ jobs:
             echo "version sync pushed directly to main"
             exit 0
           fi
-          # the ruleset rejected the push: show why, then land it as a PR
-          # instead. the push identity (release-sync app, or admin PAT)
-          # bypasses the main ruleset; a rejection here means that identity
-          # lost bypass — the log names the exact reason.
+          # a rejected push means the release-sync App lost its bypass on
+          # the main ruleset (or the PAT fallback lost admin rights): fail
+          # loudly at the release so the identity gets repaired before the
+          # next release — main must never silently fall behind its tags.
           cat push-err.log
-          git push -f "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/sync/$TAG"
-          GH_TOKEN="$PUSH_TOKEN" gh pr create --head "sync/$TAG" --title "chore: sync version modules to $TAG [skip release-tag]" --body "automated version-module sync for $TAG" --repo "${GITHUB_REPOSITORY#*/}"
-          GH_TOKEN="$PUSH_TOKEN" gh pr merge "sync/$TAG" --auto --squash --repo "${GITHUB_REPOSITORY#*/}"
+          exit 1
 
