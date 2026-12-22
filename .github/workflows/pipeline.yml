@@ -196,7 +196,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
-      os: macos-26
+      os: macos-latest
       name: macos
       bundles: dmg,app
     secrets: inherit
@@ -230,7 +230,7 @@ jobs:
     uses: ./.github/workflows/e2e.yml
     with:
       e2e_mode: ${{ inputs.e2e_mode || 'core' }}
-      os: macos-26
+      os: macos-latest
       name: macos
     secrets: inherit
 
