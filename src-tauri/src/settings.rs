@@ -90,6 +90,36 @@ pub struct Settings {
     /// do-not-monitor marker convention. Default: the major password
     /// managers (crate::exclusions::default_rules).
     pub exclusions: Vec<ExclusionRule>,
+    /// Remembered settings-window size in logical pixels. Written live as
+    /// the user resizes; restored when the window opens. A value below the
+    /// minimum (an old version, a hand-edited file) is clamped at restore
+    /// and rewritten valid — the file never keeps surfacing a bad size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_size: Option<WindowSize>,
+}
+
+/// One resizable surface's stored size, in logical pixels (the unit that
+/// survives mixed-DPI monitors).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WindowSize {
+    pub width: usize,
+    pub height: usize,
+}
+
+/// The window minimums, byte-for-byte the source of what tauri.conf.json
+/// configures (a test in this module pins the config to these constants).
+pub const MIN_WINDOW_WIDTH: usize = 420;
+pub const MIN_WINDOW_HEIGHT: usize = 360;
+
+impl WindowSize {
+    /// Clamp into the window minimums: a stored value the OS would simply
+    /// refuse re-opens at a valid size instead of ping-ponging.
+    pub fn clamped(self) -> Self {
+        Self {
+            width: self.width.max(MIN_WINDOW_WIDTH),
+            height: self.height.max(MIN_WINDOW_HEIGHT),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -111,6 +141,7 @@ impl Default for Settings {
             start_minimized: true,
             move_pasted_to_top: true,
             exclusions: crate::exclusions::default_rules(),
+            window_size: None,
         }
     }
 }
@@ -266,7 +297,7 @@ pub fn parse_hotkey(desc: &str) -> Option<Shortcut> {
 /// a toggle or limit on change, exclusions on saving a rule row), so apply
 /// is all-or-nothing per change — validate, persist, publish, effect, or
 /// nothing changes.
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Debug)]
 #[serde(tag = "field", content = "value", rename_all = "snake_case")]
 pub enum FieldPatch {
     Hotkey(String),
@@ -277,6 +308,12 @@ pub enum FieldPatch {
     StartMinimized(bool),
     MovePastedToTop(bool),
     Exclusions(Vec<ExclusionRule>),
+    /// The settings window's remembered size. The window itself is the live
+    /// consumer: the resize handler at the window applies settle values with
+    /// a debounce, and the window's build restores from the cell. The
+    /// window minimums are compiled here, so validation clamps instead of
+    /// rejecting — a below-min size re-opens valid and the file rewrites.
+    WindowSize(WindowSize),
 }
 
 /// An apply-time side effect the settings module cannot perform itself.
@@ -436,6 +473,9 @@ fn commit(updated: &mut Settings, patch: FieldPatch) -> Result<Option<EffectKind
                 }
             }
             updated.exclusions = exclusions;
+        }
+        FieldPatch::WindowSize(size) => {
+            updated.window_size = Some(size.clamped());
         }
     }
     Ok(match (hotkey_change, limit) {
@@ -710,6 +750,17 @@ fn reregister_hotkeys(app: &tauri::AppHandle, hotkeys: &HotkeySet) -> Result<(),
 /// history-limit push into the store side.
 struct TauriEffects<'a> {
     app: &'a tauri::AppHandle,
+}
+
+/// Effect-free adapter: for patches whose committed field carries no OS or
+/// store side effect (window geometry), including the startup self-heal
+/// reapply that runs before any effect-capable machinery is wired.
+pub struct NoEffects;
+
+impl ApplyEffects for NoEffects {
+    fn effect(&mut self, _effect: &Effect) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 impl ApplyEffects for TauriEffects<'_> {
@@ -1046,6 +1097,10 @@ mod tests {
             start_minimized: true,
             move_pasted_to_top: true,
             exclusions: vec![ExclusionRule::scoped("secret-[0-9]+", Some("Vault"))],
+            window_size: Some(WindowSize {
+                width: 700,
+                height: 600,
+            }),
         };
         settings.save(&path).unwrap();
         let loaded = Settings::load(&path);
@@ -1066,6 +1121,75 @@ mod tests {
         assert_eq!(loaded.hotkey, "Ctrl+Shift+V");
         assert!(!loaded.start_minimized);
         assert!(!loaded.move_pasted_to_top);
+    }
+
+    #[test]
+    fn window_size_applies_clamped_and_persists() {
+        let mut effects = RecordingEffects::default();
+        let (cell, _rules, path) = test_apply(
+            "window-size-clamp",
+            FieldPatch::WindowSize(WindowSize {
+                width: 100,
+                height: 50,
+            }),
+            &mut effects,
+        );
+        // below-min input self-heals to the minimums: the live value and
+        // the file both carry the valid size
+        assert_eq!(
+            cell.with(|s| s.window_size),
+            Some(WindowSize {
+                width: MIN_WINDOW_WIDTH,
+                height: MIN_WINDOW_HEIGHT,
+            })
+        );
+        assert_eq!(
+            Settings::load(&path).window_size,
+            Some(WindowSize {
+                width: MIN_WINDOW_WIDTH,
+                height: MIN_WINDOW_HEIGHT,
+            })
+        );
+    }
+
+    #[test]
+    fn window_size_wire_tag_is_snake_case_object() {
+        let json = serde_json::json!({
+            "field": "window_size",
+            "value": { "width": 700, "height": 600 }
+        });
+        let patch: FieldPatch = serde_json::from_value(json).expect("wire patch parses");
+        assert_eq!(
+            patch,
+            FieldPatch::WindowSize(WindowSize {
+                width: 700,
+                height: 600
+            })
+        );
+    }
+
+    /// The minimums live here as the compiled source; tauri.conf.json's
+    /// minWidth/minHeight must stay byte-equal to them, so the window the
+    /// OS enforces never disagrees with the values the seam validates.
+    #[test]
+    fn window_minimums_match_tauri_config() {
+        let manifest = env!("CARGO_MANIFEST_DIR");
+        let text =
+            std::fs::read_to_string(format!("{manifest}/tauri.conf.json"))
+                .expect("tauri.conf.json readable");
+        let config: serde_json::Value =
+            serde_json::from_str(&text).expect("config parses");
+        let window = config["app"]["windows"]
+            .as_array()
+            .expect("windows list")
+            .iter()
+            .find(|w| w["label"] == "settings")
+            .expect("settings window configured");
+        assert_eq!(window["minWidth"], serde_json::json!(MIN_WINDOW_WIDTH as u32));
+        assert_eq!(
+            window["minHeight"],
+            serde_json::json!(MIN_WINDOW_HEIGHT as u32)
+        );
     }
 }
 

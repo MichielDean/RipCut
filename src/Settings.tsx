@@ -1,86 +1,24 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { commands } from "./commands";
 import HotkeyInput from "./HotkeyInput";
+import {
+  Draft,
+  FieldPatchTag,
+  commitNumber,
+  mergeApplied,
+} from "./settingsFields";
+import { useSingleFlight } from "./useSingleFlight";
+import type { ExclusionRuleInput, FieldValue, SettingsSnapshot } from "./settingsFields";
 
-// The user-resized settings window size is remembered in localStorage and
-// re-applied on open, so the window opens the way the user left it. The
-// tauri.conf.json entry stays the size for first launch, and
-// SETTINGS_MIN_SIZE mirrors the config's minWidth/minHeight (drift between
-// the two is caught by the pinned sync test in Settings.test.tsx).
-const SETTINGS_SIZE_KEY = "ripcut.settings.size";
-const SETTINGS_MIN_SIZE = { width: 420, height: 360 };
+export type {
+  Draft,
+  ExclusionRuleInput,
+  FieldPatchTag,
+  FieldValue,
+  SettingsSnapshot as Settings,
+} from "./settingsFields";
 
-// Reads and validates a remembered logical size: finite numbers clamped
-// into the window's minimum (rejecting, e.g. `Infinity`), or null when
-// nothing usable is stored.
-export function readStoredSize(raw: string | null): {
-  width: number;
-  height: number;
-} | null {
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    if (
-      typeof parsed?.width !== "number" ||
-      typeof parsed?.height !== "number" ||
-      !Number.isFinite(parsed.width) ||
-      !Number.isFinite(parsed.height)
-    ) {
-      return null;
-    }
-    return {
-      width: Math.max(SETTINGS_MIN_SIZE.width, parsed.width),
-      height: Math.max(SETTINGS_MIN_SIZE.height, parsed.height),
-    };
-  } catch {
-    return null;
-  }
-}
-
-interface ExclusionRuleInput {
-  pattern: string;
-  process?: string | null;
-}
-
-interface Settings {
-  hotkey: string;
-  hotkey_prev: string;
-  hotkey_next: string;
-  history_limit: number;
-  cancel_key: string;
-  start_minimized: boolean;
-  move_pasted_to_top: boolean;
-  exclusions: ExclusionRuleInput[];
-}
-
-// The draft mirrors the settings fields (snake_case on both sides), so no
-// field-by-field conversion runs between load and save.
-interface Draft {
-  hotkey: string;
-  hotkey_prev: string;
-  hotkey_next: string;
-  history_limit: number;
-  cancel_key: string;
-  start_minimized: boolean;
-  move_pasted_to_top: boolean;
-  exclusionsText: string;
-}
-
-// Field names of the backend FieldPatch enum; the wire shape of the patch
-// is `{ field, value }` — see FieldPatch in settings.rs.
-type FieldPatchTag =
-  | "hotkey"
-  | "hotkey_prev"
-  | "hotkey_next"
-  | "history_limit"
-  | "cancel_key"
-  | "start_minimized"
-  | "move_pasted_to_top"
-  | "exclusions";
-
-type FieldValue = string | number | boolean | ExclusionRuleInput[];
 
 // The three hotkey rows differ only in label and settings field.
 const HOTKEY_ROWS: Array<[string, "hotkey" | "hotkey_prev" | "hotkey_next"]> = [
@@ -145,20 +83,18 @@ export default function SettingsPage() {
     cancel_key: "escape",
     exclusionsText: "",
   });
-  // last committed history depth: the blur handler restores this when the
-  // field is left cleared or out of range, rather than applying 0
-  // (backend clamps to 1, wiping the user's history)
-  const historyCommitted = useRef(100);
   const [status, setStatus] = useState("");
   const [updateStatus, setUpdateStatus] = useState("");
-  // Reject overlapping update checks: two racing check/install chains
-  // would clobber each other's status and restart the app mid-check.
-  const [updatePending, setUpdatePending] = useState(false);
   // Launch-at-login is an OS-level registration, not a settings.json field:
   // it loads from and writes to the OS directly (applies immediately, no
   // Save needed), and the state tracks what the OS reports back.
   const [autostart, setAutostart] = useState<boolean | null>(null);
-  const [autostartPending, setAutostartPending] = useState(false);
+  const [autostartInFlight, runAutostart] = useSingleFlight();
+  const [updateInFlight, runUpdate] = useSingleFlight();
+  // last committed history depth: the blur commit protocol (commitNumber)
+  // restores this when the field is left unusable, rather than committing
+  // a value that would silently wipe history
+  const historyCommitted = useRef(100);
 
   useEffect(() => {
     document.body.classList.add("settings-open");
@@ -166,66 +102,7 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
-    // Remember the window size the user sets: each resize persists it to
-    // localStorage, and the next app launch restores it while the window
-    // is still hidden (the webview mounts once at launch; restore runs at
-    // that moment, before the first open). Sizes come back as physical
-    // pixels for the resize listener, so they are divided by the live
-    // scale factor into logical pixels — the ±1 px drift from rounding
-    // across scale changes is harmless (logical px is the right unit to
-    // store; physical px breaks across mixed-DPI monitors).
-    const win = getCurrentWindow();
-    let disposed = false;
-    let restoring = false;
-    const saved = readStoredSize(localStorage.getItem(SETTINGS_SIZE_KEY));
-    if (saved) {
-      restoring = true;
-      win
-        .setSize(new LogicalSize(saved.width, saved.height))
-        .catch((error: unknown) => {
-          // keep the console trail: a restore failure must surface instead
-          // of silently reopening at the config default forever
-          console.warn("failed to restore settings window size", error);
-          localStorage.removeItem(SETTINGS_SIZE_KEY);
-        })
-        .finally(() => {
-          restoring = false;
-        });
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const unlisten = win.onResized(({ payload }) => {
-      // Debounce: a drag fires a resize burst, keep only the settled one.
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        // the restore's own setSize also emits a resize: skip the echo
-        // write, only drags after the restore settled are persisted
-        if (disposed || restoring) return;
-        void win
-          .scaleFactor()
-          .then((scale) => {
-            if (disposed) return;
-            localStorage.setItem(
-              SETTINGS_SIZE_KEY,
-              JSON.stringify({
-                width: Math.round(payload.width / scale),
-                height: Math.round(payload.height / scale),
-              }),
-            );
-          })
-          .catch((error: unknown) => {
-            console.warn("failed to persist settings window size", error);
-          });
-      }, 250);
-    });
-    return () => {
-      disposed = true;
-      if (timer) clearTimeout(timer);
-      void unlisten.then((fn) => fn());
-    };
-  }, []);
-
-  useEffect(() => {
-    invoke<Settings>(commands.getSettings)
+    invoke<SettingsSnapshot>(commands.getSettings)
       .then(({ exclusions, ...loaded }) => {
         historyCommitted.current = loaded.history_limit;
         setDraft({
@@ -249,73 +126,58 @@ export default function SettingsPage() {
       );
   }, []);
 
-  const toggleAutostart = async (enabled: boolean) => {
-    // Reject overlapping toggles: the last-resolved write would otherwise
-    // beat the last user intent.
-    if (autostartPending) {
-      return;
-    }
-    setAutostartPending(true);
-    try {
-      const actual = await invoke<boolean>(commands.setAutostart, { enabled });
-      setAutostart(actual);
-      if (actual !== enabled) {
-        setStatus("launch-at-login state did not stick");
+  const toggleAutostart = (enabled: boolean) =>
+    runAutostart(async () => {
+      try {
+        const actual = await invoke<boolean>(commands.setAutostart, { enabled });
+        setAutostart(actual);
+        if (actual !== enabled) {
+          setStatus("launch-at-login state did not stick");
+        }
+      } catch (error) {
+        setAutostart(!enabled);
+        setStatus(`launch-at-login change failed: ${String(error)}`);
       }
-    } catch (error) {
-      setAutostart(!enabled);
-      setStatus(`launch-at-login change failed: ${String(error)}`);
-    } finally {
-      setAutostartPending(false);
-    }
-  };
+    });
 
-  const checkUpdate = async () => {
-    if (updatePending) {
-      return;
-    }
-    setUpdatePending(true);
-    setUpdateStatus("Checking for updates…");
-    try {
-      const version = await invoke<string>(commands.checkUpdate);
-      if (version) {
-        setUpdateStatus(
-          `Version ${version} available — installing now. The app will restart.`,
-        );
-        await invoke(commands.installUpdate);
-      } else {
-        setUpdateStatus("RipCut is up to date.");
+  const checkUpdate = () =>
+    runUpdate(async () => {
+      setUpdateStatus("Checking for updates…");
+      try {
+        const version = await invoke<string>(commands.checkUpdate);
+        if (version) {
+          setUpdateStatus(
+            `Version ${version} available — installing now. The app will restart.`,
+          );
+          await invoke(commands.installUpdate);
+        } else {
+          setUpdateStatus("RipCut is up to date.");
+        }
+      } catch (error) {
+        setUpdateStatus(`Update check failed: ${String(error)}`);
       }
-    } catch (error) {
-      setUpdateStatus(`Update check failed: ${String(error)}`);
-    } finally {
-      setUpdatePending(false);
-    }
-  };
+    });
 
   // One field applies when its value is complete: the change is all-or-
   // nothing on the backend (validate, effect, persist, publish), and the
   // error surfaces in the status line while the visible value snaps back
   // by re-fetching — nothing went live, so the UI must not keep it. The
   // exclusions text the user is editing survives snap-back so they can
-  // fix the flagged pattern against the last-applied rules.
+  // fix the flagged pattern against the last-applied rules. How the applied
+  // value folds into the draft is the registry's rule (settingsFields.ts),
+  // not this page's.
   const applyField = async (field: FieldPatchTag, value: FieldValue) => {
     try {
-      const updated = await invoke<Settings>(commands.updateSettings, {
+      const updated = await invoke<SettingsSnapshot>(commands.updateSettings, {
         patch: { field, value },
       });
-      // Merge only the applied field: with two applies in flight, a stale
+      // Merge only the applied field — with two applies in flight, a stale
       // full-snapshot response would clobber the field the other just set.
-      setDraft((d) => {
-        if (field === "exclusions") return d;
-        if (field === "cancel_key") return { ...d, cancel_key: updated.cancel_key };
-        if (field === "history_limit") return { ...d, history_limit: updated.history_limit };
-        return { ...d, [field]: value };
-      });
+      setDraft((d) => ({ ...d, ...mergeApplied(field, value, updated) }));
       setStatus("");
     } catch (error) {
       setStatus(String(error));
-      invoke<Settings>(commands.getSettings)
+      invoke<SettingsSnapshot>(commands.getSettings)
         .then(({ exclusions, ...loaded }) =>
           setDraft((d) => ({
             ...loaded,
@@ -337,7 +199,7 @@ export default function SettingsPage() {
           {label} <span className="hint">(applies immediately)</span>
           <HotkeyInput
             label={label}
-            value={draft[field]}
+            value={draft[field] as string}
             onCommit={(v) => {
               setDraft((d) => ({ ...d, [field]: v }));
               void applyField(field, v);
@@ -350,31 +212,26 @@ export default function SettingsPage() {
         History depth
         <input
           type="number"
-          min={10}
-          max={1000}
-          // The input value comes from draft.history_limit, falling back
-          // to empty while the field is cleared mid-edit (a NaN draft).
-          // The draft keeps the last committed value while the user
-          // edits: a controlled guard that rejects out-of-range
-          // intermediates deadlocks typing (the React restore collapses
-          // the selection, so select-all + retype rebuilds the old
-          // number). The clamp to 10..1000 happens on blur where the
-          // value applies; a cleared or out-of-range field restores the
-          // previous value instead of applying 0, which the backend
-          // clamps to 1 and would wipe the user's history.
+          // The input value falls back to empty while the field is cleared
+          // mid-edit (a NaN draft). The draft keeps the last committed
+          // value while the user edits: a controlled guard that rejects
+          // out-of-range keystrokes deadlocks typing (the React restore
+          // collapses the selection). The blur protocol in
+          // commitNumber decides what commits; the backend is the sole
+          // range authority.
           value={draft.history_limit || ""}
           onChange={(e) => {
             const n = Number(e.target.value);
             setDraft((d) => ({ ...d, history_limit: e.target.value === "" ? NaN : n }));
           }}
           onBlur={(e) => {
-            const n = Number(e.target.value);
-            const clamped = Number.isNaN(n) || n < 10 || n > 1000
-              ? historyCommitted.current
-              : n;
-            historyCommitted.current = clamped;
-            setDraft((d) => ({ ...d, history_limit: clamped }));
-            void applyField("history_limit", clamped);
+            const { draft: nextDraft, value } = commitNumber(
+              e.target.value,
+              historyCommitted.current,
+            );
+            historyCommitted.current = nextDraft;
+            setDraft((d) => ({ ...d, history_limit: nextDraft }));
+            if (value !== null) void applyField("history_limit", value);
           }}
         />
       </label>
@@ -399,7 +256,7 @@ export default function SettingsPage() {
         <label className="check" key={field}>
           <input
             type="checkbox"
-            checked={draft[field]}
+            checked={Boolean(draft[field])}
             onChange={(e) => {
               const v = e.target.checked;
               setDraft((d) => ({ ...d, [field]: v }));
@@ -413,7 +270,7 @@ export default function SettingsPage() {
       <label className="check">
         <input
           type="checkbox"
-          disabled={autostart === null || autostartPending}
+          disabled={autostart === null || autostartInFlight}
           checked={autostart === true}
           onChange={(e) => toggleAutostart(e.target.checked)}
         />
@@ -447,7 +304,7 @@ export default function SettingsPage() {
 
       </div>
       <div className="actions">
-        <button onClick={checkUpdate}>Check for updates</button>
+        <button disabled={updateInFlight} onClick={checkUpdate}>Check for updates</button>
         {updateStatus && <div className="status">{updateStatus}</div>}
         {status && <div className="status">{status}</div>}
       </div>
