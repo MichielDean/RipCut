@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Rewrite main's version modules to the release tag's version and push the
+# sync commit. Called by pipeline.yml's version job right after the vX tag
+# is created. Failure handling is git-native: set -e fails on any rewrite
+# error, every version write is asserted before it can be committed, and a
+# rejected push fails loudly (main must never silently fall behind its
+# tags — see #119).
+#
+# Required env: PUSH_TOKEN (push identity with bypass on the main ruleset:
+# the release-sync GitHub App installation token), VERSION, TAG.
+# GITHUB_REPOSITORY comes from Actions; REPOSITORY overrides it for local
+# runs.
+set -euo pipefail
+
+for var in PUSH_TOKEN VERSION TAG; do
+  [[ -n "${!var:-}" ]] || { echo "error: $var is not set"; exit 1; }
+done
+REPOSITORY="${REPOSITORY:-${GITHUB_REPOSITORY:?no repository context}}"
+REMOTE="https://x-access-token:${PUSH_TOKEN}@github.com/${REPOSITORY}.git"
+
+# assert_versions <value> — fail loudly when a version module does not
+# hold <value>. with the index argument, asserts the staged content so an
+# interpolation bug in the rewrite can never become a pushed commit.
+assert_versions() {
+  local value="$1"
+  for file in package.json src-tauri/tauri.conf.json; do
+    local got
+    got=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['version'])" "$file")
+    [[ "$got" == "$value" ]] || { echo "error: $file holds '$got', expected '$value'"; exit 1; }
+  done
+  local cargo
+  cargo=$(grep -m1 '^version = ' src-tauri/Cargo.toml | grep -o '[0-9][0-9.]*')
+  [[ "$cargo" == "$value" ]] || { echo "error: src-tauri/Cargo.toml holds '$cargo', expected '$value'"; exit 1; }
+  echo "version modules verified at $value (tree + index)"
+}
+
+python3 -c "
+import json
+for path in ('package.json', 'src-tauri/tauri.conf.json'):
+    doc = json.load(open(path))
+    doc['version'] = '$VERSION'
+    json.dump(doc, open(path, 'w'), indent=2)
+    open(path, 'a').write('\n')
+"
+sed -i 's/^version = ".*"$/version = "'"$VERSION"'"/' src-tauri/Cargo.toml
+(cd src-tauri && cargo update -p ripcut >/dev/null)
+assert_versions "$VERSION"
+
+git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+# verify the exact bytes git is about to commit, not the working tree
+for file in package.json src-tauri/tauri.conf.json; do
+  got=$(git show ":$file" | python3 -c "import json,sys; print(json.load(sys.stdin)['version'])")
+  [[ "$got" == "$VERSION" ]] || { echo "error: staged $file holds '$got', expected '$VERSION'"; exit 1; }
+done
+staged_cargo=$(git show ":src-tauri/Cargo.toml" | grep -m1 '^version = ' | grep -o '[0-9][0-9.]*')
+[[ "$staged_cargo" == "$VERSION" ]] || { echo "error: staged src-tauri/Cargo.toml holds '$staged_cargo', expected '$VERSION'"; exit 1; }
+
+# modules already hold the tagged version (a sync commit landed early, or
+# a concurrent run got there first): nothing to push
+if git diff --cached --quiet; then
+  echo "version modules already match $TAG"
+  exit 0
+fi
+
+git config user.name "ripcut-release-bot"
+git config user.email "noreply@users.noreply.github.com"
+git commit -m "chore: sync version modules to $TAG [skip release-tag]" --no-verify
+
+if ! git push "$REMOTE" HEAD:main 2>push-err.log; then
+  # a rejected push means the release-sync App lost its bypass on the main
+  # ruleset (or the PAT fallback lost admin rights): fail loudly at the
+  # release so the identity gets repaired before the next release
+  cat push-err.log
+  exit 1
+fi
+echo "version sync pushed directly to main"
