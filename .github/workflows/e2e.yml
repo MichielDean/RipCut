@@ -38,8 +38,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
+          sudo apt-get update -qq -o Acquire::Retries=10
+          sudo apt-get install -y -qq -o Acquire::Retries=10 xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
           chmod +x src-tauri/target/release/ripcut
       - name: run full-chain e2e (linux)
         if: runner.os == 'Linux'
