@@ -28,4 +28,6 @@
 
 - **Settings** — the persisted user preferences (hotkeys, history limit, cancel key, exclusions, and similar). A change applies live: every consumer observes the new value on its next read, without a restart.
 
+- **Window geometry** — the remembered size of a resizable window. It is a Settings value like any other: written as the user sizes the window, restored when the window next opens, and if what is stored cannot be honored, it is repaired to a valid size.
+
 - **Hotkey** — the structured form of a configurable trigger description: its modifiers (a closed set: ctrl, cmd, shift, alt) plus its key. Descriptions are parsed once into the Hotkey; every consumer (chord-release policy, shortcut registration, compositor binding) reads the same parse.

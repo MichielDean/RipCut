@@ -1,6 +1,10 @@
 # dependencies
 node_modules/
 
+# artifacts from running the wrong package manager alongside npm (package-lock.json is canonical)
+yarn.lock
+pnpm-lock.yaml
+
 # build
 dist/
 src-tauri/target/
