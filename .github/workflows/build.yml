@@ -9,6 +9,10 @@ name: build (reusable)
 on:
   workflow_call:
     inputs:
+      heavy:
+        description: "'false' on a docs-only PR: the named job skips (still reported, so the ruleset sees its context)"
+        type: string
+        default: ''
       tag:
         description: release tag (vX) this run releases; empty otherwise
         type: string
@@ -28,6 +32,8 @@ on:
 
 jobs:
   build:
+    # skipped (skipped satisfies the ruleset) on a docs-only PR
+    if: inputs.heavy != 'false'
     name: build + sign (${{ inputs.name }})
     timeout-minutes: 40
     runs-on: ${{ inputs.os }}

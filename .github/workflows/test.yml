@@ -3,9 +3,16 @@ name: test (reusable)
 
 on:
   workflow_call:
+    inputs:
+      heavy:
+        description: "'false' on a docs-only PR: the named job skips (still reported, so the ruleset sees its context)"
+        type: string
+        default: ''
 
 jobs:
   test:
+    # skipped (skipped satisfies the ruleset) on a docs-only PR
+    if: inputs.heavy != 'false'
     name: rust tests + selftest
     timeout-minutes: 15
     runs-on: ubuntu-latest

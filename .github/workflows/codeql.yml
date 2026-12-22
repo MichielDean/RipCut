@@ -1,0 +1,61 @@
+# CodeQL security scanning, owned in-repo so docs-only PRs can skip it.
+# The GitHub default setup (dynamic/github-code-scanning) cannot be
+# path-conditioned; this workflow replaces it and consumes the same
+# reusable classify.yml as pipeline.yml, so a docs-only PR runs
+# classification only. CodeQL checks are not in the main ruleset, so a
+# skipped analysis never blocks a merge — the gate exists to save ~10
+# minutes of rust analysis on README-scale changes.
+# Weekly schedule keeps the security scanning alive on main when PRs are
+# quiet; pushes to main re-scan merged content as it lands.
+name: codeql
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 3 * * 1'
+
+permissions:
+  contents: read
+  security-events: write
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  classify:
+    uses: ./.github/workflows/classify.yml
+
+  analyze:
+    name: analyze
+    needs: [classify]
+    # docs-only PRs skip (heavy != 'false' passes through as '' / 'true' elsewhere)
+    if: >-
+      ${{ github.event_name != 'pull_request' || needs.classify.outputs.heavy != 'false' }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build: ''
+          - language: javascript-typescript
+            build: ''
+          - language: python
+            build: ''
+          - language: rust
+            build: cd src-tauri && cargo generate-lockfile
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: ${{ matrix.language }}
+      - name: build (rust)
+        if: matrix.build != ''
+        run: ${{ matrix.build }}
+      - uses: github/codeql-action/analyze@v3
+        with:
+          category: '/language:${{ matrix.language }}'
