@@ -1,36 +1,38 @@
-# Reusable: full-chain e2e across linux/windows/macos against the built
-# binaries. Called by pipeline.yml; kept as its own file so the
-# approval-gated promote can depend on it as a pipeline job.
+# Reusable: full-chain e2e for one OS against the built binaries.
+# Called by pipeline.yml once per OS (three separate caller jobs, each
+# needing only its own build) so e2e pipelining works per OS. Kept as
+# its own file shape so the approval-gated promote can depend on the
+# e2e caller jobs in pipeline.yml.
 name: e2e (reusable)
 
 on:
   workflow_call:
     inputs:
       e2e_mode:
-        description: mac/linux e2e gate (windows always runs the full chain)
+        description: mac e2e gate (linux/windows always run the full chain)
         type: string
         default: core
+      os:
+        description: runner os that runs this e2e
+        type: string
+        required: true
+      name:
+        description: short OS label used in check names and artifact names
+        type: string
+        required: true
 
 jobs:
   e2e:
-    name: e2e (${{ matrix.name }})
+    # the job name is just the OS label so the check context reads
+    # "e2e / linux|macos|windows" (branch protection requires these)
+    name: ${{ inputs.name }}
     timeout-minutes: 60
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            name: linux
-          - os: windows-latest
-            name: windows
-          - os: macos-15-intel
-            name: macos
+    runs-on: ${{ inputs.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
-          name: bin-${{ matrix.name }}
+          name: bin-${{ inputs.name }}
           path: src-tauri/target/release
       - name: runtime deps (linux - display, injection, clipboard, window manager)
         if: runner.os == 'Linux'
@@ -69,7 +71,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: e2e-${{ matrix.name }}
+          name: e2e-${{ inputs.name }}
           path: |
             e2e-out/e2e-result.json
             e2e-out/*.png
