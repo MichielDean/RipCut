@@ -18,8 +18,8 @@ troubling when revisited:
 - the store-file lifecycle (park, migrate, sidecar, notices) was split
   between two modules, with the corrupt-branch duplicated.
 
-The alternatives considered: matching Flycut (plaintext plist, optional
-wipe-on-quit), and session-only history (nothing on disk, no key at all). Both
+The alternatives considered: an upstream-manager-style plaintext plist
+(optional wipe-on-quit), and session-only history (nothing on disk, no key at all). Both
 put every captured password and token readable on disk, or lose all history
 across a restart.
 
@@ -45,8 +45,8 @@ mid-run), an explicit external key (`RIPCUT_STORE_KEY`) for harnesses and
 tests, and fakes in tests. The old global key cache and force hooks are
 deleted, not replaced.
 
-A session-only mode (memory-only key, nothing durable) would follow Flycut's
-wipe-on-quit level-0 mode; it is deliberately unbuilt — the module's adapter
+A session-only mode (memory-only key, nothing durable), the wipe-on-quit
+level-0 mode; it is deliberately unbuilt — the module's adapter
 seam keeps that path open without changes to the round trip.
 
 ## Consequences

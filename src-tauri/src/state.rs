@@ -231,7 +231,7 @@ impl AppState {
         self.images.set_dir(images_dir);
     }
 
-    /// Clear the main history store (favorites stay, like Flycut).
+    /// Clear the main history store (favorites stay).
     pub fn clear_history(&self) {
         self.remove_all(Store::History);
     }

@@ -279,10 +279,12 @@ impl Core {
                 self.armed = false;
                 vec![Action::RequestPaste, Action::HideBezel]
             }
-            Key::Left => vec![Action::StepBack],
-            Key::Up => vec![Action::StepBack],
-            Key::Right => vec![Action::StepForward],
-            Key::Down => vec![Action::StepForward],
+            // The walk mapping: Right/Down goes backward (older), Left/Up
+            // goes forward (newer).
+            Key::Right => vec![Action::StepBack],
+            Key::Down => vec![Action::StepBack],
+            Key::Left => vec![Action::StepForward],
+            Key::Up => vec![Action::StepForward],
             Key::Backspace => {
                 if ev.searching {
                     vec![Action::PopSearch]
@@ -507,9 +509,10 @@ mod tests {
     #[test]
     fn arrows_and_digits() {
         let mut c = core();
-        assert_eq!(c.key(press(Key::Right, true, false)), vec![A::StepForward]);
-        assert_eq!(c.key(press(Key::Up, true, false)), vec![A::StepBack]);
-        assert_eq!(c.key(press(Key::Down, true, false)), vec![A::StepForward]);
+        assert_eq!(c.key(press(Key::Left, true, false)), vec![A::StepForward]);
+        assert_eq!(c.key(press(Key::Right, true, false)), vec![A::StepBack]);
+        assert_eq!(c.key(press(Key::Up, true, false)), vec![A::StepForward]);
+        assert_eq!(c.key(press(Key::Down, true, false)), vec![A::StepBack]);
         assert_eq!(c.key(press(Key::Digit(3), true, false)), vec![A::Jump(3)]);
         assert_eq!(
             c.key(press(Key::Digit(3), true, true)),

@@ -2,8 +2,7 @@
 """Hardware-equivalent key injection for the mac e2e driver.
 
 Every event is a raw CGEvent posted at kCGHIDEventTap from the combined
-session state — the exact recipe Flycut's fakeCommandV has shipped for 15
-years. Unlike System Events' keystroke/key code, these events activate
+session state. Unlike System Events' keystroke/key code, these events activate
 nothing: the "user app" (the mirror target) stays active and frontmost for
 the whole run, so the paste address is trivial and the app's own CGEventTap
 sees every beat the way it would see hardware.
@@ -34,7 +33,7 @@ kCGEventSourceStateCombinedSessionState = 1
 kCGHIDEventTap = 0
 kCGEventFlagMaskCommand = 0x00100000
 # NX_DEVICELCMDKEYMASK: some apps want the device-level left-command bit
-# set for one of the command keys (Flycut fakeKey comment)
+# set for one of the command keys
 kCGEventFlagMaskCommandDevice = 0x000008
 kCGEventFlagMaskShift = 0x00020000
 

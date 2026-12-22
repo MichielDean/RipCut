@@ -119,15 +119,14 @@ pub fn current_platform() -> &'static str {
     }
 }
 
-/// The mac paste-back injection, lifted from the Flycut/Jumpcut recipe that
-/// has delivered Cmd+V into real apps for 15 years (AppController.m
-/// fakeCommandV): a raw CGEvent from the combined-session state, posted at
+/// The mac paste-back injection: a raw CGEvent from the combined-session
+/// state, posted at
 /// the HID tap with the logical command flag AND the device-level
 /// left-command bit (0x08) some apps require to treat a synthetic chord as
 /// real hardware. enigo posts the logical flag only, and its paste
 /// verified dead in every mac e2e run (pasting Ok(()) yet no delivery).
 #[cfg(target_os = "macos")]
-pub fn flycut_paste(target_pid: Option<i32>) -> Result<(), String> {
+pub fn mac_paste_back(target_pid: Option<i32>) -> Result<(), String> {
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 
@@ -142,7 +141,7 @@ pub fn flycut_paste(target_pid: Option<i32>) -> Result<(), String> {
     )
     .map_err(|_| "cmd+v keydown event failed".to_string())?;
     // kCGEventFlagMaskCommand | NX_DEVICELCMDKEYMASK: some apps want the
-    // device bit set for one of the command keys (Flycut fakeKey comment)
+    // device bit set for one of the command keys
     down.set_flags(CGEventFlags::CGEventFlagCommand | CGEventFlags::from_bits_retain(0x000008));
     match target_pid {
         // The accessibility (Apple Event) dispatch is the only channel that

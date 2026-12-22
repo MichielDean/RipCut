@@ -188,7 +188,7 @@ fn write_rich_clipboard(text: &str, html: &str) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn simulate_paste() -> Result<(), String> {
-    // Flycut model: the paste goes to whatever app the window server hands
+    // The paste goes to whatever app the window server hands
     // focus to after the app hides itself -- no remembered snapshot: on CI
     // runners an invisible session re-activates itself every few hundred
     // ms, and racing a snapshot against it flips the paste address
@@ -251,5 +251,5 @@ fn simulate_paste() -> Result<(), String> {
             }
         }
     }
-    crate::platform::flycut_paste(handoff)
+    crate::platform::mac_paste_back(handoff)
 }
