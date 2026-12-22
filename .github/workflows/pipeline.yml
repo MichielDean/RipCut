@@ -28,6 +28,14 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  # weekly warm-up keeps the rust-cache entries alive: GitHub Actions
+  # caches expire after 7 days without access, and a quiet stretch would
+  # otherwise put every next PR back on a full dependency rebuild. The
+  # scheduled run executes test + build + e2e only: the version job (and
+  # with it the release promote gate) requires a push event, so a
+  # schedule run can never mint a tag or promote artifacts.
+  schedule:
+    - cron: '0 6 * * 1'
   workflow_dispatch:
     inputs:
       e2e_mode:
