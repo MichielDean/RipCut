@@ -85,10 +85,14 @@ pub struct KeyInput {
     pub searching: bool,
 }
 
-/// What a platform shortcut source does to roles while the bezel is visible.
-/// Windows runs the daemon stream as the sole key dispatcher while the bezel
-/// is open, so the plugin shortcut handler must yield (SkipWhenVisible);
-/// the other platforms rely on shortcuts even while visible.
+/// What a platform shortcut source does to roles while the bezel is
+/// visible. Windows runs the daemon stream as the sole key dispatcher
+/// while the bezel is open, so the plugin shortcut handler must yield
+/// (SkipWhenVisible); Linux X11 with the RECORD stream runs the same
+/// model and yields for the same reason. macOS and the stream-less
+/// sessions (Wayland portal, X11 without RECORD) keep Always: the
+/// chord-hold walk is carried by the registered shortcuts there, and
+/// plain bezel keys cross the focused webview.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ShortcutPolicy {
     Always,

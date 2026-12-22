@@ -13,7 +13,7 @@ Scenarios run in a fixed order (same on every OS):
 | # | scenario | assertion source |
 |---|---|---|
 | 1 | capture-text (system copy → app history) | `stores.json` front item |
-| 2 | bezel-open (hotkey opens the overlay) | frontmost/visible-window probe + screenshot |
+| 2 | bezel-open (hotkey opens the overlay) + release-paste (chord release pastes) | frontmost/visible-window probe + screenshot + foreground readback |
 | 3 | walk-prev-paste (step back, paste item 2) | foreground readback |
 | 4 | search-paste (Tab, type, Enter pastes the match) | foreground readback |
 | 5 | paste-back-roundtrip | system clipboard + foreground readback |
@@ -86,16 +86,19 @@ recipe (see the run summary for the CI-confirmed status per OS).
 - The image scenario uses `Clipboard.SetImage` (STA); the app persists
   the captured PNG under `images/`.
 
-## Linux notes
+## Linux notes (X11)
 
-- The bezel takes focus after the chord (focused-bezel model), so bezel keys
-  (Left, Tab, digits, Enter) go exactly once through the webview's own
-  handlers. Walking with Ctrl+Shift still held would double-step (both
-  the global-shortcut plugin and the webview dispatch) — the driver sends
-  plain keys, so counts are exact, and the double-dispatch is documented
-  here as a real-UX finding rather than papered over.
+- Windows parity on X11: the RECORD key stream owns every key and the bezel
+  takes no focus (like Windows). The driver holds Ctrl+Shift through open +
+  walk and the chord release (Ctrl up first) IS the paste — the app's real
+  release-to-paste flow. Search/digit taps chord-held cross the same stream.
 - A Tk window acts as the paste target; select-all and copy go through
-  its own key bindings (`python3-tk`).
+  its own key bindings (`python3-tk`). Keystrokes sent during the hold also
+  land in the focused Tk window (scratch) — readbacks assert ends-with, as
+  on Windows.
+- If the X server lacks the RECORD extension, the app degrades to a
+  QueryKeymap modifier watcher (release-to-paste only) and the focused-bezel
+  webview model returns; the e2e suite needs a RECORD-capable server.
 - The app runs under `dbus-run-session` so the tray/StatusNotifier path
   gets a session bus even on a bare Xvfb.
 
