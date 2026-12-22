@@ -30,7 +30,10 @@ mod storefile;
 mod events;
 mod exclusions;
 mod executor;
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "linux")]
+#[path = "keyhook_linux.rs"]
+mod keyhook;
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 #[path = "keyhook_stub.rs"]
 mod keyhook;
 mod keyrouter;
@@ -669,6 +672,7 @@ fn hide_on_close(window: &tauri::WebviewWindow<tauri::Wry>) {
 fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.center();
+        disable_bezel_keyboard_focus(&window);
     }
 
     // Settings window: hide on close, the app lives in the tray. The
@@ -703,6 +707,28 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
         }
     }
 }
+
+/// X11 bezel focus facts: when the RECORD key stream owns every key while
+/// the bezel is open (Windows parity), the bezel window takes no focus —
+/// neither when mapped nor after a click. A second keyboard focus would
+/// make the webview a double dispatcher for the same physical keys.
+/// Sessions without a stream (Wayland, X11 without RECORD) keep the
+/// focused-bezel webview model.
+#[cfg(target_os = "linux")]
+fn disable_bezel_keyboard_focus(window: &tauri::WebviewWindow<tauri::Wry>) {
+    if !keyhook::bezel_focus_in_webview() {
+        use gtk::prelude::GtkWindowExt as _;
+        match window.gtk_window() {
+            Ok(gtk_window) => {
+                gtk_window.set_focus_on_map(false);
+                gtk_window.set_accept_focus(false);
+            }
+            Err(e) => log::warn!("bezel focus facts unavailable: {e}"),
+        }
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn disable_bezel_keyboard_focus(_window: &tauri::WebviewWindow<tauri::Wry>) {}
 
 /// How long after the last resize event the settled size applies to the
 /// settings store. A drag bursts hundreds of events; one burst is one write.
@@ -862,13 +888,24 @@ pub fn run() {
     let paste_tx: Arc<Mutex<Option<std::sync::mpsc::Sender<()>>>> = Arc::new(Mutex::new(None));
     // Flags replaced by the router core: bezel-visible and paste-arm state
     // live inside keyrouter::Core behind its interface (ADR 0001).
-    let router = RouterCell(Mutex::new(keyrouter::Core::new(
-        true,
-        #[cfg(target_os = "windows")]
-        keyrouter::ShortcutPolicy::SkipWhenVisible,
-        #[cfg(not(target_os = "windows"))]
-        keyrouter::ShortcutPolicy::Always,
-    )));
+    // While the bezel is visible exactly one dispatcher owns keys: Windows
+    // and Linux X11 run the daemon/RECORD key stream with the bezel
+    // unfocused (the stream sees everything; the shortcut source must
+    // yield). On Wayland (no stream) and macOS the focused webview plus
+    // the OS-facing shortcut source carry the chord-hold walk.
+    #[cfg(target_os = "linux")]
+    let shortcut_policy = if keyhook::skip_shortcuts_when_visible() {
+        log::info!("x11 key source: RECORD stream (stream owns bezel keys)");
+        keyrouter::ShortcutPolicy::SkipWhenVisible
+    } else {
+        log::info!("x11 key source: none (focused webview + shortcut model)");
+        keyrouter::ShortcutPolicy::Always
+    };
+    #[cfg(all(target_os = "windows", not(target_os = "linux")))]
+    let shortcut_policy = keyrouter::ShortcutPolicy::SkipWhenVisible;
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    let shortcut_policy = keyrouter::ShortcutPolicy::Always;
+    let router = RouterCell(Mutex::new(keyrouter::Core::new(true, shortcut_policy)));
 
     tauri::Builder::default()
         .manage(router)

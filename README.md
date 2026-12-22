@@ -42,6 +42,7 @@ Tray icon → Settings → **Check for updates**. Or download the latest install
 - **Hold** <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>, **tap** <kbd>V</kbd> → a
   translucent bezel with your latest copy selected.
 - Tap <kbd>V</kbd> again to step back an item.
+- Walk with the arrow keys (or the prev/next chord) while holding the chord.
 - **Let go** → it pastes where you are.
 
 ### Bezel keys
@@ -78,7 +79,13 @@ app config dir (`hotkey` field, e.g. `"Ctrl+Alt+B"`).
 - **macOS:** Accessibility permission enables paste-into-app. Dev builds are
   unsigned; expect Gatekeeper friction.
 - **Windows:** SmartScreen may warn on unsigned installers.
-- **Linux:** X11 is first-class. **Wayland:** shortcuts go through
+- **Linux:** X11 is first-class and runs the full chord flow — the bezel
+  taps and the release-to-paste behave like the other desktops. Keys reach
+  the app through X11's RECORD channel: the chord keeps its global
+  registration and every other key is only observed by the app, never
+  grabbed. On rare servers without the RECORD extension the app falls back
+  to the focused-bezel webview model (release-to-paste still works; the
+  bezel keys go through focus again). **Wayland:** shortcuts go through
   xdg-desktop-portal GlobalShortcuts (GNOME 45+, KDE 6+, wlroots) — first
   launch shows a one-time compositor dialog; the bezel header shows the live
   backend. Paste tries `ydotool` (needs `ydotoold` with uinput access),

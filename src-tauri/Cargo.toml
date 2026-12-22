@@ -78,6 +78,12 @@ windows = { version = "0.62", features = [
 ashpd = { version = "0.14", default-features = false, features = ["global_shortcuts", "async-io"] }
 futures-util = { version = "0.3", default-features = false }
 tokio = { version = "1", default-features = false, features = ["sync", "time"] }
+# X11 key stream: the RECORD extension streams every key press/release
+# (with a QueryKeymap modifier poller as the no-RECORD fallback);
+# (pure-Rust connection: no extra platform libraries beyond X11 sockets).
+x11rb = { version = "0.13", features = ["libc", "record"] }
+# X11 bezel-window focus facts: focus-on-map off (stream parity)
+gtk = { version = "0.19", default-features = false }
 
 [profile.dev]
 # Line tables keep backtraces usable while dropping most debug data: shorter
