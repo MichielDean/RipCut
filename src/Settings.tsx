@@ -18,6 +18,7 @@ export type {
   FieldValue,
   SettingsSnapshot as Settings,
 } from "./settingsFields";
+export { FIELD_PATCH_TAGS } from "./settingsFields";
 
 
 // The three hotkey rows differ only in label and settings field.
@@ -174,6 +175,11 @@ export default function SettingsPage() {
       // Merge only the applied field — with two applies in flight, a stale
       // full-snapshot response would clobber the field the other just set.
       setDraft((d) => ({ ...d, ...mergeApplied(field, value, updated) }));
+      // the committed-depth ref tracks what the backend actually publishes:
+      // its clamp is the truth a later unusable edit restores from
+      if (field === "history_limit") {
+        historyCommitted.current = updated.history_limit;
+      }
       setStatus("");
     } catch (error) {
       setStatus(String(error));

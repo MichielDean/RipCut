@@ -733,10 +733,18 @@ fn attach_window_geometry(app: &tauri::App, window: &tauri::WebviewWindow<tauri:
     // the clamped size is exactly what the seam validates, so a value the
     // file carries below the minimum is applied once and rewritten valid.
     let healed = stored.clamped();
-    let _ = window.set_size(tauri::LogicalSize::new(
-        healed.width as f64,
-        healed.height as f64,
-    ));
+    if window
+        .set_size(tauri::LogicalSize::new(
+            healed.width as f64,
+            healed.height as f64,
+        ))
+        .is_err()
+    {
+        // surface instead of silently reopening at the config default
+        // forever: warn and leave the stored value for the next launch's
+        // retry (the apply below still heals a below-min value)
+        log::warn!("failed to restore settings window size {stored:?}");
+    }
     if healed != stored {
         let path = settings::settings_path(app.handle());
         let mut effects = settings::NoEffects;

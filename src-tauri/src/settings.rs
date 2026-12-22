@@ -94,8 +94,28 @@ pub struct Settings {
     /// the user resizes; restored when the window opens. A value below the
     /// minimum (an old version, a hand-edited file) is clamped at restore
     /// and rewritten valid — the file never keeps surfacing a bad size.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_window_size")]
     pub window_size: Option<WindowSize>,
+}
+
+/// Lenient window-size read: a corrupted or oversized stored value (a
+/// string, a negative or overflowing number like 1e309) loses only the
+/// size, not the settings file — the rest of the user's fields stay
+/// exactly as they wrote them. Valid integers read through unchanged.
+fn lenient_window_size<'de, D>(d: D) -> Result<Option<WindowSize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Option<serde_json::Value> = Option::deserialize(d)?;
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    let width = value.get("width").and_then(|w| w.as_u64());
+    let height = value.get("height").and_then(|h| h.as_u64());
+    Ok(width.zip(height).map(|(w, h)| WindowSize {
+        width: w as usize,
+        height: h as usize,
+    }))
 }
 
 /// One resizable surface's stored size, in logical pixels (the unit that
@@ -1121,6 +1141,29 @@ mod tests {
         assert_eq!(loaded.hotkey, "Ctrl+Shift+V");
         assert!(!loaded.start_minimized);
         assert!(!loaded.move_pasted_to_top);
+    }
+
+    #[test]
+    fn a_poisoned_window_size_loses_only_itself() {
+        // a corrupted value (oversized float, negative, wrong type) must
+        // not take the user's whole settings file down with it: the size
+        // drops out and every other field survives load
+        let text = r#"{
+            "hotkey": "Ctrl+Alt+B",
+            "hotkey_prev": "Ctrl+Shift+Left",
+            "hotkey_next": "Ctrl+Shift+Right",
+            "history_limit": 42,
+            "cancel_key": "escape",
+            "start_minimized": true,
+            "move_pasted_to_top": true,
+            "exclusions": [],
+            "window_size": { "width": "bogus", "height": 1e308 }
+        }"#;
+        let settings: Settings = serde_json::from_str(text).expect("poison drops the size");
+        assert_eq!(settings.window_size, None);
+        assert_eq!(settings.hotkey, "Ctrl+Alt+B");
+        assert_eq!(settings.history_limit, 42);
+        assert_eq!(settings.cancel_key, "escape");
     }
 
     #[test]
