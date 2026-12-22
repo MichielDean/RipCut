@@ -79,8 +79,18 @@ ashpd = { version = "0.14", default-features = false, features = ["global_shortc
 futures-util = { version = "0.3", default-features = false }
 tokio = { version = "1", default-features = false, features = ["sync", "time"] }
 
+[profile.dev]
+# Line tables keep backtraces usable while dropping most debug data: shorter
+# codegen and a much lighter final link in dev builds.
+debug = "line-tables-only"
+[profile.dev.package."*"]
+# Dependencies compile optimized so the running app is not sluggish; our own
+# sources stay at 0/incremental for fast iteration.
+opt-level = 2
+
 [profile.release]
-lto = true
+# Thin LTO: near-fat-LTO runtime performance, substantially faster to build.
+lto = "thin"
 strip = true
 
 [[bin]]
