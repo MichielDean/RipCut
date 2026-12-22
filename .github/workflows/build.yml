@@ -1,6 +1,9 @@
-# Reusable: build + sign one release bundle per OS. Called by
-# pipeline.yml. The tag input stamps the version on release runs; empty
-# (PR and manual-dispatch builds) stamps from src-tauri/tauri.conf.json.
+# Reusable: build + sign one release bundle for one OS. Called by
+# pipeline.yml once per OS (three separate caller jobs) so that each
+# OS's e2e can start as soon as its own build lands, instead of
+# waiting for the slowest of the three. The tag input stamps the
+# version on release runs; empty (PR and manual-dispatch builds)
+# stamps from src-tauri/tauri.conf.json.
 name: build (reusable)
 
 on:
@@ -10,25 +13,24 @@ on:
         description: release tag (vX) this run releases; empty otherwise
         type: string
         default: ''
+      os:
+        description: runner os that builds this bundle
+        type: string
+        required: true
+      name:
+        description: short OS label used in check names and artifact names
+        type: string
+        required: true
+      bundles:
+        description: tauri --bundles list for this OS
+        type: string
+        required: true
 
 jobs:
   build:
-    name: build + sign (${{ matrix.name }})
+    name: build + sign (${{ inputs.name }})
     timeout-minutes: 40
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            name: linux
-            bundles: deb,appimage
-          - os: macos-15-intel
-            name: macos
-            bundles: dmg,app
-          - os: windows-latest
-            name: windows
-            bundles: msi,nsis
+    runs-on: ${{ inputs.os }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,10 +71,10 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run tauri -- build --bundles ${{ matrix.bundles }} --config "$(cat version-override.json)"
+        run: npm run tauri -- build --bundles ${{ inputs.bundles }} --config "$(cat version-override.json)"
       - uses: actions/upload-artifact@v7
         with:
-          name: bin-${{ matrix.name }}
+          name: bin-${{ inputs.name }}
           path: |
             src-tauri/target/release/ripcut*
             src-tauri/target/release/hookdaemon*
@@ -85,6 +87,6 @@ jobs:
           ls -la stage/
       - uses: actions/upload-artifact@v7
         with:
-          name: bundles-${{ matrix.name }}
+          name: bundles-${{ inputs.name }}
           path: stage/
           if-no-files-found: error

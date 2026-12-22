@@ -12,9 +12,14 @@
 #     PR. plain non-release main pushes (and version-sync commits) run
 #     nothing downstream of the version job except update-branches.
 # Stage logic lives in reusable workflows next to this file: test.yml,
-# e2e.yml, build.yml, release.yml (promote + feed verify), and the
-# existing auto-update-branches.yml. e2e stays its own file because the
-# promote gate must depend on it as a caller job.
+# build.yml, e2e.yml, release.yml (promote + feed verify), and the
+# existing auto-update-branches.yml. build and e2e are called once per
+# OS from this file (six caller jobs) so each OS's e2e starts as soon
+# as its own build completes instead of waiting for the slowest build.
+# The caller job names ("build + sign", "e2e") are the first half of
+# the branch-protection required check contexts — do not rename them
+# without updating the main ruleset's required_status_checks. e2e stays
+# its own file because the promote gate must depend on it as caller jobs.
 name: pipeline
 
 on:
@@ -168,7 +173,7 @@ jobs:
     uses: ./.github/workflows/test.yml
     secrets: inherit
 
-  build:
+  build-linux:
     name: build + sign
     needs: [version]
     # releases and tag pushes build; PRs and manual dispatches build for
@@ -177,21 +182,71 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
+      os: ubuntu-latest
+      name: linux
+      bundles: deb,appimage
     secrets: inherit
 
-  e2e:
+  build-macos:
+    name: build + sign
+    needs: [version]
+    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+      os: macos-15-intel
+      name: macos
+      bundles: dmg,app
+    secrets: inherit
+
+  build-windows:
+    name: build + sign
+    needs: [version]
+    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+      os: windows-latest
+      name: windows
+      bundles: msi,nsis
+    secrets: inherit
+
+  e2e-linux:
+    # starts as soon as the linux build lands, not when all builds finish
     name: e2e
-    needs: [build]
+    needs: [build-linux]
     uses: ./.github/workflows/e2e.yml
     with:
       e2e_mode: ${{ inputs.e2e_mode || 'core' }}
+      os: ubuntu-latest
+      name: linux
+    secrets: inherit
+
+  e2e-macos:
+    name: e2e
+    needs: [build-macos]
+    uses: ./.github/workflows/e2e.yml
+    with:
+      e2e_mode: ${{ inputs.e2e_mode || 'core' }}
+      os: macos-15-intel
+      name: macos
+    secrets: inherit
+
+  e2e-windows:
+    name: e2e
+    needs: [build-windows]
+    uses: ./.github/workflows/e2e.yml
+    with:
+      e2e_mode: ${{ inputs.e2e_mode || 'core' }}
+      os: windows-latest
+      name: windows
     secrets: inherit
 
   release:
     # gated by the release-approval environment: runs only for a release
     # tag, after approval; promotes the built artifacts (no rebuilds)
     name: promote release (approval gate)
-    needs: [version, build, e2e]
+    needs: [version, build-linux, build-macos, build-windows, e2e-linux, e2e-macos, e2e-windows]
     if: ${{ needs.version.outputs.tag != '' }}
     uses: ./.github/workflows/release.yml
     with:
@@ -203,10 +258,10 @@ jobs:
     # PR branches that are behind onto the new main (see the reusable
     # auto-update-branches workflow). runs for every push to main —
     # including the release-sync version commit — and for release runs;
-    # plain PR runs skip it. runs even when the build jobs above were
+    # plain PR runs skip it. runs even when the builds above were
     # skipped or failed, since the rebasing only needs final main content.
     name: update outdated PR branches
-    needs: [version, test, build, e2e]
+    needs: [version, test, build-linux, build-macos, build-windows, e2e-linux, e2e-macos, e2e-windows]
     if: >-
       ${{ !cancelled() &&
           (needs.version.outputs.tag != '' ||
