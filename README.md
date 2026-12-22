@@ -12,7 +12,7 @@ A keyboard-first clipboard manager for developers — Tauri 2 + Rust + React.
 [![React](https://img.shields.io/badge/React-TS-6d4a1e?logo=react&logoColor=fdf9ef)](https://react.dev)
 [![Platform](https://img.shields.io/badge/%20Linux%20%7C%20macOS%20%7C%20Windows-f3e9d6?logoColor=3a2c1c&labelColor=3a2c1c)](https://github.com/MichielDean/RipCut/releases)
 
-<img src="screenshots/demo.gif" alt="RipCut in action: copy a few lines, hold the chord to open the bezel, step back through history, release to paste" width="640" />
+<img src="screenshots/demo.gif" alt="RipCut in action: copy a few lines, hold the chord to open the bezel, walk through history with the arrow keys, release to paste" width="640" />
 
 </div>
 
