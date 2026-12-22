@@ -53,11 +53,18 @@ jobs:
     # version calculus: conventional commits since the last tag decide the
     # next version; docs/test/chore/ci/refactor-only pushes get no tag. the
     # tag output drives every downstream stage (empty = no release).
+    #
+    # retry-continuity: when a release run failed after pushing its tag
+    # (e.g. the sync push was rejected) and the version job re-runs, the
+    # tag already points at HEAD, so the tag action finds no commits since
+    # it and returns an empty version — which would silently skip the
+    # whole release. the existing-tag step detects that case and re-releases
+    # the existing tag as-is instead.
     name: version calculus + tag
     timeout-minutes: 5
     runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.ref.outputs.tag || steps.rc.outputs.new_tag }}
+      tag: ${{ steps.ref.outputs.tag || steps.rc.outputs.new_tag || steps.existing.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -79,8 +86,20 @@ jobs:
             exit 0
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
-      - uses: mathieudutour/github-tag-action@v7
+      - name: a tag already points at HEAD — re-release it (retry continuity)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.taggate.outputs.skip != 'true'
+        id: existing
+        run: |
+          # release as-is when main's HEAD is already tagged (a failed sync
+          # retry): compute the target from the tag, not from new calculus
+          tag=$(git tag --points-at HEAD | grep -E '^v[0-9]' | sort -V | head -1 || true)
+          if [[ -n "$tag" ]]; then
+            echo "HEAD is already tagged ${tag}; releasing it as-is"
+            echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+            echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: mathieudutour/github-tag-action@v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.taggate.outputs.skip != 'true' && steps.existing.outputs.tag == ''
         id: rc
         with:
           github_token: ${{ github.token }}
@@ -94,7 +113,11 @@ jobs:
         # log-only step so a skipped release reads as an expected outcome;
         # runs after the version calculus so the gate sees its real output;
         # a sync-commit push exits at taggate and reaches neither this nor rc
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.taggate.outputs.skip != 'true' && steps.rc.outputs.new_version == ''
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.taggate.outputs.skip != 'true' &&
+          steps.existing.outputs.tag == '' &&
+          steps.rc.outputs.new_version == ''
         run: |
           echo "no feat/fix/breaking commits since the last tag; no release"
       - name: mint the release-sync app token (when the app is configured)
@@ -103,7 +126,8 @@ jobs:
         if: >-
           ${{
             github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-            steps.taggate.outputs.skip != 'true' && steps.rc.outputs.new_version != '' &&
+            steps.taggate.outputs.skip != 'true' &&
+            (steps.existing.outputs.tag != '' || steps.rc.outputs.new_version != '') &&
             env.RELEASE_APP_ID != '' && env.RELEASE_APP_KEY != ''
           }}
         id: app-token
@@ -119,12 +143,15 @@ jobs:
         # the version modules sync to main right after the tag push, so
         # the tagged tree stays the build source; the sync commit's
         # subject is read by taggate on the next main push
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.taggate.outputs.skip != 'true' && steps.rc.outputs.new_version != ''
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          steps.taggate.outputs.skip != 'true' &&
+          (steps.existing.outputs.tag != '' || steps.rc.outputs.new_version != '')
         env:
           ACTIONS_PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
-          VERSION: ${{ steps.rc.outputs.new_version }}
-          TAG: ${{ steps.rc.outputs.new_tag }}
+          VERSION: ${{ steps.existing.outputs.version || steps.rc.outputs.new_version }}
+          TAG: ${{ steps.existing.outputs.tag || steps.rc.outputs.new_tag }}
         run: |
           # push identity in preference order: the owned release-sync GitHub
           # App (bypass actor on the main ruleset, no expiry), then the
