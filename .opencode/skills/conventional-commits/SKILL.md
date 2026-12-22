@@ -1,14 +1,14 @@
 ---
 description: Conventional commit authoring for this repo. Use whenever writing
   or reviewing a commit message here, formatting a release commit, deciding a
-  breaking-change marker, or checking a push's version impact with the release-tag workflow.
+  breaking-change marker, or checking a push's version impact with the pipeline's version job.
 ---
 
 # Conventional commits — RipCut
 
 Every commit subject on main is machine-read by conventional-changelog-
-action (via the `release-tag` workflow), so the subject is a release input,
-not prose.
+action (via the pipeline's `version` job), so the subject is a release
+input, not prose.
 Write every subject as:
 
 ```

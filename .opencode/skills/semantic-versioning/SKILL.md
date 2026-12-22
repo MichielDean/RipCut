@@ -5,7 +5,8 @@ description: Semantic versioning and CI release flow for this repo. Use for any 
 # Semantic versioning — RipCut
 
 Version calculation is off the shelf: **conventional-changelog-action**
-running as the `release-tag` workflow. No homegrown script participates in
+running in `pipeline.yml`'s `version` job. No homegrown script participates
+in
 the decision. Subjects containing `!:` → major, `feat`-prefixed → minor,
 `fix`-prefixed → patch, any other type → no release (the workflow runs
 with `default_bump: false`, so pushes made only of `chore`/`docs`/`ci`/
@@ -15,8 +16,9 @@ guidance there and version calculation in this file.
 
 ## How a version is decided
 
-On every push to main, the `release-tag` workflow computes the next version
-from the conventional commits since the last `v*` tag and pushes the `vX`
+On every push to main, `pipeline.yml`'s `version` job computes the next
+version from the conventional commits since the last `v*` tag and pushes
+the `vX`
 tag directly on main. There is no Release PR and no homegrown script:
 pushing ordinary work to main IS the release decision, and the tag is the
 single source of truth for the version. A follow-up commit keeps main's
@@ -26,7 +28,9 @@ branch protection allows the push.
 
 ## The pipeline stages
 
-The tag push runs `pipeline.yml` on the tagged tree:
+The same run that tags continues through the stages (stage logic lives in
+the reusable workflows `test.yml`, `e2e.yml`, `build.yml`, `release.yml`
+next to `pipeline.yml`):
 
 1. One build+sign per OS stamps the tag's version into the installers via
    a tauri inline config override, then rust + frontend tests and e2e run
@@ -35,7 +39,8 @@ The tag push runs `pipeline.yml` on the tagged tree:
    asset plus `latest.json`, then publishes (immutable releases: assets
    attach to drafts only).
 
-Plain main pushes never build or promote here — only `v*` tags do.
+Plain main pushes never build or promote — only pushes that produced a
+tag (and manual `v*` tag pushes) do.
 
 ## Dry run of the next version
 
