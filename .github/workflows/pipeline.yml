@@ -5,13 +5,19 @@
 #   2) the tag push runs one build+sign per OS: signed, version-stamped
 #      installers, then test + e2e on the tagged tree
 #   3) promote (approval-gated): publishes the built artifacts. no rebuilds.
+#   4) update-branches (reusable auto-update-branches): after the pipeline
+#      finished on main content — a release tag run, or any push to main
+#      including the release-sync version commit — rebases behind PR
+#      branches onto the new main. PR runs and main-branch build jobs skip
+#      what does not apply (plain main pushes only run this updater).
 # PRs: test, build + e2e run on the PR tree across all three OSes, so the
 # branch-protection required checks report real results on every PR. plain
-# main pushes do nothing here; only tags build and promote.
+# main pushes only run update-branches.
 name: pipeline
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -36,6 +42,10 @@ concurrency:
 jobs:
   test:
     name: rust tests + selftest
+    # plain main pushes (including the release-sync version commit) only run
+    # update-branches; checks already ran as PRs, and release content is
+    # built on the tag below
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')) }}
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
@@ -69,6 +79,7 @@ jobs:
 
   build:
     name: build + sign (${{ matrix.name }})
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')) }}
     timeout-minutes: 40
     runs-on: ${{ matrix.os }}
     strategy:
@@ -276,6 +287,7 @@ jobs:
     # the same feed contract exercised on all three operating systems, so a
     # platform-specific payload regression is caught on the platform it breaks
     name: verify updater feed
+    if: ${{ !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')) }}
     needs: [promote]
     timeout-minutes: 10
     runs-on: ${{ matrix.os }}
@@ -287,4 +299,20 @@ jobs:
       - shell: bash
         run: |
           python3 scripts/verify-latest-json.py "${GITHUB_REF#refs/tags/}"
+
+  update-branches:
+    # final stage: after the pipeline finished on main content, rebase open
+    # PR branches that are behind onto the new main (see the reusable
+    # auto-update-branches workflow). runs for every push to main —
+    # including the release-sync version commit — and for release tag runs;
+    # plain PR runs skip it. runs even when the build jobs above were
+    # skipped or failed, since the rebasing only needs final main content.
+    name: update outdated PR branches
+    needs: [test, build, e2e]
+    if: >-
+      ${{ !cancelled() &&
+          (startsWith(github.ref, 'refs/tags/') ||
+           (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+    uses: ./.github/workflows/auto-update-branches.yml
+    secrets: inherit
 

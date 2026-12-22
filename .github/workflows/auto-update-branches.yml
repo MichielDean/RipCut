@@ -8,9 +8,9 @@
 # to proceed. Fork-head PRs are fine; the merge commit is authored by the
 # token's account.
 #
-# Called by update-branches.yml after every push to main and after each
-# pipeline run, so the update lands on post-version-sync main rather than
-# racing it.
+# Called as the pipeline's final update-branches job after every pipeline run
+# for main content (release tags and pushes to main), so the update lands on
+# post-version-sync main rather than racing it.
 name: auto-update-branches
 
 on:
