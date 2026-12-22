@@ -145,9 +145,9 @@ wait_view_counter() { # wait_view_counter <wanted-counter> [timeout]
   local want="$1" timeout="${2:-$APP_TIMEOUT}"
   local deadline=$((SECONDS + timeout))
   while (( SECONDS < deadline )); do
-    [[ "$(last_view_line)" == *"counter=$want "* ]] && return 0
-    # `counter=` may end the line; tolerate both
-    [[ "$(last_view_line)" == *"counter=$want" ]] && return 0
+    # the receipt always spells counter=N/M: the / delimiter keeps
+    # counter=1 from matching counter=13
+    [[ "$(last_view_line)" == *"counter=$want/"* ]] && return 0
     sleep 0.5
   done
   return 1
