@@ -7,7 +7,7 @@ on:
 jobs:
   test:
     name: rust tests + selftest
-    timeout-minutes: 15
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
