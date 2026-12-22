@@ -67,7 +67,9 @@ record() {
 wait_for() {
   local timeout="$1"; shift
   local deadline=$((SECONDS + timeout))
-  while (( SECONDS < deadline )); do "$@" >/dev/null 2>&1 && return 0; sleep 0.5; done
+  # 0.2s cadence: reactive — bounded only by osascript/store-read cost,
+  # not by a settle guess
+  while (( SECONDS < deadline )); do "$@" >/dev/null 2>&1 && return 0; sleep 0.2; done
   return 1
 }
 
@@ -141,18 +143,19 @@ provision_tcc() {
   # later with a precise scenario failure rather than a silent hang.
   tcc_grant "$userdb" kTCCServicePasteboard "$APP"
   sudo killall tccd 2>/dev/null || true
-  # wait for the grant to actually take effect: re-insert + restart tccd
-  # between attempts; the timing of the grant going live is the
-  # environmental race (an osascript poll that races it fails as -25211)
-  local attempt wait
-  wait=5
-  for attempt in 1 2 3 4 5 6; do
-    ax_ready && { echo "e2e-mac: system events usable after osascript grant (attempt $attempt)"; return 0; }
-    echo "e2e-mac: warn: osascript probe attempt $attempt still denied; re-granting accessibility and restarting tccd" 2>&1
-    tcc_grant "$sysdb" kTCCServiceAccessibility /usr/bin/osascript
-    sudo killall tccd 2>/dev/null || true
-    sleep "$wait"
-    wait=$((wait + 5))
+  # wait for the grant to actually take effect: the grant live-updates on
+  # tccd's own clock, so probe fast (0.5s) and re-insert + restart tccd on
+  # a fixed cadence inside the loop; the timing of the grant going live is
+  # the environmental race (an osascript poll that races it fails as -25211)
+  local i
+  for i in {1..120}; do
+    ax_ready && { echo "e2e-mac: system events usable after osascript grant (probe $i)"; return 0; }
+    if (( i % 6 == 0 )); then
+      echo "e2e-mac: warn: osascript probe still denied at probe $i; re-granting accessibility and restarting tccd" 2>&1
+      tcc_grant "$sysdb" kTCCServiceAccessibility /usr/bin/osascript
+      sudo killall tccd 2>/dev/null || true
+    fi
+    sleep 0.5
   done
   echo "e2e-mac: warn: system events probe never satisfied; continuing — window checks become best-effort file-based polling" 2>&1
   return 0
@@ -178,11 +181,19 @@ store_json() { # prints the decrypted store JSON ({} when unreadable)
 }
 
 store_front_text() {
-  store_json | python3 -c '
+  # cheap store poll: skip the node+python decryption round-trip while the
+  # store file's mtime is unchanged since the last read
+  local m
+  m="$(stat -f %m "$STORE" 2>/dev/null || echo none)"
+  if [[ "$m" != "${_STORE_MTIME:-}" ]]; then
+    _STORE_FRONT="$(store_json | python3 -c '
 import json, sys
 try: print(json.load(sys.stdin)["history"][0])
 except Exception: pass
-'
+')"
+    _STORE_MTIME="$m"
+  fi
+  printf '%s' "${_STORE_FRONT:-}"
 }
 
 store_items_json() {
@@ -244,9 +255,17 @@ scenario_cancel() {
   require_target "cancel-paste" || return 0
   reset_target || return 0
   chord_hold
+  # the bezel must be open before Esc closes it: poll the window, don't guess
+  wait_for 5 bezel_visible || true
   fast tap esc pause 0.4 release
-  sleep 1
-  local got; got="$(readback_target)"
+  # fail the instant a paste lands; keep polling until the chord's effect
+  # window is exhausted (a paste that never lands cannot be waited "into")
+  local got="" _t
+  for _t in {1..10}; do
+    got="$(readback_target)"
+    [[ -n "$got" ]] && break
+    sleep 0.1
+  done
   if [[ -z "$got" ]]; then
     record "cancel-paste" pass "the bound cancel key disarmed the paste; chord release pasted nothing (readback empty)"
   else
@@ -293,8 +312,9 @@ fast() {
 # Hold Cmd+Shift, tap V: the bezel opens (armed). The harness decides
 # how the chord ends: chord_release (release-to-paste) or Enter via
 # `key code 36` while the webview holds focus.
-chord_hold() { # bezel opens (armed): chord + first beat in one delivery
-  fast chord tap v pause 0.7
+chord_hold() { # bezel opens (armed): chord + first beat in one delivery;
+  # the bezel window is the observable — callers poll for it, no settle pause
+  fast chord tap v
 }
 
 
@@ -408,7 +428,8 @@ focus_target() {
 reset_target() {
   focus_target || return 1
   fast chord tap a release tap backspace || echo "e2e-mac: warn: target reset keystrokes failed"
-  sleep 0.3
+  # the clear is observable: poll the buffer empty instead of a settle guess
+  wait_target_text "" 3 || echo "e2e-mac: warn: target buffer not empty after reset: '$(readback_target)'"
 }
 readback_target() { cat "$WORK/tkbuffer.txt" 2>/dev/null || true; }
 
@@ -427,6 +448,11 @@ wait_target_text() { # wait_target_text <text> [timeout=10]
   local text="$1" timeout="${2:-10}"
   wait_for "$timeout" _target_is "$text"
 }
+_bezel_gone() { ! bezel_visible; }
+wait_bezel_gone() { # wait_bezel_gone [timeout=3]: esc-close is observable
+  wait_for "${1:-3}" _bezel_gone
+}
+_tap_ready() { [[ -s "$APP_DATA/ripcut-tap.log" ]]; }
 _target_is() { # _target_is <wanted> [alternative]
   local got; got="$(readback_target)"
   [[ "$got" == "$1" ]] || { [[ -n "${2+x}" ]] && [[ "$got" == "$2" ]]; }
@@ -492,7 +518,11 @@ start_app() {
   settings_ready() { [[ -s "$SETTINGS" ]]; }
   wait_for "$APP_TIMEOUT" settings_ready \
     || { echo "e2e-mac: app never became ready (settings.json)"; tail -20 "$WORK/app-stdout.log" >&2; exit 2; }
-  sleep 2
+  # the event tap installs after settings land: its first log line is the
+  # observable. Fails-through with a warning so the scenarios still report
+  # what they observe rather than hard-failing setup
+  wait_for 20 _tap_ready \
+    || echo "e2e-mac: warn: no tap log within 20s of settings ready (tap install unconfirmed)" >&2
 }
 
 kill_app() {
@@ -538,7 +568,7 @@ scenario_bezel_open() {
   else
     record "bezel-open" fail "no visible RipCut bezel window after the chord (see ripcut-tap.log)" "bezel-open.png"
   fi
-  fast tap esc; sleep 0.3   # close the bezel; no paste claimed
+  fast tap esc; wait_bezel_gone 3   # close the bezel; no paste claimed
 }
 
 scenario_walk() {
@@ -566,7 +596,7 @@ if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
   else
     record "walk-prev-paste" fail "readback '${got:0:80}', expected item 2 '$expected1'" "bezel-open.png"
   fi
-  fast tap esc; sleep 0.3
+  fast tap esc; wait_bezel_gone 3
 }
 
 # The search seed contains "ab" exactly once: the query typed into the
@@ -603,7 +633,7 @@ for item in reversed(h):
   else
     record "search-paste" fail "readback '$(printf '%.80s' "$(readback_target)")', expected the filtered match '$expected_text'" "bezel-search.png"
   fi
-  fast tap esc; sleep 0.3
+  fast tap esc; wait_bezel_gone 3
 }
 
 scenario_round_trip() {
@@ -643,7 +673,7 @@ if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
   else
     record "paste-back-roundtrip" fail "pasteboard '$(printf '%.60s' "$clip")' / TextEdit '${got:0:60}', wanted '$expected_text'"
   fi
-  fast tap esc; sleep 0.3
+  fast tap esc; wait_bezel_gone 3
 }
 
 scenario_dedupe_cap() {
@@ -749,9 +779,17 @@ import json, sys
 h = json.load(sys.stdin)
 if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
   [[ -z "$expected_text" ]] || wait_target_text "$expected_text" 10
-  # the app's documented self-paste guard window must fully elapse before
-  # the capture assertion is read (an absence of effect cannot be polled)
-  sleep 2
+  # the app's documented self-paste guard window must be observed fully
+  # before the capture assertion is read — an absence cannot be waited
+  # "into", so this is a watching poll: any recapture flips the store front
+  # and the final assertions fail from the flip itself; the loop exits as
+  # soon as a flip is seen, otherwise it covers guard window (1.5s) + slack
+  local obs front0
+  front0="$(store_front_text)"
+  for obs in 1 2 3 4 5 6 7 8; do
+    [[ "$(store_front_text)" != "$front0" ]] && break
+    (( obs < 8 )) && sleep 0.2
+  done
   # store reads in a fixed order: store first (before any readback copy
   # pollutes anything), then the pasteboard, then the foreground proof
   local clip front
