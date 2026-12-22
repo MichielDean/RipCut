@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "settings-window-resize",
+  "description": "Only the settings webview may resize its own window: the size-restore/persist effect calls setSize, and the bezel must not share the permission.",
+  "windows": ["settings"],
+  "permissions": ["core:window:allow-set-size"]
+}

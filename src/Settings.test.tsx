@@ -354,19 +354,67 @@ describe("settings window size", () => {
     expect(applied.width).toBe(700);
     expect(applied.height).toBe(600);
 
-    // a settled resize window persists the size in logical pixels
+    // a settled resize window persists the size in logical pixels, and
+    // the store round-trips with a ±1 px tolerance from rounding
+    resizeHandler?.({ payload: { width: 1400, height: 1200 } });
+    await waitFor(() => {
+      const stored = JSON.parse(
+        localStorage.getItem("ripcut.settings.size") ?? "",
+      );
+      expect(stored.width).toBeGreaterThanOrEqual(1399);
+      expect(stored.width).toBeLessThanOrEqual(1400);
+      expect(stored.height).toBeGreaterThanOrEqual(1199);
+      expect(stored.height).toBeLessThanOrEqual(1200);
+    });
+    expect(windowMock.scaleFactor).toHaveBeenCalled();
+  });
+
+  it("converts physical pixels through the live scale factor (2× display)", async () => {
+    localStorage.clear();
+    windowMock.scaleFactor.mockResolvedValue(2);
+    type ResizeEvent = { payload: { width: number; height: number } };
+    let resizeHandler: ((event: ResizeEvent) => void) | undefined;
+    windowMock.onResized.mockImplementation(async (handler: (event: ResizeEvent) => void) => {
+      resizeHandler = handler;
+      return () => {};
+    });
+    render(<SettingsPage />);
+    // 1400×1200 physical on a 2× display stores as 700×600 logical
     resizeHandler?.({ payload: { width: 1400, height: 1200 } });
     await waitFor(() =>
       expect(localStorage.getItem("ripcut.settings.size")).toBe(
-        JSON.stringify({ width: 1400, height: 1200 }),
+        JSON.stringify({ width: 700, height: 600 }),
       ),
     );
-    expect(windowMock.scaleFactor).toHaveBeenCalled();
   });
 
   it("keeps the config default when no size is remembered", () => {
     localStorage.clear();
     render(<SettingsPage />);
     expect(windowMock.setSize).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["not json at all", "{{{not json"],
+    ["json null", "null"],
+    ["non-finite width", JSON.stringify({ width: Infinity, height: 600 })],
+    ["non-finite height", JSON.stringify({ width: 700, height: Infinity })],
+    ["wrong types", JSON.stringify({ width: "700", height: null })],
+    ["below minimum", JSON.stringify({ width: 100, height: 50 })],
+  ])("ignores unusable stored sizes (%s)", (label, raw) => {
+    localStorage.clear();
+    localStorage.setItem("ripcut.settings.size", raw);
+    render(<SettingsPage />);
+    if (label === "below minimum") {
+      // clamped into the config minimum, not discarded
+      const applied = windowMock.setSize.mock.calls[0][0] as {
+        width: number;
+        height: number;
+      };
+      expect(applied.width).toBe(420);
+      expect(applied.height).toBe(360);
+    } else {
+      expect(windowMock.setSize).not.toHaveBeenCalled();
+    }
   });
 });

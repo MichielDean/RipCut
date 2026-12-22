@@ -6,8 +6,38 @@ import HotkeyInput from "./HotkeyInput";
 
 // The user-resized settings window size is remembered in localStorage and
 // re-applied on open, so the window opens the way the user left it. The
-// tauri.conf.json entry stays the size for first launch.
+// tauri.conf.json entry stays the size for first launch, and
+// SETTINGS_MIN_SIZE mirrors the config's minWidth/minHeight (kept in sync
+// by the pinned tests).
 const SETTINGS_SIZE_KEY = "ripcut.settings.size";
+const SETTINGS_MIN_SIZE = { width: 420, height: 360 };
+
+// Reads and validates a remembered logical size: finite numbers clamped
+// into the window's minimum (rejecting, e.g. `Infinity`), or null when
+// nothing usable is stored.
+export function readStoredSize(raw: string | null): {
+  width: number;
+  height: number;
+} | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (
+      typeof parsed?.width !== "number" ||
+      typeof parsed?.height !== "number" ||
+      !Number.isFinite(parsed.width) ||
+      !Number.isFinite(parsed.height)
+    ) {
+      return null;
+    }
+    return {
+      width: Math.max(SETTINGS_MIN_SIZE.width, parsed.width),
+      height: Math.max(SETTINGS_MIN_SIZE.height, parsed.height),
+    };
+  } catch {
+    return null;
+  }
+}
 
 interface ExclusionRuleInput {
   pattern: string;
@@ -121,6 +151,9 @@ export default function SettingsPage() {
   const historyCommitted = useRef(100);
   const [status, setStatus] = useState("");
   const [updateStatus, setUpdateStatus] = useState("");
+  // Reject overlapping update checks: two racing check/install chains
+  // would clobber each other's status and restart the app mid-check.
+  const [updatePending, setUpdatePending] = useState(false);
   // Launch-at-login is an OS-level registration, not a settings.json field:
   // it loads from and writes to the OS directly (applies immediately, no
   // Save needed), and the state tracks what the OS reports back.
@@ -134,48 +167,58 @@ export default function SettingsPage() {
 
   useEffect(() => {
     // Remember the window size the user sets: each resize persists it to
-    // localStorage, and the next open restores it before the window is
-    // shown. Sizes come back as physical pixels for the resize listener,
-    // so they are rounded through LogicalSize via the current scale factor.
+    // localStorage, and the next app launch restores it while the window
+    // is still hidden (the webview mounts once at launch; restore runs at
+    // that moment, before the first open). Sizes come back as physical
+    // pixels for the resize listener, so they are divided by the live
+    // scale factor into logical pixels — the ±1 px drift from rounding
+    // across scale changes is harmless (logical px is the right unit to
+    // store; physical px breaks across mixed-DPI monitors).
     const win = getCurrentWindow();
-    let saved: { width: number; height: number } | null = null;
-    try {
-      const raw = localStorage.getItem(SETTINGS_SIZE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (
-          typeof parsed?.width === "number" &&
-          typeof parsed?.height === "number" &&
-          parsed.width >= 420 &&
-          parsed.height >= 360
-        ) {
-          saved = parsed;
-        }
-      }
-    } catch {
-      // unreadable stored size: fall through to the config default
-    }
+    let disposed = false;
+    let restoring = false;
+    const saved = readStoredSize(localStorage.getItem(SETTINGS_SIZE_KEY));
     if (saved) {
+      restoring = true;
       win
         .setSize(new LogicalSize(saved.width, saved.height))
-        .catch(() => undefined);
+        .catch((error: unknown) => {
+          // keep the console trail: a restore failure must surface instead
+          // of silently reopening at the config default forever
+          console.warn("failed to restore settings window size", error);
+          localStorage.removeItem(SETTINGS_SIZE_KEY);
+        })
+        .finally(() => {
+          restoring = false;
+        });
     }
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const unlisten = win.onResized(async ({ payload }) => {
+    const unlisten = win.onResized(({ payload }) => {
       // Debounce: a drag fires a resize burst, keep only the settled one.
       if (timer) clearTimeout(timer);
-      timer = setTimeout(async () => {
-        const scale = await win.scaleFactor();
-        localStorage.setItem(
-          SETTINGS_SIZE_KEY,
-          JSON.stringify({
-            width: Math.round(payload.width / scale),
-            height: Math.round(payload.height / scale),
-          }),
-        );
+      timer = setTimeout(() => {
+        // the restore's own setSize also emits a resize: skip the echo
+        // write, only drags after the restore settled are persisted
+        if (disposed || restoring) return;
+        void win
+          .scaleFactor()
+          .then((scale) => {
+            if (disposed) return;
+            localStorage.setItem(
+              SETTINGS_SIZE_KEY,
+              JSON.stringify({
+                width: Math.round(payload.width / scale),
+                height: Math.round(payload.height / scale),
+              }),
+            );
+          })
+          .catch((error: unknown) => {
+            console.warn("failed to persist settings window size", error);
+          });
       }, 250);
     });
     return () => {
+      disposed = true;
       if (timer) clearTimeout(timer);
       void unlisten.then((fn) => fn());
     };
@@ -228,6 +271,10 @@ export default function SettingsPage() {
   };
 
   const checkUpdate = async () => {
+    if (updatePending) {
+      return;
+    }
+    setUpdatePending(true);
     setUpdateStatus("Checking for updates…");
     try {
       const version = await invoke<string>(commands.checkUpdate);
@@ -241,6 +288,8 @@ export default function SettingsPage() {
       }
     } catch (error) {
       setUpdateStatus(`Update check failed: ${String(error)}`);
+    } finally {
+      setUpdatePending(false);
     }
   };
 
