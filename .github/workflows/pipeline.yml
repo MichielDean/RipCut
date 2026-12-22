@@ -1,17 +1,25 @@
-# RipCut pipeline — one run per ref:
-#   1) release-tag (own workflow): conventional-changelog-action computes
-#      the next version from conventional commits, bumps the version
-#      modules, heals Cargo.lock, and tags vX on main — no Release PR
-#   2) the tag push runs one build+sign per OS: signed, version-stamped
-#      installers, then test + e2e on the tagged tree
-#   3) promote (approval-gated): publishes the built artifacts. no rebuilds.
-# PRs: test, build + e2e run on the PR tree across all three OSes, so the
-# branch-protection required checks report real results on every PR. plain
-# main pushes do nothing here; only tags build and promote.
+# RipCut pipeline — the repo's only release workflow. Every trigger lands
+# here and this file owns triggers, version calculus, and job ordering:
+#   - push to main: the version job computes the next version from
+#     conventional commits (feat/fix/breaking only), pushes the vX tag on
+#     main, and syncs the version modules. When it tags, the same run
+#     proceeds to build, e2e, and the approval-gated promote — no
+#     separate tag-hop through a second workflow dispatch.
+#   - push of a vX tag: the version job takes the pushed tag; the run
+#     builds from it (manual backfills).
+#   - PRs: test, build + e2e run on the PR tree across all three OSes, so
+#     the branch-protection required checks report real results on every
+#     PR. plain non-release main pushes (and version-sync commits) run
+#     nothing downstream of the version job except update-branches.
+# Stage logic lives in reusable workflows next to this file: test.yml,
+# e2e.yml, build.yml, release.yml (promote + feed verify), and the
+# existing auto-update-branches.yml. e2e stays its own file because the
+# promote gate must depend on it as a caller job.
 name: pipeline
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -25,6 +33,7 @@ on:
 permissions:
   contents: write
   actions: write
+  pull-requests: read
 
 # one pipeline per branch at a time: a fresh push cancels the stale run
 concurrency:
@@ -34,257 +43,173 @@ concurrency:
 # shared steps: resolve which tree to check out (the bumped tag on release
 # pushes; the plain tree on PRs and non-release pushes)
 jobs:
+  version:
+    # version calculus: conventional commits since the last tag decide the
+    # next version; docs/test/chore/ci/refactor-only pushes get no tag. the
+    # tag output drives every downstream stage (empty = no release).
+    name: version calculus + tag
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ref.outputs.tag || steps.rc.outputs.new_tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: manually pushed tag — release it as-is
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: ref
+        run: |
+          echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+      - name: taggate (exit on a version-sync commit)
+        id: taggate
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          # a sync commit just landed and it must not spawn another release
+          if [[ "$(git log -1 --pretty=%s)" == *"sync version modules"* ]]; then
+            echo "version-sync commit; nothing to tag"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+      - uses: mathieudutour/github-tag-action@v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.taggate.outputs.skip != 'true'
+        id: rc
+        with:
+          github_token: ${{ github.token }}
+          tag_prefix: v
+          create_annotated_tag: true
+          # docs/test/chore/ci/refactor-only pushes get no tag: only
+          # feat/fix/breaking commits release. use a fix: commit on the
+          # push when a change in those types should ship.
+          default_bump: false
+      - name: no-bump push — nothing to release
+        # log-only step so a skipped release reads as an expected outcome;
+        # runs after the version calculus so the gate sees its real output;
+        # a sync-commit push exits at taggate and reaches neither this nor rc
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.taggate.outputs.skip != 'true' && steps.rc.outputs.new_version == ''
+        run: |
+          echo "no feat/fix/breaking commits since the last tag; no release"
+      - name: mint the release-sync app token (when the app is configured)
+        # the owned release-sync GitHub App is the bypass actor on main's
+        # ruleset; its installation token pushes the sync commit and PRs
+        if: >-
+          ${{
+            github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+            steps.taggate.outputs.skip != 'true' && steps.rc.outputs.new_version != '' &&
+            env.RELEASE_APP_ID != '' && env.RELEASE_APP_KEY != ''
+          }}
+        id: app-token
+        env:
+          RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
+          RELEASE_APP_KEY: ${{ secrets.RELEASE_APP_KEY }}
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+      - name: keep the version modules in sync with the tag
+        # the version modules sync to main right after the tag push, so
+        # the tagged tree stays the build source; the sync commit's
+        # subject is read by taggate on the next main push
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.taggate.outputs.skip != 'true' && steps.rc.outputs.new_version != ''
+        env:
+          ACTIONS_PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
+          APP_TOKEN: ${{ steps.app-token.outputs.token }}
+          VERSION: ${{ steps.rc.outputs.new_version }}
+          TAG: ${{ steps.rc.outputs.new_tag }}
+        run: |
+          # push identity in preference order: the owned release-sync GitHub
+          # App (bypass actor on the main ruleset, no expiry), then the
+          # admin PAT until the app exists
+          PUSH_TOKEN="${APP_TOKEN:-${ACTIONS_PUSH_TOKEN}}"
+          [[ -n "$PUSH_TOKEN" ]] || { echo "no push token available"; exit 1; }
+
+          python3 -c "
+          import json
+          for path in ('package.json', 'src-tauri/tauri.conf.json'):
+              doc = json.load(open(path))
+              doc['version'] = '$VERSION'
+              json.dump(doc, open(path, 'w'), indent=2)
+              open(path, 'a').write('\n')
+          "
+          sed -i 's/^version = ".*"$/version = "'"$VERSION"'"/' src-tauri/Cargo.toml
+          cd src-tauri && cargo update -p ripcut
+          cd "$GITHUB_WORKSPACE"
+          # test BEFORE committing: after a commit the tree always matches
+          # HEAD, and the old post-commit test turned every failed push
+          # into a silent "already match" exit
+          if git diff --quiet; then
+            echo "version modules already match $TAG"
+            scripts/verify-main-version.sh "$VERSION"
+            exit 0
+          fi
+          git config user.name "ripcut-release-bot"
+          git config user.email "noreply@users.noreply.github.com"
+          git add -A
+          git commit -m "chore: sync version modules to $TAG [skip release-tag]" --no-verify
+
+          if ! git push "https://x-access-token:${PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main 2>push-err.log; then
+            # a rejected push means the release-sync App lost its bypass on
+            # the main ruleset (or the PAT fallback lost admin rights): fail
+            # loudly at the release so the identity gets repaired before the
+            # next release — main must never silently fall behind its tags.
+            cat push-err.log
+            exit 1
+          fi
+          echo "version sync pushed directly to main"
+          scripts/verify-main-version.sh "$VERSION"
+
   test:
     name: rust tests + selftest
-    timeout-minutes: 15
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: install linux deps
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpipewire-0.3-dev libgbm-dev libegl-dev
-      - name: placeholder dist for the tauri context macro
-        run: mkdir -p dist && printf '<html></html>' > dist/index.html
-      - name: rust tests
-        working-directory: src-tauri
-        run: cargo test --locked
-      - name: selftest (headless integration chain)
-        working-directory: src-tauri
-        run: cargo run --quiet -- --selftest
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-      - name: frontend tests (unit + component + contract)
-        run: |
-          npm ci
-          npm test
+    needs: [version]
+    if: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.version.outputs.tag != '' }}
+    uses: ./.github/workflows/test.yml
+    secrets: inherit
 
   build:
-    name: build + sign (${{ matrix.name }})
-    timeout-minutes: 40
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            name: linux
-            bundles: deb,appimage
-          - os: macos-15-intel
-            name: macos
-            bundles: dmg,app
-          - os: windows-latest
-            name: windows
-            bundles: msi,nsis
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - name: install linux deps
-        if: runner.os == 'Linux'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpipewire-0.3-dev libgbm-dev libegl-dev
-      - name: install frontend deps
-        run: npm ci
-      - name: build frontend
-        run: npm run build
-      - name: stamp the version (tag pushes stamp from the tag; PR builds from the newest tag)
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            VER="${GITHUB_REF#refs/tags/v}"
-          else
-            # PR and other non-tag builds carry the newest tag's version so
-            # artifacts are never stamped with the stale tree value
-            VER=$(git describe --tags --abbrev=0 --match 'v*' | sed 's/^v//')
-          fi
-          [[ -n "$VER" ]] || { echo "no version to stamp"; exit 1; }
-          printf '{"version": "%s"}\n' "$VER" > src-tauri/version-override.json
-      - name: build + sign release bundles
-        working-directory: src-tauri
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run tauri -- build --bundles ${{ matrix.bundles }} --config "$(cat version-override.json)"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: bin-${{ matrix.name }}
-          path: |
-            src-tauri/target/release/ripcut*
-            src-tauri/target/release/hookdaemon*
-          if-no-files-found: error
-      - name: stage release bundles
-        shell: bash
-        run: |
-          mkdir -p stage
-          find src-tauri/target/release/bundle -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.msi" -o -name "*.exe" -o -name "*.sig" \) -exec cp {} stage/ \;
-          ls -la stage/
-      - uses: actions/upload-artifact@v7
-        with:
-          name: bundles-${{ matrix.name }}
-          path: stage/
-          if-no-files-found: error
+    name: build + sign
+    needs: [version]
+    # releases and tag pushes build; PRs and manual dispatches build for
+    # the required checks; non-release / version-sync main pushes skip
+    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
+    uses: ./.github/workflows/build.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+    secrets: inherit
 
   e2e:
-    name: e2e (${{ matrix.name }})
+    name: e2e
     needs: [build]
-    timeout-minutes: 60
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            name: linux
-          - os: windows-latest
-            name: windows
-          - os: macos-15-intel
-            name: macos
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
-        with:
-          name: bin-${{ matrix.name }}
-          path: src-tauri/target/release
-      - name: runtime deps (linux - display, injection, clipboard, window manager)
-        if: runner.os == 'Linux'
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
-          chmod +x src-tauri/target/release/ripcut
-      - name: run full-chain e2e (linux)
-        if: runner.os == 'Linux'
-        # linux always runs the full chain (the driver has no mode split)
-        run: scripts/e2e/e2e-linux.sh
-      - name: run full-chain e2e (windows)
-        if: runner.os == 'Windows'
-        # windows always runs the full chain (the driver has no mode split)
-        shell: pwsh
-        run: scripts/e2e/e2e-windows.ps1
-      - name: run full-chain e2e (macos)
-        # mac core keeps the synthetic-input-verifiable scenarios; the
-        # keyboard-stepping scenarios are dispatch-only (the tap cannot
-        # see synthetic events on virtualized runners)
-        # mac core keeps the synthetic-input-verifiable scenarios; the
-        # keyboard-stepping scenarios are dispatch-only (the tap cannot
-        # see synthetic events on virtualized runners)
-        if: runner.os == 'macOS'
-        env:
-          E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
-        run: chmod +x src-tauri/target/release/ripcut src-tauri/target/release/hookdaemon && scripts/e2e/e2e-mac.sh
-      - name: capture screenshot gallery (linux)
-        if: runner.os == 'Linux'
-        run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./src-tauri/target/release/ripcut --shots=shots
-      - name: capture screenshot gallery (windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: .\src-tauri\target\release\ripcut.exe --shots=shots
-      - name: capture screenshot gallery (macos)
-        if: runner.os == 'macOS'
-        run: chmod +x src-tauri/target/release/ripcut && ./src-tauri/target/release/ripcut --shots=shots
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: e2e-${{ matrix.name }}
-          path: |
-            e2e-out/e2e-result.json
-            e2e-out/*.png
-            e2e-out/logs/**
-            shots/**
-          if-no-files-found: error
+    uses: ./.github/workflows/e2e.yml
+    with:
+      e2e_mode: ${{ inputs.e2e_mode || 'core' }}
+    secrets: inherit
 
-  promote:
-    # gated by the release-approval environment: runs only on a release tag,
-    # after approval; promotes the built artifacts (no rebuilds)
+  release:
+    # gated by the release-approval environment: runs only for a release
+    # tag, after approval; promotes the built artifacts (no rebuilds)
     name: promote release (approval gate)
-    needs: [e2e, build]
-    timeout-minutes: 15
-    runs-on: ubuntu-latest
-    # pipeline runs on both the tag push and its dispatched workflow run;
-    # both only ever exist on a release tag
-    if: startsWith(github.ref, 'refs/tags/v')
-    environment: release-approval
-    steps:
-      - uses: actions/checkout@v7
-        with: { fetch-depth: 0, fetch-tags: true }
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: bundles-*
-          path: bundles
-      - name: verify the tag has no existing release
-        id: rel
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG="${GITHUB_REF#refs/tags/}"
-          SHIPPED=$(gh release view "$TAG" --repo "${{ github.repository }}" --json name -q .name 2>/dev/null || true)
-          [[ -z "$SHIPPED" ]] || { echo "promote: $TAG already shipped"; exit 1; }
-          echo "promote tag $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: create the draft, attach every asset, publish
-        # immutable releases seal a release at publish time and reject
-        # later asset uploads; the documented flow is draft, attach all
-        # assets, then publish
-        if: steps.rel.outcome == 'success'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-        run: |
-          # user-facing release body from the conventional commits since
-          # the previous tag; see scripts/release-notes.py
-          PREV_TAG=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
-          RANGE="${PREV_TAG:+$PREV_TAG..}$TAG"
-          python3 scripts/release-notes.py "$RANGE" | tee release-notes.md
-          gh release create "$TAG" --repo "${{ github.repository }}" \
-            --draft --verify-tag \
-            --title "RipCut $TAG" \
-            --notes-file release-notes.md
-          ASSETS=()
-          for f in bundles/*/*; do
-            case "$(basename "$f")" in
-              linuxdeploy*) echo "promote: skipping bundler tool artifact $f"; continue ;;
-            esac
-            ASSETS+=("$f")
-          done
-          [[ ${#ASSETS[@]} -gt 0 ]] || { echo "promote: no bundle artifacts"; exit 1; }
-          python3 scripts/make-latest-json.py "$TAG" bundles
-          gh release upload "$TAG" "${ASSETS[@]}" latest.json --repo "${{ github.repository }}" --clobber
-          gh release edit "$TAG" --repo "${{ github.repository }}" --draft=false --latest
-          gh release view "$TAG" --repo "${{ github.repository }}" --json assets -q '[.assets[].name] | join(", ")' | tee -a "$GITHUB_STEP_SUMMARY"
-          # the feed contract, verified on this runner right after publish
-          python3 scripts/verify-latest-json.py "$TAG"
-  verify-feed-per-platform:
-    # the same feed contract exercised on all three operating systems, so a
-    # platform-specific payload regression is caught on the platform it breaks
-    name: verify updater feed
-    needs: [promote]
-    timeout-minutes: 10
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    steps:
-      - uses: actions/checkout@v4
-      - shell: bash
-        run: |
-          python3 scripts/verify-latest-json.py "${GITHUB_REF#refs/tags/}"
+    needs: [version, build, e2e]
+    if: ${{ needs.version.outputs.tag != '' }}
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
+    secrets: inherit
 
+  update-branches:
+    # final stage: after the pipeline finished on main content, rebase open
+    # PR branches that are behind onto the new main (see the reusable
+    # auto-update-branches workflow). runs for every push to main —
+    # including the release-sync version commit — and for release runs;
+    # plain PR runs skip it. runs even when the build jobs above were
+    # skipped or failed, since the rebasing only needs final main content.
+    name: update outdated PR branches
+    needs: [version, test, build, e2e]
+    if: >-
+      ${{ !cancelled() &&
+          (needs.version.outputs.tag != '' ||
+           (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+    uses: ./.github/workflows/auto-update-branches.yml
+    secrets: inherit

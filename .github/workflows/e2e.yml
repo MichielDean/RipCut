@@ -1,0 +1,78 @@
+# Reusable: full-chain e2e across linux/windows/macos against the built
+# binaries. Called by pipeline.yml; kept as its own file so the
+# approval-gated promote can depend on it as a pipeline job.
+name: e2e (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      e2e_mode:
+        description: mac/linux e2e gate (windows always runs the full chain)
+        type: string
+        default: core
+
+jobs:
+  e2e:
+    name: e2e (${{ matrix.name }})
+    timeout-minutes: 60
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: linux
+          - os: windows-latest
+            name: windows
+          - os: macos-15-intel
+            name: macos
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: bin-${{ matrix.name }}
+          path: src-tauri/target/release
+      - name: runtime deps (linux - display, injection, clipboard, window manager)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
+          chmod +x src-tauri/target/release/ripcut
+      - name: run full-chain e2e (linux)
+        if: runner.os == 'Linux'
+        # linux always runs the full chain (the driver has no mode split)
+        run: scripts/e2e/e2e-linux.sh
+      - name: run full-chain e2e (windows)
+        if: runner.os == 'Windows'
+        # windows always runs the full chain (the driver has no mode split)
+        shell: pwsh
+        run: scripts/e2e/e2e-windows.ps1
+      - name: run full-chain e2e (macos)
+        # mac core keeps the synthetic-input-verifiable scenarios; the
+        # keyboard-stepping scenarios are dispatch-only (the tap cannot
+        # see synthetic events on virtualized runners)
+        if: runner.os == 'macOS'
+        env:
+          E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
+        run: chmod +x src-tauri/target/release/ripcut src-tauri/target/release/hookdaemon && scripts/e2e/e2e-mac.sh
+      - name: capture screenshot gallery (linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./src-tauri/target/release/ripcut --shots=shots
+      - name: capture screenshot gallery (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\src-tauri\target\release\ripcut.exe --shots=shots
+      - name: capture screenshot gallery (macos)
+        if: runner.os == 'macOS'
+        run: chmod +x src-tauri/target/release/ripcut && ./src-tauri/target/release/ripcut --shots=shots
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-${{ matrix.name }}
+          path: |
+            e2e-out/e2e-result.json
+            e2e-out/*.png
+            e2e-out/logs/**
+            shots/**
+          if-no-files-found: error
