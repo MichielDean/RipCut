@@ -16,10 +16,6 @@ jobs:
           fetch-tags: true
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-        with:
-          # shared prefix-key across test/build/codeql so their saved caches
-          # serve as fallbacks for each other
-          prefix-key: ripcut-rust
       - name: install linux deps
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
