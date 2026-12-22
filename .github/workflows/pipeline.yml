@@ -15,8 +15,9 @@
 #     build, and e2e (build parents skip, e2e cascades to skipped); a
 #     skipped required check satisfies the ruleset, verified on the first
 #     docs-only PR (fallback: add an always-runs stub check to the
-#     ruleset). The classifier lives in one script in the version job;
-#     heavy jobs consume its single boolean output. plain non-release
+#     ruleset). The classifier logic lives in exactly one place: the
+#     reusable classify.yml, consumed by this pipeline and by codeql.yml.
+#     plain non-release
 #     main pushes (and version-sync commits) run nothing downstream of
 #     the version job except update-branches.
 # Stage logic lives in reusable workflows next to this file: test.yml,
@@ -81,9 +82,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.ref.outputs.tag || steps.rc.outputs.new_tag || steps.existing.outputs.tag }}
-      # PR runs only: 'false' means a docs-only PR (heavy stages skip);
-      # '' or 'true' elsewhere means the heavy stages run
-      heavy: ${{ steps.docs.outputs.heavy }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -161,50 +159,32 @@ jobs:
           export PUSH_TOKEN="${ACTIONS_PUSH_TOKEN}"
           [[ -n "$PUSH_TOKEN" ]] || { echo "no push token available"; exit 1; }
           scripts/sync-version-modules.sh
-      - name: docs-only PR classification (PR runs only)
-        # light PR = every commit subject typed docs: AND every changed
-        # file a document or a screenshot asset (screenshots/ feeds the
-        # README only; src-tauri/icons/*.png are bundled build inputs and
-        # stay heavy, so .png/.ico can't be blanket-extensions). one
-        # mismatch (mixed types, code files, merge commits, unknown
-        # shape) => heavy, so a docs: label can never walk code past the
-        # builds. the single heavy output is the whole gate; heavy caller
-        # jobs branch on it alone.
-        id: docs
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_ID: ${{ github.event.pull_request.base.sha }}
-          HEAD_ID: ${{ github.event.pull_request.head.sha }}
-        run: |
-          echo "heavy=true" >> "$GITHUB_OUTPUT"
-          mb=$(git merge-base "$BASE_ID" "$HEAD_ID" 2>/dev/null) || { echo "no merge base; treating as heavy"; exit 0; }
-          off_commits=$(git log --pretty=%s "$mb..$HEAD_ID" | grep -Evc '^docs(\([^)]*\))?!?: ' || true)
-          off_files=$(git diff --name-only "$mb..$HEAD_ID" | grep -Evc '(\.(md|mdx|txt|rst|adoc)$|^screenshots/)' || true)
-          if [[ "$off_commits" == 0 && "$off_files" == 0 ]]; then
-            echo "docs-only PR: ${off_commits} off-type commits, ${off_files} non-doc files; heavy stages skip"
-            echo "heavy=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "not docs-only (${off_commits} off-type commits, ${off_files} non-doc files); heavy stages run"
-          fi
+
+  classify:
+    # docs-only classification: heavy=false lets the heavy stages skip on
+    # a docs-only PR. called as a sibling of version so classification
+    # never blocks or waits on release calculus; the logic lives in the
+    # reusable classify.yml, shared with codeql.yml.
+    uses: ./.github/workflows/classify.yml
 
   test:
     name: rust tests + selftest
-    needs: [version]
+    needs: [version, classify]
     # docs-only PRs skip (heavy != 'false' passes through as '' / 'true' elsewhere)
     if: >-
-      ${{ (github.event_name != 'pull_request' || needs.version.outputs.heavy != 'false')
+      ${{ (github.event_name != 'pull_request' || needs.classify.outputs.heavy != 'false')
           && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.version.outputs.tag != '') }}
     uses: ./.github/workflows/test.yml
     secrets: inherit
 
   build-linux:
     name: build + sign
-    needs: [version]
+    needs: [version, classify]
     # releases and tag pushes build; PRs and manual dispatches build for
     # the required checks (docs-only PRs skip); non-release /
     # version-sync main pushes skip
     if: >-
-      ${{ (github.event_name != 'pull_request' || needs.version.outputs.heavy != 'false')
+      ${{ (github.event_name != 'pull_request' || needs.classify.outputs.heavy != 'false')
           && (github.event_name != 'push' || needs.version.outputs.tag != '') }}
     uses: ./.github/workflows/build.yml
     with:
@@ -216,9 +196,9 @@ jobs:
 
   build-macos:
     name: build + sign
-    needs: [version]
+    needs: [version, classify]
     if: >-
-      ${{ (github.event_name != 'pull_request' || needs.version.outputs.heavy != 'false')
+      ${{ (github.event_name != 'pull_request' || needs.classify.outputs.heavy != 'false')
           && (github.event_name != 'push' || needs.version.outputs.tag != '') }}
     uses: ./.github/workflows/build.yml
     with:
@@ -230,9 +210,9 @@ jobs:
 
   build-windows:
     name: build + sign
-    needs: [version]
+    needs: [version, classify]
     if: >-
-      ${{ (github.event_name != 'pull_request' || needs.version.outputs.heavy != 'false')
+      ${{ (github.event_name != 'pull_request' || needs.classify.outputs.heavy != 'false')
           && (github.event_name != 'push' || needs.version.outputs.tag != '') }}
     uses: ./.github/workflows/build.yml
     with:

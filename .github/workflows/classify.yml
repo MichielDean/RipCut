@@ -1,0 +1,57 @@
+# Reusable: classify one pipeline tree as heavy or docs-only. Called by
+# pipeline.yml and codeql.yml so the classification logic lives in exactly
+# one place.
+#
+# Light PR (heavy=false) = every non-merge commit subject typed docs: AND
+# every changed file a document (.md/.mdx/.txt/.rst/.adoc) or a screenshot
+# asset (screenshots/ feeds the README only; src-tauri/icons/*.png are
+# bundled build inputs and stay heavy, so .png/.ico can't be
+# blanket-extensions). merge commits (auto-update-branches merges main
+# into stale PR branches) are exempt from the type check: they add only
+# already-merged content, and the file check is the real boundary — a
+# merge bringing code shows code files => heavy. One mismatch (mixed
+# types, code files, unknown shape) => heavy, so a docs: label can never
+# walk code past the builds.
+name: classify (reusable)
+
+on:
+  workflow_call:
+    outputs:
+      # 'false' means a docs-only PR: heavy stages skip. '' or 'true'
+      # elsewhere (pushes, schedule, dispatch) means they run.
+      heavy:
+        description: "true (default) unless a docs-only PR, then false"
+        value: ${{ jobs.classify.outputs.heavy }}
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    name: docs-only classification
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    outputs:
+      heavy: ${{ steps.docs.outputs.heavy }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: docs-only PR classification (PR runs only)
+        id: docs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_ID: ${{ github.event.pull_request.base.sha }}
+          HEAD_ID: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "heavy=true" >> "$GITHUB_OUTPUT"
+          mb=$(git merge-base "$BASE_ID" "$HEAD_ID" 2>/dev/null) || { echo "no merge base; treating as heavy"; exit 0; }
+          off_commits=$(git log --pretty=%s "$mb..$HEAD_ID" | grep -Evc '^(docs(\([^)]*\))?!?: |Merge )' || true)
+          off_files=$(git diff --name-only "$mb..$HEAD_ID" | grep -Evc '(\.(md|mdx|txt|rst|adoc)$|^screenshots/)' || true)
+          if [[ "$off_commits" == 0 && "$off_files" == 0 ]]; then
+            echo "docs-only PR: ${off_commits} off-type commits, ${off_files} non-doc files; heavy stages skip"
+            echo "heavy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "not docs-only (${off_commits} off-type commits, ${off_files} non-doc files); heavy stages run"
+          fi
