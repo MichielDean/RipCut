@@ -9,9 +9,9 @@
 #     builds from it (manual backfills).
 #   - PRs: test, build + e2e run on the PR tree across all three OSes, so
 #     the ruleset's required checks report real results on every PR.
-#     Exception: docs-only PRs — every commit typed docs: and every
-#     changed file a document (.md/.mdx/.txt/.rst/.adoc) or a screenshot
-#     asset (screenshots/, README content only) — skip test,
+#     Exception: docs-only PRs — every non-merge commit typed docs: and
+#     every changed file a document (.md/.mdx/.txt/.rst/.adoc) or a
+#     screenshot asset (screenshots/, README content only) — skip test,
 #     build, and e2e (build parents skip, e2e cascades to skipped); a
 #     skipped required check satisfies the ruleset, verified on the first
 #     docs-only PR (fallback: add an always-runs stub check to the
@@ -162,14 +162,16 @@ jobs:
           [[ -n "$PUSH_TOKEN" ]] || { echo "no push token available"; exit 1; }
           scripts/sync-version-modules.sh
       - name: docs-only PR classification (PR runs only)
-        # light PR = every commit subject typed docs: AND every changed
-        # file a document or a screenshot asset (screenshots/ feeds the
-        # README only; src-tauri/icons/*.png are bundled build inputs and
-        # stay heavy, so .png/.ico can't be blanket-extensions). one
-        # mismatch (mixed types, code files, merge commits, unknown
-        # shape) => heavy, so a docs: label can never walk code past the
-        # builds. the single heavy output is the whole gate; heavy caller
-        # jobs branch on it alone.
+        # light PR = every non-merge commit subject typed docs: AND every
+        # changed file a document or a screenshot asset (screenshots/
+        # feeds the README only; src-tauri/icons/*.png are bundled build
+        # inputs and stay heavy, so .png/.ico can't be blanket-extensions).
+        # merge commits (auto-update-branches merges main into stale PR
+        # branches) are exempt from the type check: they add only
+        # already-merged content, and the file check below is the real
+        # boundary — a merge bringing code shows code files => heavy. one
+        # mismatch elsewhere (mixed types, code files, unknown shape) =>
+        # heavy, so a docs: label can never walk code past the builds.
         id: docs
         if: github.event_name == 'pull_request'
         env:
@@ -178,7 +180,7 @@ jobs:
         run: |
           echo "heavy=true" >> "$GITHUB_OUTPUT"
           mb=$(git merge-base "$BASE_ID" "$HEAD_ID" 2>/dev/null) || { echo "no merge base; treating as heavy"; exit 0; }
-          off_commits=$(git log --pretty=%s "$mb..$HEAD_ID" | grep -Evc '^docs(\([^)]*\))?!?: ' || true)
+          off_commits=$(git log --pretty=%s "$mb..$HEAD_ID" | grep -Evc '^(docs(\([^)]*\))?!?: |Merge )' || true)
           off_files=$(git diff --name-only "$mb..$HEAD_ID" | grep -Evc '(\.(md|mdx|txt|rst|adoc)$|^screenshots/)' || true)
           if [[ "$off_commits" == 0 && "$off_files" == 0 ]]; then
             echo "docs-only PR: ${off_commits} off-type commits, ${off_files} non-doc files; heavy stages skip"
