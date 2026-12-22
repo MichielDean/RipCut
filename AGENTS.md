@@ -36,6 +36,8 @@ shipped change and update every section the change touched — bezel keys,
 settings, install flow, platform notes, the use-it walkthrough. Consider it
 automatically on any user-visible change (hotkeys, keys, UI, workflows,
 settings); when the change touches none of them, leave the README alone.
+Write or voice every README edit with the `readme-voice` skill
+(`.opencode/skills/readme-voice/SKILL.md`).
 
 ## Commits
 

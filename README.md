@@ -4,8 +4,8 @@
 
 # RipCut
 
-**Hold the chord, tap to cycle, release to paste.**
-A keyboard-first cross-platform clipboard manager for developers — walnut and parchment, Tauri 2 + Rust + React.
+**Your clipboard history, one chord away. Hold Ctrl+Shift, tap V, pick, let go.**
+A keyboard-first clipboard manager for developers — Tauri 2 + Rust + React.
 
 [![Rust](https://img.shields.io/badge/Rust-stable-965722?logo=rust&logoColor=fdf9ef)](https://www.rust-lang.org)
 [![Tauri](https://img.shields.io/badge/Tauri-2-a05f1c?logo=tauri&logoColor=fdf9ef)](https://v2.tauri.app)
@@ -16,40 +16,33 @@ A keyboard-first cross-platform clipboard manager for developers — walnut and 
 
 ---
 
-Clipboard history is encrypted at rest (AES-256-GCM, key in the OS
-keychain) — see [docs/encryption.md](docs/encryption.md) for the details,
-the Linux keychain fallback and the corruption behavior.
+Everything you copy lands in history. It survives restarts and it's encrypted
+at rest (AES-256-GCM, key in the OS keychain) — see
+[docs/encryption.md](docs/encryption.md).
 
 ## Install
 
-Download the installer for your platform from the
+Grab your installer from the
 [releases page](https://github.com/MichielDean/RipCut/releases):
 
 - **macOS:** open the `.dmg`, drag RipCut to Applications. Grant Accessibility
-  permission when prompted — it is needed to paste into other apps. The
-  installer is self-signed, so Gatekeeper asks you to confirm the first launch
-  (right-click → Open, or allow it in System Settings → Privacy & Security).
-- **Windows:** run the `.exe` setup (an `.msi` is also available). SmartScreen
-  may warn on first run — choose "More info" → "Run anyway".
-- **Linux:** install the `.deb` package, or run the `.AppImage`.
-  See Platform notes below for X11 vs Wayland behavior.
+  permission when prompted — pasting into other apps needs it. The installer
+  is self-signed; Gatekeeper asks once on first launch (right-click → Open).
+- **Windows:** run the `.exe` setup. SmartScreen warns on first run —
+  "More info" → "Run anyway".
+- **Linux:** install the `.deb` or run the `.AppImage`. X11 vs Wayland below.
 
 ## Update
 
-The app self-updates: tray icon → Settings → **Check for updates** downloads
-the newest release, verifies its signature, and installs it. You can also just
-grab the latest installer from the releases page.
+Tray icon → Settings → **Check for updates**. Or download the latest installer.
 
 ## Use it
 
-- Normal <kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd> works exactly like always.
-- **Hold** <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd> and **tap** <kbd>V</kbd> → a
-  semi-transparent bezel appears with the newest clipboard item selected.
-- Tap <kbd>V</kbd> again (still holding the chord) → step back one position.
-- **Release** the modifiers → the selected item pastes into the app you were in.
-
-Copy anything to your clipboard (text) and it lands in the history
-automatically. History and favorites survive restarts.
+- Paste normally. Nothing changes.
+- **Hold** <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>, **tap** <kbd>V</kbd> → a
+  translucent bezel with your latest copy selected.
+- Tap <kbd>V</kbd> again to step back an item.
+- **Let go** → it pastes where you are.
 
 ### Bezel keys
 
@@ -67,54 +60,39 @@ automatically. History and favorites survive restarts.
 | <kbd>Shift</kbd>+<kbd>S</kbd> | same + remove from store |
 | <kbd>Esc</kbd> | cancel |
 
-The cancel key is configurable in settings: `Escape` (default on
-macOS/Linux) or `Space` (default on Windows — Ctrl+Shift+Esc belongs to
-Task Manager). Space always aborts the chord regardless of the binding;
-with Space bound, the plain space key cancels too and Esc in browse view
-does nothing.
+Cancel key is configurable: `Escape` (default on macOS/Linux) or `Space`
+(default on Windows — Ctrl+Shift+Esc belongs to Task Manager). Space always
+aborts the chord; with Space bound, plain Space cancels too and Esc does
+nothing in browse view.
 
 ### Settings
 
-A preferences window is available from the tray icon: press-to-record hotkey
-inputs (separate main, prev, next chord strings), a cancel-key selector
-(escape or space), a move-pasted-to-top toggle, a launch-at-login toggle,
-and exclusion rules. The window is resizable with a larger default size, and
-your chosen size is remembered live as you resize — it is a setting like any
-other, restored the next time the window opens. Every field applies the moment its value is complete (a hotkey on recording finish,
-a toggle or limit on change, rules on leaving the editor) — no Save button,
-no restart. A change that cannot persist (a failed write, an invalid regex or
-hotkey) is rejected before it goes live: the field snaps back and the error
-shows in the window. The hotkey also lives in the settings JSON in the
+Tray icon → preferences. Set hotkeys (main, prev, next), cancel key,
+move-pasted-to-top, launch-at-login, exclusion rules. Changes apply instantly
+— no Save button, no restart. Invalid values snap back and show the error.
+Window size is remembered live. Hotkeys also live in the settings JSON in the
 app config dir (`hotkey` field, e.g. `"Ctrl+Alt+B"`).
 
 ## Platform notes
 
-- **macOS:** granting Accessibility permission enables paste-into-app. The app
-  is unsigned in dev builds; expect Gatekeeper friction outside the App Store.
-- **Windows:** SmartScreen may warn for unsigned installers.
-- **Linux:** X11 first-class via the global-hotkey plugin and enigo.
-  **Wayland:** the app detects the display session at runtime. Global
-  shortcuts go through the xdg-desktop-portal GlobalShortcuts interface
-  (GNOME 45+, KDE 6+, wlroots portals) — first launch shows a one-time
-  compositor dialog to confirm the chords; the bezel header shows which
-  backend is live. Paste injection tries `ydotool` (needs `ydotoold` running
-  with uinput access), then `wtype` (wlroots compositors), then the XWayland
-  enigo path; with none available the clipboard write still happens and the
-  bezel says so — a manual Ctrl+V completes the paste.
+- **macOS:** Accessibility permission enables paste-into-app. Dev builds are
+  unsigned; expect Gatekeeper friction.
+- **Windows:** SmartScreen may warn on unsigned installers.
+- **Linux:** X11 is first-class. **Wayland:** shortcuts go through
+  xdg-desktop-portal GlobalShortcuts (GNOME 45+, KDE 6+, wlroots) — first
+  launch shows a one-time compositor dialog; the bezel header shows the live
+  backend. Paste tries `ydotool` (needs `ydotoold` with uinput access),
+  then `wtype`, then XWayland. With none available the clipboard write still
+  happens and the bezel says so — finish with manual Ctrl+V.
 
 ## Development
 
-The frontend is embedded into the binary (`custom-protocol` is always on), so
-the dev loop is build the frontend, then run the Rust shell:
-
 ```sh
 npm run build
-cd src-tauri && cargo run --release
-npx tauri icon icon.png   # regenerate platform icons after changing icon.png
+cd src-tauri && cargo run --release   # frontend is embedded in the binary
 ```
 
-All suites run in GitHub Actions on every push/PR. `cargo test` and the
-headless selftest are fine for a quick local check:
+All suites run in CI. For a quick local check:
 
 ```sh
 cd src-tauri && cargo test
