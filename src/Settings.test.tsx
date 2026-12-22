@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import SettingsPage, { exclusionsToText, textToExclusions } from "./Settings";
+import { windowMock } from "./test/setup";
 
 const mockedInvoke = vi.mocked(invoke);
 
@@ -229,6 +230,29 @@ describe("Settings page", () => {
       );
     });
 
+    it("ignores a second click while a check is in flight", async () => {
+      let resolveCheck: (v: string | null) => void = () => {};
+      mockedInvoke.mockImplementation((cmd: string) => {
+        if (cmd === "get_settings") return Promise.resolve(savedSettings);
+        if (cmd === "check_update") {
+          return new Promise((r) => {
+            resolveCheck = r;
+          });
+        }
+        return Promise.resolve(undefined);
+      });
+      await renderLoaded();
+      await userEvent.click(screen.getByText("Check for updates"));
+      await userEvent.click(screen.getByText("Check for updates"));
+      expect(
+        mockedInvoke.mock.calls.filter(([cmd]) => cmd === "check_update"),
+      ).toHaveLength(1);
+      resolveCheck(null);
+      await waitFor(() =>
+        expect(screen.getByText("RipCut is up to date.")).toBeInTheDocument(),
+      );
+    });
+
     it("installs and reports when an update is available", async () => {
       loadDefaults();
       mockedInvoke.mockImplementation((cmd: string) => {
@@ -327,5 +351,125 @@ describe("exclusion text round-trips", () => {
     expect(textToExclusions("foo| Terminal")).toEqual([
       { pattern: "foo| Terminal", process: undefined },
     ]);
+  });
+});
+
+describe("settings window size", () => {
+  it("restores a remembered size and persists resizes", async () => {
+    localStorage.clear();
+    localStorage.setItem(
+      "ripcut.settings.size",
+      JSON.stringify({ width: 700, height: 600 }),
+    );
+    type ResizeEvent = { payload: { width: number; height: number } };
+    let resizeHandler: ((event: ResizeEvent) => void) | undefined;
+    windowMock.onResized.mockImplementation(async (handler: (event: ResizeEvent) => void) => {
+      resizeHandler = handler;
+      return () => {};
+    });
+    render(<SettingsPage />);
+    // remembered size applied as a logical size before load completes
+    await waitFor(() => expect(windowMock.setSize).toHaveBeenCalled());
+    const applied = windowMock.setSize.mock.calls[0][0] as {
+      width: number;
+      height: number;
+    };
+    expect(applied.width).toBe(700);
+    expect(applied.height).toBe(600);
+
+    // a settled resize window persists the size in logical pixels, and
+    // the store round-trips with a ±1 px tolerance from rounding
+    resizeHandler?.({ payload: { width: 1400, height: 1200 } });
+    await waitFor(() => {
+      const stored = JSON.parse(
+        localStorage.getItem("ripcut.settings.size") ?? "",
+      );
+      expect(stored.width).toBeGreaterThanOrEqual(1399);
+      expect(stored.width).toBeLessThanOrEqual(1400);
+      expect(stored.height).toBeGreaterThanOrEqual(1199);
+      expect(stored.height).toBeLessThanOrEqual(1200);
+    });
+    expect(windowMock.scaleFactor).toHaveBeenCalled();
+  });
+
+  it("converts physical pixels through the live scale factor (2× display)", async () => {
+    localStorage.clear();
+    windowMock.scaleFactor.mockResolvedValue(2);
+    type ResizeEvent = { payload: { width: number; height: number } };
+    let resizeHandler: ((event: ResizeEvent) => void) | undefined;
+    windowMock.onResized.mockImplementation(async (handler: (event: ResizeEvent) => void) => {
+      resizeHandler = handler;
+      return () => {};
+    });
+    render(<SettingsPage />);
+    // 1400×1200 physical on a 2× display stores as 700×600 logical
+    resizeHandler?.({ payload: { width: 1400, height: 1200 } });
+    await waitFor(() =>
+      expect(localStorage.getItem("ripcut.settings.size")).toBe(
+        JSON.stringify({ width: 700, height: 600 }),
+      ),
+    );
+  });
+
+  it("keeps the config default when no size is remembered", () => {
+    localStorage.clear();
+    render(<SettingsPage />);
+    expect(windowMock.setSize).not.toHaveBeenCalled();
+  });
+
+  it("warns and clears the stored size when the restore fails", async () => {
+    localStorage.clear();
+    localStorage.setItem(
+      "ripcut.settings.size",
+      JSON.stringify({ width: 700, height: 600 }),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    windowMock.setSize.mockRejectedValueOnce(new Error("setSize failed"));
+    render(<SettingsPage />);
+    await waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(
+        "failed to restore settings window size",
+        expect.any(Error),
+      ),
+    );
+    // the failed entry is removed so the next launch retries the config
+    // default instead of replaying the same bad value forever
+    expect(localStorage.getItem("ripcut.settings.size")).toBeNull();
+    warn.mockRestore();
+  });
+
+  it("min size constant stays in sync with the tauri.conf.json minimums", async () => {
+    // SETTINGS_MIN_SIZE must mirror minWidth/minHeight; drift would keep
+    // re-setting sizes the OS clamps away on every launch
+    const config = (await import("../src-tauri/tauri.conf.json")).default;
+    const settingsWindow = config.app.windows.find(
+      (w: { label: string }) => w.label === "settings",
+    );
+    expect(settingsWindow?.minWidth).toBe(420);
+    expect(settingsWindow?.minHeight).toBe(360);
+  });
+
+  it.each([
+    ["not json at all", "{{{not json"],
+    ["json null", "null"],
+    ["non-finite width", '{"width":1e309,"height":600}'],
+    ["non-finite height", '{"width":700,"height":1e309}'],
+    ["wrong types", JSON.stringify({ width: "700", height: null })],
+    ["below minimum", JSON.stringify({ width: 100, height: 50 })],
+  ])("ignores unusable stored sizes (%s)", (label, raw) => {
+    localStorage.clear();
+    localStorage.setItem("ripcut.settings.size", raw);
+    render(<SettingsPage />);
+    if (label === "below minimum") {
+      // clamped into the config minimum, not discarded
+      const applied = windowMock.setSize.mock.calls[0][0] as {
+        width: number;
+        height: number;
+      };
+      expect(applied.width).toBe(420);
+      expect(applied.height).toBe(360);
+    } else {
+      expect(windowMock.setSize).not.toHaveBeenCalled();
+    }
   });
 });

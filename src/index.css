@@ -316,6 +316,7 @@ body.win {
   margin-top: auto;
   border-top: 1px solid var(--border);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
@@ -339,6 +340,11 @@ body.win {
 .settings .status {
   color: var(--ink-muted);
   font-size: 12px;
+  /* status lines wrap inside the bar instead of pushing it open at the
+     minimum window width */
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* ── 6. favorites tint (warm gold on the panel) ──────────────────── */
