@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import { commands } from "./commands";
 import HotkeyInput from "./HotkeyInput";
+
+// The user-resized settings window size is remembered in localStorage and
+// re-applied on open, so the window opens the way the user left it. The
+// tauri.conf.json entry stays the size for first launch.
+const SETTINGS_SIZE_KEY = "ripcut.settings.size";
 
 interface ExclusionRuleInput {
   pattern: string;
@@ -124,6 +130,55 @@ export default function SettingsPage() {
   useEffect(() => {
     document.body.classList.add("settings-open");
     return () => document.body.classList.remove("settings-open");
+  }, []);
+
+  useEffect(() => {
+    // Remember the window size the user sets: each resize persists it to
+    // localStorage, and the next open restores it before the window is
+    // shown. Sizes come back as physical pixels for the resize listener,
+    // so they are rounded through LogicalSize via the current scale factor.
+    const win = getCurrentWindow();
+    let saved: { width: number; height: number } | null = null;
+    try {
+      const raw = localStorage.getItem(SETTINGS_SIZE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (
+          typeof parsed?.width === "number" &&
+          typeof parsed?.height === "number" &&
+          parsed.width >= 420 &&
+          parsed.height >= 360
+        ) {
+          saved = parsed;
+        }
+      }
+    } catch {
+      // unreadable stored size: fall through to the config default
+    }
+    if (saved) {
+      win
+        .setSize(new LogicalSize(saved.width, saved.height))
+        .catch(() => undefined);
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unlisten = win.onResized(async ({ payload }) => {
+      // Debounce: a drag fires a resize burst, keep only the settled one.
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const scale = await win.scaleFactor();
+        localStorage.setItem(
+          SETTINGS_SIZE_KEY,
+          JSON.stringify({
+            width: Math.round(payload.width / scale),
+            height: Math.round(payload.height / scale),
+          }),
+        );
+      }, 250);
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      void unlisten.then((fn) => fn());
+    };
   }, []);
 
   useEffect(() => {
@@ -341,12 +396,10 @@ export default function SettingsPage() {
         />
       </label>
 
-      <label className="check">
-        <button onClick={checkUpdate}>Check for updates</button>
-        {updateStatus && <div className="status">{updateStatus}</div>}
-      </label>
       </div>
       <div className="actions">
+        <button onClick={checkUpdate}>Check for updates</button>
+        {updateStatus && <div className="status">{updateStatus}</div>}
         {status && <div className="status">{status}</div>}
       </div>
     </div>

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import SettingsPage, { exclusionsToText, textToExclusions } from "./Settings";
+import { windowMock } from "./test/setup";
 
 const mockedInvoke = vi.mocked(invoke);
 
@@ -327,5 +328,45 @@ describe("exclusion text round-trips", () => {
     expect(textToExclusions("foo| Terminal")).toEqual([
       { pattern: "foo| Terminal", process: undefined },
     ]);
+  });
+});
+
+describe("settings window size", () => {
+  it("restores a remembered size and persists resizes", async () => {
+    localStorage.clear();
+    localStorage.setItem(
+      "ripcut.settings.size",
+      JSON.stringify({ width: 700, height: 600 }),
+    );
+    type ResizeEvent = { payload: { width: number; height: number } };
+    let resizeHandler: ((event: ResizeEvent) => void) | undefined;
+    windowMock.onResized.mockImplementation(async (handler: (event: ResizeEvent) => void) => {
+      resizeHandler = handler;
+      return () => {};
+    });
+    render(<SettingsPage />);
+    // remembered size applied as a logical size before load completes
+    await waitFor(() => expect(windowMock.setSize).toHaveBeenCalled());
+    const applied = windowMock.setSize.mock.calls[0][0] as {
+      width: number;
+      height: number;
+    };
+    expect(applied.width).toBe(700);
+    expect(applied.height).toBe(600);
+
+    // a settled resize window persists the size in logical pixels
+    resizeHandler?.({ payload: { width: 1400, height: 1200 } });
+    await waitFor(() =>
+      expect(localStorage.getItem("ripcut.settings.size")).toBe(
+        JSON.stringify({ width: 1400, height: 1200 }),
+      ),
+    );
+    expect(windowMock.scaleFactor).toHaveBeenCalled();
+  });
+
+  it("keeps the config default when no size is remembered", () => {
+    localStorage.clear();
+    render(<SettingsPage />);
+    expect(windowMock.setSize).not.toHaveBeenCalled();
   });
 });

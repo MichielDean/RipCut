@@ -32,10 +32,12 @@
       {
         "label": "settings",
         "title": "RipCut Settings",
-        "width": 420,
-        "height": 360,
+        "width": 560,
+        "height": 520,
         "visible": false,
-        "resizable": false
+        "resizable": true,
+        "minWidth": 420,
+        "minHeight": 360
       }
     ]
   },
