@@ -1,0 +1,77 @@
+// The field-commit registry's own tests: the per-field merge rules and the
+// number field's blur commit protocol live here instead of inside the page
+// component, so the #116 bug class (a cleared depth field committing 0 and
+// clamping to 1 server-side) is a table assertion, not a render test.
+import { describe, expect, it } from "vitest";
+import { commitNumber, mergeApplied } from "./settingsFields";
+
+const updated = {
+  hotkey: "Ctrl+Shift+V",
+  hotkey_prev: "Ctrl+Shift+Left",
+  hotkey_next: "Ctrl+Shift+Right",
+  history_limit: 42,
+  cancel_key: "space",
+  start_minimized: true,
+  move_pasted_to_top: false,
+  exclusions: [],
+  window_size: { width: 700, height: 600 },
+};
+
+describe("mergeApplied", () => {
+  it("a plain field takes the applied value", () => {
+    expect(mergeApplied("hotkey", "Ctrl+Shift+G", updated)).toEqual({
+      hotkey: "Ctrl+Shift+G",
+    });
+    expect(mergeApplied("start_minimized", true, updated)).toEqual({
+      start_minimized: true,
+    });
+  });
+
+  it("a normalized field takes the backend response's value", () => {
+    // the sent value was 0; the backend clamped and published 42 — the
+    // draft must show what's live, not what was sent
+    expect(mergeApplied("history_limit", 0, updated)).toEqual({
+      history_limit: 42,
+    });
+    expect(mergeApplied("cancel_key", "SPACE", updated)).toEqual({
+      cancel_key: "space",
+    });
+  });
+
+  it("the exclusions editor keeps the text being edited", () => {
+    expect(
+      mergeApplied("exclusions", [{ pattern: "x" }], updated),
+    ).toEqual({});
+  });
+
+  it("window geometry carries no UI draft", () => {
+    expect(
+      mergeApplied("window_size", { width: 700, height: 600 }, updated),
+    ).toEqual({});
+  });
+});
+
+describe("commitNumber", () => {
+  it("a complete number commits and becomes the draft", () => {
+    expect(commitNumber("300", 100)).toEqual({ draft: 300, value: 300 });
+  });
+
+  it("a cleared field restores the committed value and sends nothing", () => {
+    // the backend-side clamp 0→1 would silently wipe history (#116); the
+    // restore never reaches the backend, so there is nothing to clamp
+    expect(commitNumber("", 100)).toEqual({ draft: 100, value: null });
+    expect(commitNumber("   ", 100)).toEqual({ draft: 100, value: null });
+  });
+
+  it("an unusable edit restores the committed value and sends nothing", () => {
+    expect(commitNumber("1e999", 100)).toEqual({ draft: 100, value: null });
+    expect(commitNumber("abc", 100)).toEqual({ draft: 100, value: null });
+  });
+
+  it("out-of-range numbers commit: the backend is the range authority", () => {
+    // 1 and 5000 are the backend's call to accept, clamp, or reject —
+    // the UI clamping to its own second range is what #116 made lethal
+    expect(commitNumber("5000", 100)).toEqual({ draft: 5000, value: 5000 });
+    expect(commitNumber("1", 100)).toEqual({ draft: 1, value: 1 });
+  });
+});

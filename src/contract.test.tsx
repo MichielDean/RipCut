@@ -10,7 +10,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
-import SettingsPage from "./Settings";
+import SettingsPage, { FIELD_PATCH_TAGS } from "./Settings";
 
 const mockedInvoke = vi.mocked(invoke);
 
@@ -136,8 +136,15 @@ describe("rust↔frontend contract", () => {
     }
   });
 
-  it("the settings patch uses FieldPatch field tags from rust", async () => {
-    stubBackend();
+  it("the frontend's FieldPatch tag list is exactly the Rust enum's variants", () => {
+    // the mirror is held by this pin: a Rust-side variant rename or a
+    // forgotten TS tag turns red here instead of failing to deserialize
+    expect([...FIELD_PATCH_TAGS].sort()).toEqual(
+      rustSettingsPatchFields().sort(),
+    );
+  });
+
+  it("the settings patch uses FieldPatch field tags from rust", async () => {    stubBackend();
     await exerciseAllInvokes();
 
     const calls = mockedInvoke.mock.calls.filter(
