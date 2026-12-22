@@ -23,7 +23,9 @@ on:
 
 jobs:
   e2e:
-    name: e2e (${{ inputs.name }})
+    # the job name is just the OS label so the check context reads
+    # "e2e / linux|macos|windows" (branch protection requires these)
+    name: ${{ inputs.name }}
     timeout-minutes: 60
     runs-on: ${{ inputs.os }}
     steps:
