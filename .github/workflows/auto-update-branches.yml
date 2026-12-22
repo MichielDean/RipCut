@@ -1,17 +1,20 @@
-# Auto-update stale PR branches: after every main push, rebase/merge-base
-# update any open PR branch that is behind main but has no conflicts, so
-# auto-merge PRs stay current instead of sitting stale until manual updates.
+# Auto-update stale PR branches (reusable workflow): rebase/merge-base update
+# any open PR branch that is behind main but has no conflicts, so auto-merge
+# PRs stay current instead of sitting stale until manual updates.
 # Conflicted branches are left alone (GitHub still reports the conflict).
 # The push uses ACTIONS_PUSH_TOKEN (a PAT, not the Actions token) because
 # pushes made with github.token never trigger downstream workflows — the
 # pipeline required checks must re-run on the updated branch for auto-merge
 # to proceed. Fork-head PRs are fine; the merge commit is authored by the
 # token's account.
+#
+# Called by update-branches.yml after every push to main and after each
+# pipeline run, so the update lands on post-version-sync main rather than
+# racing it.
 name: auto-update-branches
 
 on:
-  push:
-    branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
