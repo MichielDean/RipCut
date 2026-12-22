@@ -6,8 +6,10 @@
 # rejected push fails loudly (main must never silently fall behind its
 # tags — see #119).
 #
-# Required env: PUSH_TOKEN (push identity with bypass on the main ruleset:
-# the release-sync GitHub App installation token), VERSION, TAG.
+# Required env: PUSH_TOKEN (the owner's admin PAT — the only actor whose
+# ruleset bypass applies on a user-owned repository; the release-sync App's
+# bypass does not hold for required status checks there, measured 2026-12-22),
+# VERSION, TAG.
 # GITHUB_REPOSITORY comes from Actions; REPOSITORY overrides it for local
 # runs.
 set -euo pipefail
