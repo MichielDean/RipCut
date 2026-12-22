@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { commands } from "./commands";
 import HotkeyInput from "./HotkeyInput";
@@ -77,18 +77,22 @@ export function textToExclusions(text: string): ExclusionRuleInput[] {
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
     .map((line) => {
-      // The delimiter is ` | ` (space-pipe-space) at the END of the line,
-      // never a bare pipe inside the regex: a pattern like `ssh|scp` is
-      // alternation, while only the last ` <process>` token scopes the
-      // rule. An unanchored ` |` would corrupt regex alternations on
-      // every round-trip through the editor.
-      const m = line.match(/^(.*\S)?\s*\|\s(\S+)$/);
-      if (m) return { pattern: (m[1] ?? "").trimEnd(), process: m[2] };
-      // `pattern |` or a lone `|` keep the trailing scopeless pattern;
-      // a bare separator with nothing after it applies to nothing real
-      // but must not split the regex
-      if (line.endsWith("|")) {
-        return { pattern: line.slice(0, -1).trim() };
+      // The scope delimiter requires whitespace on BOTH sides of the pipe:
+      // `pattern | process`, with the pattern optional (`| 1Password`
+      // scopes every capture). A bare pipe inside the regex is never a
+      // delimiter (`ssh|scp` is alternation; `foo| 1Password` is the
+      // alternation `foo| 1Password`, not a scope). Known limit, pinned by
+      // test: a spaced alternation such as `foo | bar` is ambiguous with
+      // the scope syntax and parses as scoped — escape it by using
+      // `foo|bar` or anchoring the second branch.
+      const scoped = line.match(/^(.*\S)\s+\|\s+(\S+)$/);
+      if (scoped) {
+        return { pattern: scoped[1].trim(), process: scoped[2] };
+      }
+      if (line.startsWith("|")) {
+        const process = line.slice(1).trim();
+        if (process.includes(" ")) return { pattern: line };
+        return { pattern: "", process: line.slice(1).trim() || null };
       }
       return { pattern: line };
     });
@@ -105,6 +109,10 @@ export default function SettingsPage() {
     cancel_key: "escape",
     exclusionsText: "",
   });
+  // last committed history depth: the blur handler restores this when the
+  // field is left cleared or out of range, rather than applying 0
+  // (backend clamps to 1, wiping the user's history)
+  const historyCommitted = useRef(100);
   const [status, setStatus] = useState("");
   const [updateStatus, setUpdateStatus] = useState("");
   // Launch-at-login is an OS-level registration, not a settings.json field:
@@ -120,12 +128,13 @@ export default function SettingsPage() {
 
   useEffect(() => {
     invoke<Settings>(commands.getSettings)
-      .then(({ exclusions, ...loaded }) =>
+      .then(({ exclusions, ...loaded }) => {
+        historyCommitted.current = loaded.history_limit;
         setDraft({
           ...loaded,
           exclusionsText: exclusionsToText(exclusions ?? []),
-        }),
-      )
+        });
+      })
       .catch(() => setStatus("failed to load settings"));
   }, []);
 
@@ -239,18 +248,30 @@ export default function SettingsPage() {
           type="number"
           min={10}
           max={1000}
-          value={draft.history_limit}
-          // a cleared field must never apply: Number("") is 0 and the
-          // backend clamps it to 1, wiping the user's history
+          // The input value comes from draft.history_limit, falling back
+          // to empty while the field is cleared mid-edit (a NaN draft).
+          // The draft keeps the last committed value while the user
+          // edits: a controlled guard that rejects out-of-range
+          // intermediates deadlocks typing (the React restore collapses
+          // the selection, so select-all + retype rebuilds the old
+          // number). The clamp to 10..1000 happens on blur where the
+          // value applies; a cleared or out-of-range field restores the
+          // previous value instead of applying 0, which the backend
+          // clamps to 1 and would wipe the user's history.
+          value={draft.history_limit || ""}
           onChange={(e) => {
-            const n = e.target.value === "" ? NaN : Number(e.target.value);
-            if (!Number.isNaN(n) && n >= 10 && n <= 1000) {
-              setDraft((d) => ({ ...d, history_limit: n }));
-            }
+            const n = Number(e.target.value);
+            setDraft((d) => ({ ...d, history_limit: e.target.value === "" ? NaN : n }));
           }}
-          onBlur={() =>
-            void applyField("history_limit", draft.history_limit)
-          }
+          onBlur={(e) => {
+            const n = Number(e.target.value);
+            const clamped = Number.isNaN(n) || n < 10 || n > 1000
+              ? historyCommitted.current
+              : n;
+            historyCommitted.current = clamped;
+            setDraft((d) => ({ ...d, history_limit: clamped }));
+            void applyField("history_limit", clamped);
+          }}
         />
       </label>
 
