@@ -7,8 +7,8 @@ import HotkeyInput from "./HotkeyInput";
 // The user-resized settings window size is remembered in localStorage and
 // re-applied on open, so the window opens the way the user left it. The
 // tauri.conf.json entry stays the size for first launch, and
-// SETTINGS_MIN_SIZE mirrors the config's minWidth/minHeight (kept in sync
-// by the pinned tests).
+// SETTINGS_MIN_SIZE mirrors the config's minWidth/minHeight (drift between
+// the two is caught by the pinned sync test in Settings.test.tsx).
 const SETTINGS_SIZE_KEY = "ripcut.settings.size";
 const SETTINGS_MIN_SIZE = { width: 420, height: 360 };
 

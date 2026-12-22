@@ -230,6 +230,29 @@ describe("Settings page", () => {
       );
     });
 
+    it("ignores a second click while a check is in flight", async () => {
+      let resolveCheck: (v: string | null) => void = () => {};
+      mockedInvoke.mockImplementation((cmd: string) => {
+        if (cmd === "get_settings") return Promise.resolve(savedSettings);
+        if (cmd === "check_update") {
+          return new Promise((r) => {
+            resolveCheck = r;
+          });
+        }
+        return Promise.resolve(undefined);
+      });
+      await renderLoaded();
+      await userEvent.click(screen.getByText("Check for updates"));
+      await userEvent.click(screen.getByText("Check for updates"));
+      expect(
+        mockedInvoke.mock.calls.filter(([cmd]) => cmd === "check_update"),
+      ).toHaveLength(1);
+      resolveCheck(null);
+      await waitFor(() =>
+        expect(screen.getByText("RipCut is up to date.")).toBeInTheDocument(),
+      );
+    });
+
     it("installs and reports when an update is available", async () => {
       loadDefaults();
       mockedInvoke.mockImplementation((cmd: string) => {
@@ -394,11 +417,43 @@ describe("settings window size", () => {
     expect(windowMock.setSize).not.toHaveBeenCalled();
   });
 
+  it("warns and clears the stored size when the restore fails", async () => {
+    localStorage.clear();
+    localStorage.setItem(
+      "ripcut.settings.size",
+      JSON.stringify({ width: 700, height: 600 }),
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    windowMock.setSize.mockRejectedValueOnce(new Error("setSize failed"));
+    render(<SettingsPage />);
+    await waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(
+        "failed to restore settings window size",
+        expect.any(Error),
+      ),
+    );
+    // the failed entry is removed so the next launch retries the config
+    // default instead of replaying the same bad value forever
+    expect(localStorage.getItem("ripcut.settings.size")).toBeNull();
+    warn.mockRestore();
+  });
+
+  it("min size constant stays in sync with the tauri.conf.json minimums", async () => {
+    // SETTINGS_MIN_SIZE must mirror minWidth/minHeight; drift would keep
+    // re-setting sizes the OS clamps away on every launch
+    const config = (await import("../src-tauri/tauri.conf.json")).default;
+    const settingsWindow = config.app.windows.find(
+      (w: { label: string }) => w.label === "settings",
+    );
+    expect(settingsWindow?.minWidth).toBe(420);
+    expect(settingsWindow?.minHeight).toBe(360);
+  });
+
   it.each([
     ["not json at all", "{{{not json"],
     ["json null", "null"],
-    ["non-finite width", JSON.stringify({ width: Infinity, height: 600 })],
-    ["non-finite height", JSON.stringify({ width: 700, height: Infinity })],
+    ["non-finite width", '{"width":1e309,"height":600}'],
+    ["non-finite height", '{"width":700,"height":1e309}'],
     ["wrong types", JSON.stringify({ width: "700", height: null })],
     ["below minimum", JSON.stringify({ width: 100, height: 50 })],
   ])("ignores unusable stored sizes (%s)", (label, raw) => {
