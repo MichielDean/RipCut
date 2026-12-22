@@ -145,8 +145,10 @@ wait_view_counter() { # wait_view_counter <wanted-counter> [timeout]
   local want="$1" timeout="${2:-$APP_TIMEOUT}"
   local deadline=$((SECONDS + timeout))
   while (( SECONDS < deadline )); do
+    # the space after the counter (searching= always follows) keeps
+    # counter=1/2 from matching counter=1/21; the no-trailing-space
+    # variant only tolerates counter ending the line
     [[ "$(last_view_line)" == *"counter=$want "* ]] && return 0
-    # `counter=` may end the line; tolerate both
     [[ "$(last_view_line)" == *"counter=$want" ]] && return 0
     sleep 0.5
   done

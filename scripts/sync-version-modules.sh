@@ -69,9 +69,9 @@ git config user.email "noreply@users.noreply.github.com"
 git commit -m "chore: sync version modules to $TAG [skip release-tag]" --no-verify
 
 if ! git push "$REMOTE" HEAD:main 2>push-err.log; then
-  # a rejected push means the release-sync App lost its bypass on the main
-  # ruleset (or the PAT fallback lost admin rights): fail loudly at the
-  # release so the identity gets repaired before the next release
+  # a rejected push means ACTIONS_PUSH_TOKEN lost admin rights (the only
+  # actor whose ruleset bypass applies on a user-owned repo): fail loudly
+  # at the release so the identity gets repaired before the next release
   cat push-err.log
   exit 1
 fi
