@@ -128,25 +128,6 @@ jobs:
           steps.rc.outputs.new_version == ''
         run: |
           echo "no feat/fix/breaking commits since the last tag; no release"
-      - name: mint the release-sync app token (when the app is configured)
-        # the owned release-sync GitHub App is the bypass actor on main's
-        # ruleset; its installation token pushes the sync commit and PRs
-        if: >-
-          ${{
-            github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-            steps.taggate.outputs.skip != 'true' &&
-            (steps.existing.outputs.tag != '' || steps.rc.outputs.new_version != '') &&
-            env.RELEASE_APP_ID != '' && env.RELEASE_APP_KEY != ''
-          }}
-        id: app-token
-        env:
-          RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
-          RELEASE_APP_KEY: ${{ secrets.RELEASE_APP_KEY }}
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.RELEASE_APP_ID }}
-          private-key: ${{ secrets.RELEASE_APP_KEY }}
-          owner: ${{ github.repository_owner }}
       - name: keep the version modules in sync with the tag
         # the version modules sync to main right after the tag push, so
         # the tagged tree stays the build source; the sync commit's
@@ -157,14 +138,16 @@ jobs:
           (steps.existing.outputs.tag != '' || steps.rc.outputs.new_version != '')
         env:
           ACTIONS_PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
-          APP_TOKEN: ${{ steps.app-token.outputs.token }}
           VERSION: ${{ steps.existing.outputs.version || steps.rc.outputs.new_version }}
           TAG: ${{ steps.existing.outputs.tag || steps.rc.outputs.new_tag }}
         run: |
-          # push identity in preference order: the owned release-sync GitHub
-          # App (bypass actor on the main ruleset, no expiry), then the
-          # admin PAT until the app exists
-          export PUSH_TOKEN="${APP_TOKEN:-${ACTIONS_PUSH_TOKEN}}"
+          # push identity: the owner's non-expiring classic PAT. The
+          # ripcut-release-sync App is bypass-listed on the main ruleset
+          # but a ruleset bypass for an installed App does not apply on
+          # user-owned repositories (push rejected with "required status
+          # checks are expected"; admin role bypass verified working
+          # 2026-12-22) — so the App is no longer minted here.
+          export PUSH_TOKEN="${ACTIONS_PUSH_TOKEN}"
           [[ -n "$PUSH_TOKEN" ]] || { echo "no push token available"; exit 1; }
           scripts/sync-version-modules.sh
 
