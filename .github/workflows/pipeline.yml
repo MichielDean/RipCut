@@ -8,9 +8,16 @@
 #   - push of a vX tag: the version job takes the pushed tag; the run
 #     builds from it (manual backfills).
 #   - PRs: test, build + e2e run on the PR tree across all three OSes, so
-#     the branch-protection required checks report real results on every
-#     PR. plain non-release main pushes (and version-sync commits) run
-#     nothing downstream of the version job except update-branches.
+#     the ruleset's required checks report real results on every PR.
+#     Exception: docs-only PRs — every commit typed docs: and every
+#     changed file a document (.md/.mdx/.txt/.rst/.adoc) — skip test,
+#     build, and e2e (build parents skip, e2e cascades to skipped); a
+#     skipped required check satisfies the ruleset, verified on the first
+#     docs-only PR (fallback: add an always-runs stub check to the
+#     ruleset). The classifier lives in one script in the version job;
+#     heavy jobs consume its single boolean output. plain non-release
+#     main pushes (and version-sync commits) run nothing downstream of
+#     the version job except update-branches.
 # Stage logic lives in reusable workflows next to this file: test.yml,
 # build.yml, e2e.yml, release.yml (promote + feed verify), and the
 # existing auto-update-branches.yml. build and e2e are called once per
@@ -73,6 +80,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.ref.outputs.tag || steps.rc.outputs.new_tag || steps.existing.outputs.tag }}
+      # PR runs only: 'false' means a docs-only PR (heavy stages skip);
+      # '' or 'true' elsewhere means the heavy stages run
+      heavy: ${{ steps.docs.outputs.heavy }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -150,11 +160,36 @@ jobs:
           export PUSH_TOKEN="${ACTIONS_PUSH_TOKEN}"
           [[ -n "$PUSH_TOKEN" ]] || { echo "no push token available"; exit 1; }
           scripts/sync-version-modules.sh
+      - name: docs-only PR classification (PR runs only)
+        # light PR = every commit subject typed docs: AND every changed
+        # file a document. one mismatch (mixed types, code files, merge
+        # commits, unknown shape) => heavy, so a docs: label can never
+        # walk code past the builds. the single heavy output is the whole
+        # gate; heavy caller jobs branch on it alone.
+        id: docs
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_ID: ${{ github.event.pull_request.base.sha }}
+          HEAD_ID: ${{ github.event.pull_request.head.sha }}
+        run: |
+          echo "heavy=true" >> "$GITHUB_OUTPUT"
+          mb=$(git merge-base "$BASE_ID" "$HEAD_ID" 2>/dev/null) || { echo "no merge base; treating as heavy"; exit 0; }
+          off_commits=$(git log --pretty=%s "$mb..$HEAD_ID" | grep -Evc '^docs(\([^)]*\))?!?: ' || true)
+          off_files=$(git diff --name-only "$mb..$HEAD_ID" | grep -Evc '\.(md|mdx|txt|rst|adoc)$' || true)
+          if [[ "$off_commits" == 0 && "$off_files" == 0 ]]; then
+            echo "docs-only PR: ${off_commits} off-type commits, ${off_files} non-doc files; heavy stages skip"
+            echo "heavy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "not docs-only (${off_commits} off-type commits, ${off_files} non-doc files); heavy stages run"
+          fi
 
   test:
     name: rust tests + selftest
     needs: [version]
-    if: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.version.outputs.tag != '' }}
+    # docs-only PRs skip (heavy != 'false' passes through as '' / 'true' elsewhere)
+    if: >-
+      ${{ (github.event_name != 'pull_request' || needs.version.outputs.heavy != 'false')
+          && (github.event_name != 'push' || github.ref != 'refs/heads/main' || needs.version.outputs.tag != '') }}
     uses: ./.github/workflows/test.yml
     secrets: inherit
 
@@ -162,8 +197,11 @@ jobs:
     name: build + sign
     needs: [version]
     # releases and tag pushes build; PRs and manual dispatches build for
-    # the required checks; non-release / version-sync main pushes skip
-    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
+    # the required checks (docs-only PRs skip); non-release /
+    # version-sync main pushes skip
+    if: >-
+      ${{ (github.event_name != 'pull_request' || needs.version.outputs.heavy != 'false')
+          && (github.event_name != 'push' || needs.version.outputs.tag != '') }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
@@ -175,7 +213,9 @@ jobs:
   build-macos:
     name: build + sign
     needs: [version]
-    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
+    if: >-
+      ${{ (github.event_name != 'pull_request' || needs.version.outputs.heavy != 'false')
+          && (github.event_name != 'push' || needs.version.outputs.tag != '') }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
@@ -187,7 +227,9 @@ jobs:
   build-windows:
     name: build + sign
     needs: [version]
-    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
+    if: >-
+      ${{ (github.event_name != 'pull_request' || needs.version.outputs.heavy != 'false')
+          && (github.event_name != 'push' || needs.version.outputs.tag != '') }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
@@ -198,6 +240,7 @@ jobs:
 
   e2e-linux:
     # starts as soon as the linux build lands, not when all builds finish
+    # (docs-only PRs: the build parent skips, so e2e cascades to skipped)
     name: e2e
     needs: [build-linux]
     uses: ./.github/workflows/e2e.yml
