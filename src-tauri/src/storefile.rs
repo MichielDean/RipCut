@@ -538,8 +538,7 @@ mod tests {
     }
 
     fn temp_dir(label: &str) -> PathBuf {
-        let dir = crate::state::testutil::temp_dir(&format!("storefile-{label}"));
-        dir
+        crate::state::testutil::temp_dir(&format!("storefile-{label}"))
     }
 
     fn store(path: &Path, keys: FakeKey) -> StoreFile {

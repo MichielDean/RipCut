@@ -985,13 +985,12 @@ mod tests {
         s.push_item(b);
         let file_a = format!("{}.png", {
             // a's file name: the first image's hash differs from b's
-            let first = std::fs::read_dir(&images)
+            std::fs::read_dir(&images)
                 .unwrap()
                 .flatten()
                 .map(|e| e.file_name().to_string_lossy().into_owned())
                 .find(|f| f != &file_b)
-                .unwrap();
-            first
+                .unwrap()
         });
 
         // favoriting the displayed item ("b", newest) keeps its file
