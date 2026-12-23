@@ -276,11 +276,15 @@ jobs:
     # every push to main — including the release-sync version commit — and
     # for release runs; plain PR runs skip it. the !cancelled() guard keeps
     # it running even when the release stages above fail or are cancelled.
+    # every push to main, release or version-sync: both need it (the sync
+    # push's own run must produce the "update outdated PR branches" check
+    # for the main ruleset's expected-checks bypass). tag-push runs and PR
+    # runs skip it: a tag run's release run already covers its tagging, and
+    # a queued duplicate is a harmless redundant re-scan, not a cancel.
     name: update outdated PR branches
     needs: [version]
     if: >-
-      ${{ !cancelled() &&
-          (needs.version.outputs.tag != '' ||
-           (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+      ${{ !cancelled() && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' }}
     uses: ./.github/workflows/auto-update-branches.yml
     secrets: inherit
