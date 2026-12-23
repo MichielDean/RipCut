@@ -112,11 +112,13 @@ jobs:
         if: inputs.heavy != 'false'
         with:
           name: bin-${{ inputs.name }}
+          # keep this artifact flat (only release/ paths): the e2e jobs
+          # download it into src-tauri/target/release and expect the bins
+          # directly there; extra universal-apple-darwin paths would
+          # reparent the zip's common ancestor and nest the download
           path: |
             src-tauri/target/release/ripcut*
             src-tauri/target/release/hookdaemon*
-            src-tauri/target/universal-apple-darwin/release/ripcut*
-            src-tauri/target/universal-apple-darwin/release/hookdaemon*
           if-no-files-found: error
       - name: stage release bundles
         if: inputs.heavy != 'false'
