@@ -31,6 +31,11 @@ pub fn accessibility_prompt() {
     }
 }
 
+/// Trust query without prompting, shared with the axpanel first-run card.
+pub unsafe fn ax_is_process_trusted_raw() -> bool {
+    AXIsProcessTrusted()
+}
+
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrusted() -> bool;

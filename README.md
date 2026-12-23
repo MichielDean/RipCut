@@ -27,9 +27,12 @@ at rest (AES-256-GCM, key in the OS keychain) — see
 Grab your installer from the
 [releases page](https://github.com/MichielDean/RipCut/releases):
 
-- **macOS:** open the `.dmg`, drag RipCut to Applications. Grant Accessibility
-  permission when prompted — pasting into other apps needs it. The installer
-  is self-signed; Gatekeeper asks once on first launch (right-click → Open).
+- **macOS:** open the `.dmg`, drag RipCut to Applications. The installer is
+  self-signed; Gatekeeper asks once on first launch (right-click → Open).
+  Grant Accessibility permission: RipCut shows a first-run card with a
+  **Grant** button that raises the macOS prompt. If the prompt leads to an
+  Accessibility list without RipCut, the grant never registered — run
+  `tccutil reset Accessibility app.ripcut.desktop`, relaunch, Grant.
 - **Windows:** run the `.exe` setup. SmartScreen warns on first run —
   "More info" → "Run anyway".
 - **Linux:** install the `.deb` or run the `.AppImage`. X11 vs Wayland below.
