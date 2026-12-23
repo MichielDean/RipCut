@@ -14,6 +14,10 @@ changed=$(git diff --cached --name-only)
 # fails a commit.
 rs_changed=$(printf '%s\n' "$changed" | grep '^src-tauri/.*\.rs$' || true)
 if [ -n "$rs_changed" ]; then
+    # The tauri context macro reads the configured frontendDist ("../dist"
+    # relative to src-tauri, so ./dist from the repo root) during clippy; a
+    # fresh worktree has no dist yet, so provide it before building.
+    [ -d dist ] || mkdir -p dist
     reformatted=$(printf '%s\n' "$rs_changed" | xargs rustfmt --edition 2021 --files-with-diff 2>/dev/null)
     if [ -n "$reformatted" ]; then
         printf '%s\n' "$reformatted" | xargs rustfmt --edition 2021
