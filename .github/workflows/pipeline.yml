@@ -267,14 +267,17 @@ jobs:
     secrets: inherit
 
   update-branches:
-    # final stage: after the pipeline finished on main content, rebase open
-    # PR branches that are behind onto the new main (see the reusable
-    # auto-update-branches workflow). runs for every push to main —
-    # including the release-sync version commit — and for release runs;
-    # plain PR runs skip it. runs even when the builds above were
-    # skipped or failed, since the rebasing only needs final main content.
+    # final stage: as soon as the version job has landed main's final
+    # content (the tag's sync commit), rebase open PR branches that are
+    # behind onto the new main (see the reusable auto-update-branches
+    # workflow). depends only on the version job: the rebasing needs final
+    # main content, not the builds — waiting on e2e would leave PR branches
+    # stale for the whole release chain (verified 2026-12-23). runs for
+    # every push to main — including the release-sync version commit — and
+    # for release runs; plain PR runs skip it. the !cancelled() guard keeps
+    # it running even when the release stages above fail or are cancelled.
     name: update outdated PR branches
-    needs: [version, test, build-linux, build-macos, build-windows, e2e-linux, e2e-macos, e2e-windows]
+    needs: [version]
     if: >-
       ${{ !cancelled() &&
           (needs.version.outputs.tag != '' ||
