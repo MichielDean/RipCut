@@ -51,7 +51,7 @@ fn trusted_now() -> bool {
 
 #[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
     /// Raises the Input Monitoring prompt, attributed to this app bundle —
     /// Apple's supported in-process request API for event-tap listening.
