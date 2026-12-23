@@ -1,0 +1,14 @@
+#!/bin/sh
+# New checkout without a target dir: start a background warm build so the
+# pre-commit clippy gate meets a warm target instead of building from nothing.
+# Triggering on the missing target (not on the ref shape of the checkout):
+# git worktree add reaches this hook with different prior-HEAD forms.
+cd "$(git rev-parse --show-toplevel)" || exit 0
+[ -d src-tauri ] || exit 0
+[ -f src-tauri/.warming ] && exit 0
+[ -d src-tauri/target ] && exit 0
+mkdir -p dist
+touch src-tauri/.warming
+# setsid detaches the warm build from git exiting, so it survives checkout.
+setsid sh -c 'cd src-tauri && PATH="$HOME/.cargo/bin:$PATH" cargo clippy --all-targets -- -D warnings >/dev/null 2>&1; rm -f .warming' >/dev/null 2>&1 &
+exit 0

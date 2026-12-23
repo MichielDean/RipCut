@@ -18,14 +18,21 @@ if [ -n "$rs_changed" ]; then
     # relative to src-tauri, so ./dist from the repo root) during clippy; a
     # fresh worktree has no dist yet, so provide it before building.
     [ -d dist ] || mkdir -p dist
-    reformatted=$(printf '%s\n' "$rs_changed" | xargs rustfmt --edition 2021 --files-with-diff 2>/dev/null)
-    if [ -n "$reformatted" ]; then
-        printf '%s\n' "$reformatted" | xargs rustfmt --edition 2021
-        printf '%s\n' "$reformatted" | xargs git add
-        echo "rustfmt adjusted:" >&2
-        printf '%s\n' "$reformatted" | sed 's/^/  /' >&2
+    if [ -f src-tauri/.warming ] || [ ! -d src-tauri/target ]; then
+        # post-checkout is warming the target for this fresh worktree; the
+        # clippy build lock would freeze this commit behind it. Skip once here
+        # so the commit stays instant; CI remains the pre-merge clippy gate.
+        echo "pre-commit: clippy skipped (worktree target is warming or cold)" >&2
+    else
+        reformatted=$(printf '%s\n' "$rs_changed" | xargs rustfmt --edition 2021 --files-with-diff 2>/dev/null)
+        if [ -n "$reformatted" ]; then
+            printf '%s\n' "$reformatted" | xargs rustfmt --edition 2021
+            printf '%s\n' "$reformatted" | xargs git add
+            echo "rustfmt adjusted:" >&2
+            printf '%s\n' "$reformatted" | sed 's/^/  /' >&2
+        fi
+        (cd src-tauri && cargo clippy --all-targets -- -D warnings)
     fi
-    (cd src-tauri && cargo clippy --all-targets -- -D warnings)
 fi
 
 # TypeScript check only when a TS file changed, ignoring src-tauri (which
