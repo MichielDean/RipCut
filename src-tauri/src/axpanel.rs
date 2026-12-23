@@ -12,6 +12,8 @@
 //! the Accessibility list.
 
 #[cfg(target_os = "macos")]
+use crate::diag;
+#[cfg(target_os = "macos")]
 use crate::keyhook;
 use serde::Serialize;
 
@@ -122,12 +124,18 @@ pub fn ax_request_trust(app: tauri::AppHandle<tauri::Wry>) {
                         });
                     }
                     Err(e) => {
-                        diag::app_log(&app, &format!("could not raise the accessibility prompt: {e}"));
+                        diag::app_log(
+                            &app,
+                            &format!("could not raise the accessibility prompt: {e}"),
+                        );
                     }
                 }
             }
             Err(e) => {
-                diag::app_log(&app, &format!("current_exe unreadable; skipping accessibility prompt: {e}"));
+                diag::app_log(
+                    &app,
+                    &format!("current_exe unreadable; skipping accessibility prompt: {e}"),
+                );
             }
         }
     }
