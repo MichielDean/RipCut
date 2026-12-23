@@ -30,7 +30,10 @@ fn capability_entry_is_default_and_reaches_both_windows() {
     );
     for window in ["main", "settings"] {
         assert!(
-            doc["windows"].as_array().map(|w| w.iter().any(|v| v.as_str() == Some(window))).unwrap_or(false),
+            doc["windows"]
+                .as_array()
+                .map(|w| w.iter().any(|v| v.as_str() == Some(window)))
+                .unwrap_or(false),
             "the capability file no longer targets the '{window}' window — that window's frontend gets denied"
         );
     }
