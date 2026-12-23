@@ -26,4 +26,5 @@ export const commands = {
 
 export const events = {
   viewUpdated: "view-updated",
+  updateStatus: "update-status",
 } as const;

@@ -11,6 +11,7 @@ import { describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
 import SettingsPage, { FIELD_PATCH_TAGS } from "./Settings";
+import { events } from "./commands";
 
 const mockedInvoke = vi.mocked(invoke);
 
@@ -136,6 +137,15 @@ describe("rust↔frontend contract", () => {
         `frontend invokes "${cmd}" but rust's generate_handler! doesn't register it`,
       ).toBe(true);
     }
+
+    // the two sides share the event names: the frontend's set must equal
+    // the quoted strings in src-tauri/src/events.rs exactly — a rename on
+    // either side turns red here instead of failing silently at runtime
+    const rustEvents =
+      read("events.rs")
+        .match(/"([\w-]+)"/g)
+        ?.map((s) => s.slice(1, -1)) ?? [];
+    expect(Object.values(events).sort()).toEqual(rustEvents.sort());
   });
 
   it("the frontend's FieldPatch tag list is exactly the Rust enum's variants", () => {
