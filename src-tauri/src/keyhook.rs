@@ -187,17 +187,19 @@ pub mod inapp {
     static CB: std::sync::OnceLock<std::sync::Arc<Sender>> = std::sync::OnceLock::new();
 
     unsafe extern "system" fn callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code as u32 == HC_ACTION {
-            let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
-            if let Some(sender) = CB.get() {
-                let is_press =
-                    (kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080)) == KBDLLHOOKSTRUCT_FLAGS(0);
-                if let Some(cb) = sender.callback.lock().unwrap().as_ref() {
-                    cb(is_press, kb.vkCode);
+        unsafe {
+            if code as u32 == HC_ACTION {
+                let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
+                if let Some(sender) = CB.get() {
+                    let is_press =
+                        (kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080)) == KBDLLHOOKSTRUCT_FLAGS(0);
+                    if let Some(cb) = sender.callback.lock().unwrap().as_ref() {
+                        cb(is_press, kb.vkCode);
+                    }
                 }
             }
+            CallNextHookEx(None, code, wparam, lparam)
         }
-        CallNextHookEx(None, code, wparam, lparam)
     }
 
     /// Installs the hook in-process; forwards (is_press, vk) via `forward`.
