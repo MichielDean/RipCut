@@ -518,6 +518,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let show_item = MenuItemBuilder::with_id("show", "Show RipCut").build(app)?;
     let settings_item = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
     let clear_item = MenuItemBuilder::with_id("clear", "Clear history").build(app)?;
+    let check_updates_item =
+        MenuItemBuilder::with_id("check_updates", "Check for updates…").build(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
     let menu = MenuBuilder::new(app)
         .item(&show_item)
@@ -525,6 +527,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .item(&settings_item)
         .separator()
         .item(&clear_item)
+        .separator()
+        .item(&check_updates_item)
         .separator()
         .item(&quit_item)
         .build()?;
@@ -550,6 +554,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 }
                 "settings" => {
                     show_window_focused(app, "settings", true);
+                }
+                "check_updates" => {
+                    updates::tray_check_update(app.clone());
                 }
                 "quit" => {
                     app.exit(0);
@@ -645,7 +652,7 @@ impl TrayClickArbiter {
 /// Shows a window with focus, centering it first when `center` is set
 /// (fixed-overlay windows are re-centered, the settings window centers as
 /// an app-launch style reveal). Used by the tray menu and tray click.
-fn show_window_focused(app: &tauri::AppHandle<tauri::Wry>, label: &str, center: bool) {
+pub(crate) fn show_window_focused(app: &tauri::AppHandle<tauri::Wry>, label: &str, center: bool) {
     if let Some(window) = app.get_webview_window(label) {
         window.show().ok();
         window.set_focus().ok();

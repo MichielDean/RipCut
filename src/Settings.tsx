@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { commands } from "./commands";
+import { listen } from "@tauri-apps/api/event";
+import { commands, events } from "./commands";
 import HotkeyInput from "./HotkeyInput";
 import {
   Draft,
@@ -92,6 +93,30 @@ export default function SettingsPage() {
   const [autostart, setAutostart] = useState<boolean | null>(null);
   const [autostartInFlight, runAutostart] = useSingleFlight();
   const [updateInFlight, runUpdate] = useSingleFlight();
+  // Update work the tray menu started: the backend emits its progress on
+  // update-status, and `active` holds this page's button off while a
+  // tray-started check or install is running so the two can't double-run.
+  const [trayUpdateRunning, setTrayUpdateRunning] = useState(false);
+  useEffect(() => {
+    // The listen() promise can resolve after unmount, so its off-handle
+    // would land in a disposed array; a cancelled flag invokes it the
+    // moment it arrives instead of leaving the listener attached.
+    let cancelled = false;
+    let off: (() => void) | undefined;
+    listen<{ text: string; active: boolean }>(events.updateStatus, (event) => {
+      setUpdateStatus(event.payload.text);
+      setTrayUpdateRunning(event.payload.active);
+    })
+      .then((unlisten) => {
+        if (cancelled) unlisten();
+        else off = unlisten;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, []);
   // last committed history depth: the blur commit protocol (commitNumber)
   // restores this when the field is left unusable, rather than committing
   // a value that would silently wipe history
@@ -144,18 +169,24 @@ export default function SettingsPage() {
   const checkUpdate = () =>
     runUpdate(async () => {
       setUpdateStatus("Checking for updates…");
+      let version: string;
       try {
-        const version = await invoke<string>(commands.checkUpdate);
-        if (version) {
-          setUpdateStatus(
-            `Version ${version} available — installing now. The app will restart.`,
-          );
-          await invoke(commands.installUpdate);
-        } else {
-          setUpdateStatus("RipCut is up to date.");
-        }
+        version = await invoke<string>(commands.checkUpdate);
       } catch (error) {
         setUpdateStatus(`Update check failed: ${String(error)}`);
+        return;
+      }
+      if (!version) {
+        setUpdateStatus("RipCut is up to date.");
+        return;
+      }
+      setUpdateStatus(
+        `Version ${version} available — installing now. The app will restart.`,
+      );
+      try {
+        await invoke(commands.installUpdate);
+      } catch (error) {
+        setUpdateStatus(`Update install failed: ${String(error)}`);
       }
     });
 
@@ -310,7 +341,7 @@ export default function SettingsPage() {
 
       </div>
       <div className="actions">
-        <button disabled={updateInFlight} onClick={checkUpdate}>Check for updates</button>
+        <button disabled={updateInFlight || trayUpdateRunning} onClick={checkUpdate}>Check for updates</button>
         {updateStatus && <div className="status">{updateStatus}</div>}
         {status && <div className="status">{status}</div>}
       </div>

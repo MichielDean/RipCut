@@ -3,3 +3,7 @@
 //! silent drift; both sides resolve one definition.
 
 pub const VIEW_EVENT: &str = "view-updated";
+
+/// Progress and result text for update checks the tray menu starts. The
+/// Settings page renders the payload in its update status line.
+pub const UPDATE_STATUS_EVENT: &str = "update-status";
