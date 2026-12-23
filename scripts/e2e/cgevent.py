@@ -42,6 +42,7 @@ KEYCODES = {
     "tab": 48,
     "enter": 36,
     "left": 123,
+    "right": 124,
     "cmd": 55,
     "shift": 56,
     " ": 49,
