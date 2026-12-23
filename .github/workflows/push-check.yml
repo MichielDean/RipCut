@@ -1,0 +1,23 @@
+name: push-check diagnostics
+on:
+  workflow_dispatch:
+jobs:
+  verify-bypass-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.ACTIONS_PUSH_TOKEN }}
+      - name: dry-run and real-push probe to main
+        env:
+          ACTIONS_PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
+        run: |
+          set -e
+          echo "token length present: ${#ACTIONS_PUSH_TOKEN}"
+          git remote set-url origin "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/MichielDean/RipCut.git"
+          git fetch origin main
+          # probe: push the exact remote head back to main (no-op content)
+          git push --dry-run origin origin/main:main || { echo "DRY-RUN REJECTED"; exit 1; }
+          echo "--- real push probe (no-op) ---"
+          git push origin origin/main:main || { echo "REAL PUSH REJECTED"; exit 1; }
+          echo "push probe OK"
