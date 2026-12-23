@@ -1,5 +1,5 @@
-import { render, screen, act } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, act, fireEvent, cleanup } from "@testing-library/react";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import type { StoreView } from "./App";
 
@@ -20,7 +20,9 @@ function invokeLog(): InvokeCmd[] {
         cmd !== "platform_status" &&
         cmd !== "encryption_notice" &&
         // render receipts are wiring byproducts, not dispatch behavior
-        cmd !== "report_view",
+        cmd !== "report_view" &&
+        // first-run card wiring, covered by its own tests
+        cmd !== "ax_panel_status",
     )
     .map((call) => ({ cmd: call[0], args: (call[1] ?? {}) as Record<string, unknown> }));
 }
@@ -55,11 +57,27 @@ function key(key: string, opts: Partial<KeyboardEventInit> = {}) {
 
 let latestView: StoreView | null = null;
 
+// Overridable per-test accessibility status; default trusted so only the
+// dedicated card tests render it.
+const axStub = { trusted: true, in_applications: true };
+
+// Matches the App panel's poll interval; tests advance fake timers in
+// these terms instead of hard-coding the number twice.
+const AX_POLL_MS = 2000;
+
 beforeEach(() => {
   latestView = view();
   mockedInvoke.mockReset().mockImplementation((cmd: string) => {
     if (cmd === "get_view") return Promise.resolve(latestView);
     if (cmd === "get_settings") return Promise.resolve(fullSettings);
+    if (cmd === "ax_panel_status")
+      // trusted by default: the first-run card stays off unless a test
+      // flips this stub
+      return Promise.resolve({
+        trusted: axStub.trusted,
+        translocated: false,
+        in_applications: axStub.in_applications,
+      });
     return Promise.resolve(undefined);
   });
 });
@@ -197,5 +215,73 @@ describe("App state sync", () => {
       cb({ payload: view({ items: [{ content: "fresh" }] }) });
     });
     expect(screen.getByText("fresh")).toBeInTheDocument();
+  });
+});
+
+describe("accessibility first-run card", () => {
+  afterEach(cleanup);
+  function axPanel(over: { trusted: boolean; translocated?: boolean; in_applications?: boolean }) {
+    return {
+      translocated: false,
+      in_applications: true,
+      ...over,
+    };
+  }
+
+  it("renders instead of the bezel while untrusted, and Grant raises the prompt", async () => {
+    let status = axPanel({ trusted: false });
+    mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+      if (cmd === "get_view") return Promise.resolve(latestView);
+      if (cmd === "ax_panel_status") return Promise.resolve(status);
+      if (cmd === "ax_request_trust") {
+        // the prompt lands its Allow; the next poll sees it
+        status = axPanel({ trusted: true });
+        return Promise.resolve();
+      }
+      return Promise.resolve(undefined);
+    });
+
+    await renderApp();
+    expect(screen.getByText("One permission needed")).toBeInTheDocument();
+    // the normal bezel body is hidden while the card is up
+    expect(screen.queryByText("hello world")).not.toBeInTheDocument();
+
+    act(() => {
+      fireEvent.click(screen.getByText("Grant"));
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("ax_request_trust");
+
+    // the poll picks the re-granted trust up and the bezel returns
+    await act(async () => {
+      vi.advanceTimersByTime(AX_POLL_MS);
+    });
+    expect(screen.queryByText("One permission needed")).not.toBeInTheDocument();
+    expect(screen.getByText("hello world")).toBeInTheDocument();
+  });
+
+  it("the card's pane button deep-links to the Accessibility pane", async () => {
+    axStub.trusted = false;
+    await renderApp();
+    act(() => {
+      fireEvent.click(screen.getByText("Open the pane"));
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("ax_open_pane");
+  });
+
+  it("warns that a grant will not stick when running outside /Applications", async () => {
+    axStub.trusted = false;
+    axStub.in_applications = false;
+    await renderApp();
+    expect(
+      screen.getByText(/Move the app to \/Applications/),
+    ).toBeInTheDocument();
+    axStub.in_applications = true;
+  });
+
+  it("stays in the trusted bezel once ax_panel_status reports trusted", async () => {
+    axStub.trusted = true;
+    await renderApp();
+    expect(screen.queryByText("One permission needed")).not.toBeInTheDocument();
+    expect(screen.getByText("hello world")).toBeInTheDocument();
   });
 });
