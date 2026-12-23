@@ -127,3 +127,6 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
         Ok(())
     }
 }
+fn probe() {
+    let y = 2;
+}
