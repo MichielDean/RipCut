@@ -34,6 +34,15 @@ Rules:
 - Mark a breaking change even when the version bump consequence feels
   large: the `!:` marker is the only mechanism the script honors, so an
   unmarked breaking `feat` silently ships as a minor bump.
+- Title every PR by the highest release tier present across the PR's
+  commits. Squash merge takes the PR title as the main-branch commit
+  subject, so the title is the only type the version job ever reads: a
+  `docs:` or `refactor:` title over a PR that carries any `feat` or `fix`
+  work suppresses version bumps and hides real changes. Check the whole
+  commit list (`feat!` > `feat` > `fix` > `test` > `chore`/`docs`/`ci`/
+  `refactor`) and give the title the tier of the most significant commit;
+  the summary then describes the title commit's scope. A PR whose subject
+  undercuts its own contents is the defect to check before merge.
 - Non-draft release-state changes (`chore(release): vX.Y.Z`) are produced
   by the pipeline approval gate itself; write that exact form only when
   bumping versions by hand per the release skill.
