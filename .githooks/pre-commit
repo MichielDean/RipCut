@@ -1,12 +1,16 @@
 #!/bin/sh
-# Pre-commit gate: a commit ships clean of warnings.
+# Pre-commit gate: a commit ships formatted and clean of warnings.
 set -e
 cd "$(git rev-parse --show-toplevel)"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 changed=$(git diff --cached --name-only)
 
-if echo "$changed" | grep -q '^src-tauri/.*\.rs$'; then
+# Rust: gate on rustfmt first, then clippy, so a commit ships formatted and
+# clean of warnings. Run `cargo fmt` to fix what this gate flags.
+rs_changed=$(printf '%s\n' "$changed" | grep '^src-tauri/.*\.rs$' || true)
+if [ -n "$rs_changed" ]; then
+    (cd src-tauri && cargo fmt --check)
     (cd src-tauri && cargo clippy --all-targets -- -D warnings)
 fi
 
