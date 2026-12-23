@@ -41,15 +41,9 @@ fn status_from_exe(trusted: bool, exe: &std::path::Path) -> AxPanelStatus {
 
 #[cfg(target_os = "macos")]
 fn trusted_now() -> bool {
-    // SAFETY: plain FFI queries without prompting; see keyhook_macos.
-    // Two services gate the app: Accessibility (sending keystrokes /
-    // AppleEvents) and Input Monitoring (CGEventTap listening for the
-    // global hotkey). The tap's own macOS prompt fires at startup, so the
-    // card must reflect BOTH or it vanishes while hotkeys still fail.
-    // SAFETY: plain FFI query without prompting; see keyhook_macos.
+    #[cfg(target_os = "macos")]
     unsafe {
-        keyhook::ax_is_process_trusted_raw()
-            && (CGPreflightListenEventAccess() != 0)
+        keyhook::ax_is_process_trusted_raw() && CGPreflightListenEventAccess()
     }
 }
 
@@ -65,6 +59,14 @@ extern "C" {
 #[cfg(not(target_os = "macos"))]
 fn trusted_now() -> bool {
     true
+}
+
+/// Trust summary used at startup, before the webview exists: whether the
+/// first-run permission card must own the screen. Cheap preflight (never
+/// prompts).
+#[cfg(target_os = "macos")]
+pub fn initially_trusted() -> bool {
+    trusted_now()
 }
 
 /// Current Accessibility trust plus the location facts the panel needs to

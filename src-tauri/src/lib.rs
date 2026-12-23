@@ -685,21 +685,32 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
         attach_window_geometry(app, &window);
     }
 
+    #[cfg(target_os = "macos")]
+    // macOS permission catch-22: a minimized start hides the bezel, and
+    // the only way to surface it again is the hotkey — which is dead
+    // until Accessibility + Input Monitoring are granted. When untrusted,
+    // the first-run permission card wins over the minimize preference:
+    // show it (centered).
+    let needs_permission = !axpanel::initially_trusted();
+    #[cfg(not(target_os = "macos"))]
+    let needs_permission = false;
+
     // Closing the window hides it instead of quitting
     if let Some(window) = app.get_webview_window("main") {
         // Windows-only quirk: WebView2 fails with "Invalid window
         // handle" when a window is created with visible:false, so the
         // window is always created visible, then hidden when the user
         // asked for a minimized start.
-        if settings.start_minimized {
+        if settings.start_minimized && !needs_permission {
             let _ = window.hide();
         }
         hide_on_close(&window);
     }
 
     // If the user opted to NOT start minimized, show the bezel — but
-    // still without stealing focus from the current window.
-    if !settings.start_minimized {
+    // still without stealing focus from the current window. (When the
+    // permission card needs the window above, center it for them.)
+    if !settings.start_minimized || needs_permission {
         let state: tauri::State<AppState> = app.state();
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.center();
