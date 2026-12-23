@@ -31,3 +31,9 @@
 - **Window geometry** — the remembered size of a resizable window. It is a Settings value like any other: written as the user sizes the window, restored when the window next opens, and if what is stored cannot be honored, it is repaired to a valid size.
 
 - **Hotkey** — the structured form of a configurable trigger description: its modifiers (a closed set: ctrl, cmd, shift, alt) plus its key. Descriptions are parsed once into the Hotkey; every consumer (chord-release policy, shortcut registration, compositor binding) reads the same parse.
+
+- **Paste plan** — the one data description of a single paste: its fixed ordered steps and what got pasted, decided before any effect fires. The plan is the interface of the paste module; execution carries the steps out. Every paste request yields exactly one plan.
+
+- **Paste address** — the app that actually holds keyboard focus when the paste fires. The plan is delivered into the paste address, whatever the app handed focus to — never a remembered guess.
+
+- **Paste verdict** — the closed outcome of one paste plan: Pasted, NoSelection, WriteFailed, MissingAsset, PasteBackUnavailable. Each verdict carries its one consequence: an un-Pasted verdict never injects a paste, never promotes an entry, and tells the user what happened in place.
