@@ -5,25 +5,27 @@ on:
   workflow_call:
     inputs:
       heavy:
-        description: "'false' on a docs-only PR: the named job skips (still reported, so the ruleset sees its context)"
+        description: "'false' on a docs-only PR: the job's steps skip so it completes as a fast success with its required check name"
         type: string
         default: ''
 
 jobs:
   test:
-    # skipped (skipped satisfies the ruleset) on a docs-only PR
-    if: inputs.heavy != 'false'
     name: rust tests + selftest
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        if: inputs.heavy != 'false'
         with:
           fetch-depth: 0
           fetch-tags: true
       - uses: dtolnay/rust-toolchain@stable
+        if: inputs.heavy != 'false'
       - uses: Swatinem/rust-cache@v2
+        if: inputs.heavy != 'false'
       - name: install linux deps
+        if: inputs.heavy != 'false'
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           # mirror congestion can stretch a plain install past the job cap;
@@ -35,18 +37,23 @@ jobs:
           done
           sudo apt-get install -y -qq -o Acquire::Retries=10 --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpipewire-0.3-dev libgbm-dev libegl-dev
       - name: placeholder dist for the tauri context macro
+        if: inputs.heavy != 'false'
         run: mkdir -p dist && printf '<html></html>' > dist/index.html
       - name: rust tests
+        if: inputs.heavy != 'false'
         working-directory: src-tauri
         run: cargo test --locked
       - name: selftest (headless integration chain)
+        if: inputs.heavy != 'false'
         working-directory: src-tauri
         run: cargo run --quiet -- --selftest
       - uses: actions/setup-node@v7
+        if: inputs.heavy != 'false'
         with:
           node-version: 22
           cache: npm
       - name: frontend tests (unit + component + contract)
+        if: inputs.heavy != 'false'
         run: |
           npm ci
           npm test
