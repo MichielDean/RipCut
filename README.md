@@ -41,7 +41,10 @@ Grab your installer from the
 
 ## Update
 
-Tray icon → Settings → **Check for updates**. Or download the latest installer.
+Tray icon → Settings → **Check for updates**, or right-click the tray icon →
+**Check for updates…** (the result shows in the Settings window's status line;
+an available version installs itself and the app restarts). Or download the
+latest installer.
 
 ## Use it
 

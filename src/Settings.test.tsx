@@ -1,4 +1,4 @@
-import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, cleanup, fireEvent, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
@@ -281,6 +281,53 @@ describe("Settings page", () => {
       await waitFor(() =>
         expect(screen.getByText(/Update check failed: .*offline/i)).toBeInTheDocument(),
       );
+    });
+  });
+
+  describe("tray-initiated update status", () => {
+    const listenMock = async () =>
+      vi.mocked((await import("@tauri-apps/api/event")).listen);
+    const updateStatusHandler = async () => {
+      const listen = await listenMock();
+      await renderLoaded();
+      const call = listen.mock.calls.find(([ev]) => ev === "update-status");
+      expect(call).toBeDefined();
+      return call![1] as (e: { payload: { text: string; active: boolean } }) => void;
+    };
+
+    it("renders a tray event's status and disables the button while the flow is active", async () => {
+      const cb = await updateStatusHandler();
+      act(() => {
+        cb({ payload: { text: "Checking for updates…", active: true } });
+      });
+      expect(screen.getByText("Checking for updates…")).toBeInTheDocument();
+      expect(
+        screen.getByText("Check for updates").closest("button")!.disabled,
+      ).toBe(true);
+
+      act(() => {
+        cb({ payload: { text: "RipCut is up to date.", active: false } });
+      });
+      await waitFor(() =>
+        expect(
+          screen.getByText("Check for updates").closest("button")!.disabled,
+        ).toBe(false),
+      );
+    });
+
+    it("unsubscribes from update-status on unmount", async () => {
+      const listen = await listenMock();
+      let off: ReturnType<typeof vi.fn> | undefined;
+      listen.mockImplementation((name: string) => {
+        if (name !== "update-status") return Promise.resolve(() => {});
+        const unlisten = vi.fn();
+        off = unlisten;
+        return Promise.resolve(unlisten);
+      });
+      await renderLoaded();
+      expect(off).toBeTypeOf("function");
+      cleanup();
+      expect(off!).toHaveBeenCalled();
     });
   });
 
