@@ -1,0 +1,25 @@
+name: push-check real content
+on:
+  workflow_dispatch:
+jobs:
+  real-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.ACTIONS_PUSH_TOKEN }}
+      - name: real content push to main with ACTIONS_PUSH_TOKEN
+        env:
+          ACTIONS_PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
+        run: |
+          set -e
+          git remote set-url origin "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/MichielDean/RipCut.git"
+          git config user.email agent@lobsterdog
+          git config user.name lobsterdog
+          echo "probe $(date -u +%s)" > .github/push-probe-marker
+          git add .github/push-probe-marker
+          git commit -m "ci: push probe marker [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main 2>&1 | tee push.log
+          if grep -q "GH013\|rejected" push.log; then echo "REAL PUSH REJECTED"; exit 1; fi
+          echo "REAL CONTENT PUSH OK"
