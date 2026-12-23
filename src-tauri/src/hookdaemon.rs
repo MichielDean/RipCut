@@ -41,20 +41,22 @@ mod win_impl {
     static SENDER_CB: std::sync::OnceLock<std::sync::Arc<Sender>> = std::sync::OnceLock::new();
 
     unsafe extern "system" fn callback(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        if code as u32 == HC_ACTION {
-            let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
-            if let Some(sender) = SENDER_CB.get() {
-                let is_press =
-                    (kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080)) == KBDLLHOOKSTRUCT_FLAGS(0);
-                let mut line = Vec::with_capacity(10);
-                line.push(if is_press { b'1' } else { b'0' });
-                line.push(b' ');
-                line.extend_from_slice(kb.vkCode.to_string().as_bytes());
-                line.push(b'\n');
-                sender.send(&line);
+        unsafe {
+            if code as u32 == HC_ACTION {
+                let kb = *(lparam.0 as *const KBDLLHOOKSTRUCT);
+                if let Some(sender) = SENDER_CB.get() {
+                    let is_press =
+                        (kb.flags & KBDLLHOOKSTRUCT_FLAGS(0x0080)) == KBDLLHOOKSTRUCT_FLAGS(0);
+                    let mut line = Vec::with_capacity(10);
+                    line.push(if is_press { b'1' } else { b'0' });
+                    line.push(b' ');
+                    line.extend_from_slice(kb.vkCode.to_string().as_bytes());
+                    line.push(b'\n');
+                    sender.send(&line);
+                }
             }
+            CallNextHookEx(None, code, wparam, lparam)
         }
-        CallNextHookEx(None, code, wparam, lparam)
     }
 
     fn tcp_log(msg: &str) {

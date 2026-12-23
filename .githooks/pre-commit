@@ -15,9 +15,13 @@ if [ -n "$rs_changed" ]; then
     # relative to src-tauri, so ./dist from the repo root) during clippy; a
     # fresh worktree has no dist yet, so provide it before building.
     [ -d dist ] || mkdir -p dist
-    reformatted=$(printf '%s\n' "$rs_changed" | xargs rustfmt --edition 2021 --files-with-diff 2>/dev/null)
+    # Format at the crate's own edition: the rust-2024-edition sources
+    # (let chains, unsafe extern) are invalid at edition 2021 and rustfmt
+    # would reject them, aborting every commit.
+    edition=$(sed -n 's/^edition *= *"\(.*\)"/\1/p' src-tauri/Cargo.toml)
+    reformatted=$(printf '%s\n' "$rs_changed" | xargs rustfmt --edition "$edition" --files-with-diff 2>/dev/null)
     if [ -n "$reformatted" ]; then
-        printf '%s\n' "$reformatted" | xargs rustfmt --edition 2021
+        printf '%s\n' "$reformatted" | xargs rustfmt --edition "$edition"
         printf '%s\n' "$reformatted" | xargs git add
         echo "rustfmt adjusted:" >&2
         printf '%s\n' "$reformatted" | sed 's/^/  /' >&2

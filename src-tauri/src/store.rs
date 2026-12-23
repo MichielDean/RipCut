@@ -195,10 +195,10 @@ impl StoreState {
     ) -> Vec<String> {
         let mut evicted = Vec::new();
         while items.len() > max {
-            if let Some(item) = items.pop_back() {
-                if let ItemKind::Image { file, .. } = item.kind {
-                    evicted.push(file);
-                }
+            if let Some(item) = items.pop_back()
+                && let ItemKind::Image { file, .. } = item.kind
+            {
+                evicted.push(file);
             }
         }
         evicted

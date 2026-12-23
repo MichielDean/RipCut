@@ -6,8 +6,9 @@ description = "Keyboard-first clipboard history manager for Windows, macOS and L
 authors = []
 license = "MIT"
 repository = ""
-edition = "2021"
-# keyring 4.2.0 requires Rust 1.88 (tightest of our dependency MSRVs).
+edition = "2024"
+# keyring 4.2.0 requires Rust 1.88 (tightest of our dependency MSRVs,
+# above edition 2024's own 1.85 floor).
 rust-version = "1.88"
 
 [features]
