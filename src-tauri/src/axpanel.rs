@@ -95,17 +95,44 @@ pub fn ax_open_pane() {
 /// Accessibility (a short-lived copy of this app binary — see module docs
 /// for why). No-op on other platforms.
 #[tauri::command]
-pub fn ax_request_trust() {
+pub fn ax_request_trust(app: tauri::AppHandle<tauri::Wry>) {
     #[cfg(target_os = "macos")]
     {
         unsafe {
             CGRequestListenEventAccess();
         }
-        let exe = std::env::current_exe().unwrap_or_default();
-        let _ = std::process::Command::new(exe)
-            .arg("--accessibility-prompt")
-            .spawn();
+        match std::env::current_exe() {
+            Ok(exe) => {
+                // The child lives until the user answers the prompt; reap
+                // it off the command thread so no zombie rows up.
+                let child = std::process::Command::new(exe)
+                    .arg("--accessibility-prompt")
+                    .spawn();
+                match child {
+                    Ok(mut child) => {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            let line = match child.wait() {
+                                Ok(status) => {
+                                    format!("accessibility prompt child exit: {status}")
+                                }
+                                Err(e) => format!("accessibility prompt child wait failed: {e}"),
+                            };
+                            diag::app_log(&app, &line);
+                        });
+                    }
+                    Err(e) => {
+                        diag::app_log(&app, &format!("could not raise the accessibility prompt: {e}"));
+                    }
+                }
+            }
+            Err(e) => {
+                diag::app_log(&app, &format!("current_exe unreadable; skipping accessibility prompt: {e}"));
+            }
+        }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
 }
 
 #[cfg(test)]

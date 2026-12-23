@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -40,6 +40,9 @@ export default function App() {
   const [platform, setPlatform] = useState<PlatformStatus | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [ax, setAx] = useState<AxPanelStatus | null>(null);
+  // Re-spawning the trust prompts on every double-click would stack
+  // duplicate children; one in-flight window per poll tick.
+  const grantInFlight = useRef(false);
 
   if (getCurrentWebviewWindow().label === "settings") {
     return <SettingsPage />;
@@ -109,8 +112,9 @@ export default function App() {
     wire();
 
     // Accessibility first-run card: refresh once, then poll the real TCC
-    // state (reactive — the grant can land any second) and stop the
-    // moment it reports trusted.
+    // state (reactive — the grant can land any second). A transient IPC
+    // failure keeps polling: a dead poll recreates exactly the invisible
+    // untrusted-app trap the card exists to prevent.
     let stopped = false;
     let axTimer: number | undefined;
     const refreshAx = () => {
@@ -123,8 +127,8 @@ export default function App() {
           }
         })
         .catch(() => {
-          // backend without the command (older binary / tests): no card
-          window.clearInterval(axTimer);
+          // transient IPC failure / older backend without the command:
+          // keep polling, but never hold the card on an unreadable state
           setAx(null);
         });
     };
@@ -150,6 +154,11 @@ export default function App() {
         <AxCard
           ax={ax}
           onGrant={() => {
+            if (grantInFlight.current) return;
+            grantInFlight.current = true;
+            window.setTimeout(() => {
+              grantInFlight.current = false;
+            }, AX_POLL_MS);
             void invoke(commands.axRequestTrust).catch(() => {});
           }}
           onOpenPane={() => {
