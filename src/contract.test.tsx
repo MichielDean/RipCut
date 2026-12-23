@@ -67,6 +67,8 @@ function stubBackend() {
     if (cmd === "get_view") return Promise.resolve(sampleView());
     if (cmd === "get_settings") return Promise.resolve(sampleSettings());
     if (cmd === "platform_status") return Promise.resolve({ platform: "linux" });
+    if (cmd === "ax_panel_status")
+      return Promise.resolve({ trusted: true, translocated: false, in_applications: true });
     if (cmd === "update_settings") return Promise.resolve(sampleSettings());
     if (cmd === "check_update") return Promise.resolve("1.2.3");
     return Promise.resolve(undefined);
