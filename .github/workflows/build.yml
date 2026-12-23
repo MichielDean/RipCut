@@ -86,7 +86,18 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run tauri -- build --target universal-apple-darwin --bundles ${{ inputs.bundles }} --config "$(cat version-override.json)"
+        run: |
+          # tauri's universal2 flow lipos only the main app binary, so the
+          # secondary hookdaemon binary is absent when the bundler expects
+          # to copy it from target/universal-apple-darwin/release. Build it
+          # for both slices first and lipo it there ourselves.
+          mkdir -p target/universal-apple-darwin/release
+          cargo build --release --target aarch64-apple-darwin --bin hookdaemon
+          cargo build --release --target x86_64-apple-darwin --bin hookdaemon
+          lipo -create -output target/universal-apple-darwin/release/hookdaemon \
+            target/aarch64-apple-darwin/release/hookdaemon \
+            target/x86_64-apple-darwin/release/hookdaemon
+          npm run tauri -- build --target universal-apple-darwin --bundles ${{ inputs.bundles }} --config "$(cat version-override.json)"
       - name: build + sign release bundles (windows/linux)
         if: inputs.heavy != 'false' && runner.os != 'macOS'
         working-directory: src-tauri
