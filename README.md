@@ -64,7 +64,7 @@ latest installer.
 | release modifiers | paste the selected item |
 | <kbd>Right</kbd> / <kbd>Down</kbd> | step back one position (older) |
 | <kbd>Left</kbd> / <kbd>Up</kbd> | step forward one position (newer) |
-| <kbd>1</kbd>–<kbd>9</kbd>, <kbd>0</kbd> | jump to that position (0 = 10th) |
+| <kbd>1</kbd>–<kbd>9</kbd> | jump to that exact position (1 = newest) |
 | <kbd>F</kbd> | toggle history ↔ favorites (favorites is yellow-tinted) |
 | <kbd>Shift</kbd>+<kbd>F</kbd> | move displayed item to favorites |
 | <kbd>S</kbd> | save displayed item as a Desktop clipping file |

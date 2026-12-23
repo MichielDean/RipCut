@@ -159,8 +159,8 @@ impl Search {
         item.is_text() && item.content.to_lowercase().contains(lowercase_query)
     }
 
-    /// Move the selection by one within the filtered matches, wrapping
-    /// (a positive step reads older matches, like the bezel walk).
+    /// Move the selection by one within the filtered matches, stopping at
+    /// the ends (a positive step reads older matches, like the bezel walk).
     /// A no-op match set never moves the selection.
     fn step(&mut self, delta: isize, items: &[HistoryItem]) {
         let (filtered, _) = self.project(items);
@@ -168,7 +168,7 @@ impl Search {
         if len == 0 {
             return;
         }
-        self.selection = (self.selection as isize + delta).rem_euclid(len as isize) as usize;
+        self.selection = (self.selection as isize + delta).clamp(0, len as isize - 1) as usize;
     }
 
     /// Set the selection, clamped into the filtered matches.
@@ -708,7 +708,8 @@ mod tests {
         s.step_back();
         assert_eq!(s.selected_item().unwrap().content, "a");
         s.step_back();
-        assert_eq!(s.selected_item().unwrap().content, "c");
+        // stops at the oldest instead of wrapping
+        assert_eq!(s.selected_item().unwrap().content, "a");
     }
 
     #[test]
@@ -1093,7 +1094,7 @@ mod tests {
     }
 
     #[test]
-    fn search_step_forward_walks_matches_in_reverse_then_wraps() {
+    fn search_steps_stop_at_the_match_ends() {
         let s = state();
         s.push_history("alpha".into());
         s.push_history("beta".into());
@@ -1104,10 +1105,13 @@ mod tests {
         s.push_search_char('p');
         assert_eq!(s.selected_item().unwrap().content, "alphabet");
         s.step_forward();
-        assert_eq!(s.selected_item().unwrap().content, "alpha");
-        s.step_forward();
-        // wraps back to the first match
+        // stops at the newest match instead of wrapping
         assert_eq!(s.selected_item().unwrap().content, "alphabet");
+        s.step_back();
+        assert_eq!(s.selected_item().unwrap().content, "alpha");
+        s.step_back();
+        // stops at the oldest match instead of wrapping
+        assert_eq!(s.selected_item().unwrap().content, "alpha");
     }
 
     #[test]

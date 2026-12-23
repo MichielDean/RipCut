@@ -333,7 +333,14 @@ impl Core {
                     let c = char::from_digit(d, 10).unwrap_or('0');
                     vec![Action::PushSearch(c)]
                 } else {
-                    vec![Action::Jump(d as usize)]
+                    // Digits map to the bezel counter's 1-based positions:
+                    // 1 selects the newest entry, 9 the ninth. 0 has no
+                    // position, so it is ignored.
+                    if d == 0 {
+                        Vec::new()
+                    } else {
+                        vec![Action::Jump(d as usize - 1)]
+                    }
                 }
             }
             _ => Vec::new(),
@@ -513,11 +520,19 @@ mod tests {
         assert_eq!(c.key(press(Key::Right, true, false)), vec![A::StepBack]);
         assert_eq!(c.key(press(Key::Up, true, false)), vec![A::StepForward]);
         assert_eq!(c.key(press(Key::Down, true, false)), vec![A::StepBack]);
-        assert_eq!(c.key(press(Key::Digit(3), true, false)), vec![A::Jump(3)]);
+        assert_eq!(c.key(press(Key::Digit(3), true, false)), vec![A::Jump(2)]);
         assert_eq!(
             c.key(press(Key::Digit(3), true, true)),
             vec![A::PushSearch('3')]
         );
+    }
+
+    #[test]
+    fn digit_one_jumps_the_newest_and_zero_is_ignored() {
+        let mut c = core();
+        assert_eq!(c.key(press(Key::Digit(1), true, false)), vec![A::Jump(0)]);
+        assert_eq!(c.key(press(Key::Digit(9), true, false)), vec![A::Jump(8)]);
+        assert!(c.key(press(Key::Digit(0), true, false)).is_empty());
     }
 
     #[test]
@@ -638,9 +653,9 @@ mod tests {
     }
 
     #[test]
-    fn digit_zero_jumps_the_tenth_entry() {
+    fn digit_zero_is_ignored_while_the_bezel_is_open() {
         let mut c = core();
-        assert_eq!(c.key(press(Key::Digit(0), true, false)), vec![A::Jump(0)]);
+        assert!(c.key(press(Key::Digit(0), true, false)).is_empty());
     }
 
     #[test]
