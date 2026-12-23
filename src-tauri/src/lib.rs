@@ -41,6 +41,7 @@ mod keyrouter;
 mod paste;
 #[cfg(target_os = "windows")]
 mod paste_win;
+mod pasteplan;
 mod platform;
 mod selfpaste;
 mod selftest;
