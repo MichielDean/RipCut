@@ -104,10 +104,8 @@ fn report_verdict(app: &tauri::AppHandle<tauri::Wry>, verdict: &PasteVerdict) {
             PasteVerdict::WriteFailed => Some("write failed"),
             PasteVerdict::MissingAsset => Some("missing asset"),
         };
-        if let Some(chip) = chip {
-            if let Ok(mut s) = status_cell(app).lock() {
-                s.paste = Some(chip.into());
-            }
+        if let (Some(chip), Ok(mut s)) = (chip, status_cell(app).lock()) {
+            s.paste = Some(chip.into());
         }
     }
 }
