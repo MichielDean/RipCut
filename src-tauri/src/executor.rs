@@ -323,7 +323,7 @@ mod emit_rule_tests {
 #[cfg(test)]
 mod save_composed_tests {
     use super::save_composed;
-    use crate::state::{testutil, AppState};
+    use crate::state::{AppState, testutil};
 
     /// The Save action's routing: the plain variant saves only; the shift
     /// variant routes through the composed state method and removes the

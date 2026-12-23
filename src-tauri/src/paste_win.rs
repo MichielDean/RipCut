@@ -42,8 +42,8 @@ pub fn capture_foreground() {
 
 pub fn restore_and_send_ctrl_v() -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-        KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL,
+        GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+        KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, IsWindow, SetForegroundWindow,
@@ -125,7 +125,4 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
     } else {
         Ok(())
     }
-}
-fn probe() {
-    let y = 2;
 }

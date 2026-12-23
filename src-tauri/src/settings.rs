@@ -1080,14 +1080,16 @@ mod tests {
         let path = dir.join("settings.json");
         let cell = SettingsCell::new(Settings::default());
         let rules = RulesCell::new(ExclusionRules::none());
-        assert!(apply(
-            &cell,
-            &rules,
-            Some(&path),
-            FieldPatch::Hotkey("Banana+Phone".into()),
-            &mut effects
-        )
-        .is_err());
+        assert!(
+            apply(
+                &cell,
+                &rules,
+                Some(&path),
+                FieldPatch::Hotkey("Banana+Phone".into()),
+                &mut effects
+            )
+            .is_err()
+        );
         assert!(cell.snapshot().hotkey != "Banana+Phone");
         assert!(effects.hotkeys.is_empty());
         let _ = std::fs::remove_dir_all(&dir);

@@ -447,7 +447,7 @@ mod tests {
         // letters (lower-case level 0) map to the VK range
         assert_eq!(keysym_to_vk(0x61), Some(K::A)); // 'a'
         assert_eq!(keysym_to_vk(0x7a), Some(K::Z)); // 'z'
-                                                    // digits
+        // digits
         assert_eq!(keysym_to_vk(0x31), Some(K::N0 + 1));
         // keypad digits
         assert_eq!(keysym_to_vk(0xffb3), Some(K::N0 + 3));

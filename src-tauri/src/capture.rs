@@ -336,7 +336,9 @@ impl<C: ClipSource> Watcher<C> {
                             return Tick::Immediate;
                         }
                         if !attempt_image {
-                            log::debug!("pasteboard reads denied by the macOS privacy gate; watching for the user to grant access");
+                            log::debug!(
+                                "pasteboard reads denied by the macOS privacy gate; watching for the user to grant access"
+                            );
                             return Tick::Immediate;
                         }
                         log::error!(
@@ -424,8 +426,8 @@ pub fn frontmost_process() -> Option<String> {
     {
         use std::path::Path;
         use windows::Win32::System::Threading::{
-            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-            PROCESS_QUERY_LIMITED_INFORMATION,
+            OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+            QueryFullProcessImageNameW,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
             GetForegroundWindow, GetWindowThreadProcessId,

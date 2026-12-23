@@ -50,11 +50,13 @@ mod tests {
         let saved = save_text(&dir, "clipping body").unwrap();
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), "clipping body");
         assert!(saved.to_string_lossy().ends_with(".txt"));
-        assert!(saved
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("Clipping "));
+        assert!(
+            saved
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("Clipping ")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -411,9 +411,5 @@ pub fn run_selftest() -> i32 {
     }
 
     println!("selftest: {} checks, {} failures", checks, failures);
-    if failures == 0 {
-        0
-    } else {
-        1
-    }
+    if failures == 0 { 0 } else { 1 }
 }

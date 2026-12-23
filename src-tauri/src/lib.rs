@@ -64,7 +64,7 @@ use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 #[cfg(target_os = "macos")]
 #[link(name = "ApplicationServices", kind = "framework")]
-extern "C" {
+unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
 }
 
@@ -284,13 +284,15 @@ fn e2e_watch_release(app: &tauri::App) {
         .map(|d| d.join("e2e-release"));
     if let Some(trigger) = trigger {
         let _ = std::fs::remove_file(&trigger);
-        std::thread::spawn(move || loop {
-            if trigger.exists() {
-                let _ = std::fs::remove_file(&trigger);
-                diag::app_log(&app_handle, "e2e release dispatch");
-                crate::executor::request_paste(&app_handle);
-            } else {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+        std::thread::spawn(move || {
+            loop {
+                if trigger.exists() {
+                    let _ = std::fs::remove_file(&trigger);
+                    diag::app_log(&app_handle, "e2e release dispatch");
+                    crate::executor::request_paste(&app_handle);
+                } else {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
             }
         });
     }

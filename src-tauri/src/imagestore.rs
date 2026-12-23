@@ -4,7 +4,7 @@
 //! it. Hash-addressed: identical pixels reuse the file. Walk-state owns the
 //! referenced set; the cache owns every disk decision behind its interface.
 
-use crate::store::{image_file, HistoryItem, ItemKind};
+use crate::store::{HistoryItem, ItemKind, image_file};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -114,10 +114,10 @@ impl ImageCache {
         I::Item: AsRef<str>,
     {
         for file in candidates {
-            if let Some(r) = referenced {
-                if r.contains(file.as_ref()) {
-                    continue;
-                }
+            if let Some(r) = referenced
+                && r.contains(file.as_ref())
+            {
+                continue;
             }
             if let Some(path) = self.path(file.as_ref()) {
                 let _ = std::fs::remove_file(path);

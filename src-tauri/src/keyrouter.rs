@@ -599,9 +599,10 @@ mod tests {
     #[test]
     fn shift_release_clears_shift() {
         let mut c = core();
-        assert!(c
-            .key(press(Key::Modifier(super::Modifier::Shift), true, false))
-            .is_empty());
+        assert!(
+            c.key(press(Key::Modifier(super::Modifier::Shift), true, false))
+                .is_empty()
+        );
         assert_eq!(
             c.key(press(Key::Letter('f'), true, false)),
             vec![A::Favorite]
@@ -646,12 +647,14 @@ mod tests {
     fn other_modifiers_are_ignored() {
         let mut c = core();
         c.role(Role::Main, false);
-        assert!(c
-            .key(press(Key::Modifier(super::Modifier::Other), true, false))
-            .is_empty());
-        assert!(c
-            .key(release(Key::Modifier(super::Modifier::Other), true))
-            .is_empty());
+        assert!(
+            c.key(press(Key::Modifier(super::Modifier::Other), true, false))
+                .is_empty()
+        );
+        assert!(
+            c.key(release(Key::Modifier(super::Modifier::Other), true))
+                .is_empty()
+        );
         assert_eq!(c.key(ctrl_up(true)), vec![A::RequestPaste]);
     }
 
