@@ -34,6 +34,9 @@ pub type StatusCell = Arc<Mutex<PlatformStatus>>;
 /// chord), press the chord modifier, click v, release. Linux pastes with
 /// Ctrl, macOS pastes with Cmd. `init_error_prefix` keeps each caller's
 /// existing diagnostics text ("enigo init: " on Linux).
+/// Windows pastes through the Win32 SendInput path instead, so the helper is
+/// dead code on that target only.
+#[cfg_attr(target_family = "windows", expect(dead_code))]
 pub fn enigo_paste(modifier: enigo::Key, init_error_prefix: &str) -> Result<(), String> {
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut enigo =
