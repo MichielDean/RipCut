@@ -94,7 +94,11 @@ pub struct Settings {
     /// the user resizes; restored when the window opens. A value below the
     /// minimum (an old version, a hand-edited file) is clamped at restore
     /// and rewritten valid — the file never keeps surfacing a bad size.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient_window_size")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_window_size"
+    )]
     pub window_size: Option<WindowSize>,
 }
 
@@ -1217,18 +1221,19 @@ mod tests {
     #[test]
     fn window_minimums_match_tauri_config() {
         let manifest = env!("CARGO_MANIFEST_DIR");
-        let text =
-            std::fs::read_to_string(format!("{manifest}/tauri.conf.json"))
-                .expect("tauri.conf.json readable");
-        let config: serde_json::Value =
-            serde_json::from_str(&text).expect("config parses");
+        let text = std::fs::read_to_string(format!("{manifest}/tauri.conf.json"))
+            .expect("tauri.conf.json readable");
+        let config: serde_json::Value = serde_json::from_str(&text).expect("config parses");
         let window = config["app"]["windows"]
             .as_array()
             .expect("windows list")
             .iter()
             .find(|w| w["label"] == "settings")
             .expect("settings window configured");
-        assert_eq!(window["minWidth"], serde_json::json!(MIN_WINDOW_WIDTH as u32));
+        assert_eq!(
+            window["minWidth"],
+            serde_json::json!(MIN_WINDOW_WIDTH as u32)
+        );
         assert_eq!(
             window["minHeight"],
             serde_json::json!(MIN_WINDOW_HEIGHT as u32)

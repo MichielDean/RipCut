@@ -1,12 +1,26 @@
 #!/bin/sh
-# Pre-commit gate: a commit ships clean of warnings.
+# Pre-commit gate: a commit ships formatted and clean of warnings.
 set -e
 cd "$(git rev-parse --show-toplevel)"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 changed=$(git diff --cached --name-only)
 
-if echo "$changed" | grep -q '^src-tauri/.*\.rs$'; then
+# Rust: auto-format the staged commit, then gate on clippy over it. rustfmt is
+# invoked directly per file (not cargo fmt), because cargo fmt only descends
+# into modules matching the host platform's cfg and would silently skip the
+# macOS and Windows sources on Linux. Any file it rewrites is folded back into
+# the commit, so committed code is always formatted and formatting never
+# fails a commit.
+rs_changed=$(printf '%s\n' "$changed" | grep '^src-tauri/.*\.rs$' || true)
+if [ -n "$rs_changed" ]; then
+    reformatted=$(printf '%s\n' "$rs_changed" | xargs rustfmt --edition 2021 --files-with-diff 2>/dev/null)
+    if [ -n "$reformatted" ]; then
+        printf '%s\n' "$reformatted" | xargs rustfmt --edition 2021
+        printf '%s\n' "$reformatted" | xargs git add
+        echo "rustfmt adjusted:" >&2
+        printf '%s\n' "$reformatted" | sed 's/^/  /' >&2
+    fi
     (cd src-tauri && cargo clippy --all-targets -- -D warnings)
 fi
 
