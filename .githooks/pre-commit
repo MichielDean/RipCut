@@ -1,38 +1,28 @@
 #!/bin/sh
-# Pre-commit gate: a commit ships formatted and clean of warnings.
+# Pre-commit gate: a commit ships clean of warnings; rustfmt auto-fixes it first.
 set -e
 cd "$(git rev-parse --show-toplevel)"
 export PATH="$HOME/.cargo/bin:$PATH"
 
 changed=$(git diff --cached --name-only)
 
-# Rust: auto-format the staged commit, then gate on clippy over it. rustfmt is
-# invoked directly per file (not cargo fmt), because cargo fmt only descends
-# into modules matching the host platform's cfg and would silently skip the
-# macOS and Windows sources on Linux. Any file it rewrites is folded back into
-# the commit, so committed code is always formatted and formatting never
-# fails a commit.
+# Rust: auto-format the staged commit, then gate on clippy over it. clippy
+# always runs, even on a cold target while the post-checkout warm build is in
+# flight — cargo queues behind that build instead of skipping the gate.
 rs_changed=$(printf '%s\n' "$changed" | grep '^src-tauri/.*\.rs$' || true)
 if [ -n "$rs_changed" ]; then
     # The tauri context macro reads the configured frontendDist ("../dist"
     # relative to src-tauri, so ./dist from the repo root) during clippy; a
     # fresh worktree has no dist yet, so provide it before building.
     [ -d dist ] || mkdir -p dist
-    if [ -f src-tauri/.warming ] || [ ! -d src-tauri/target ]; then
-        # post-checkout is warming the target for this fresh worktree; the
-        # clippy build lock would freeze this commit behind it. Skip once here
-        # so the commit stays instant; CI remains the pre-merge clippy gate.
-        echo "pre-commit: clippy skipped (worktree target is warming or cold)" >&2
-    else
-        reformatted=$(printf '%s\n' "$rs_changed" | xargs rustfmt --edition 2021 --files-with-diff 2>/dev/null)
-        if [ -n "$reformatted" ]; then
-            printf '%s\n' "$reformatted" | xargs rustfmt --edition 2021
-            printf '%s\n' "$reformatted" | xargs git add
-            echo "rustfmt adjusted:" >&2
-            printf '%s\n' "$reformatted" | sed 's/^/  /' >&2
-        fi
-        (cd src-tauri && cargo clippy --all-targets -- -D warnings)
+    reformatted=$(printf '%s\n' "$rs_changed" | xargs rustfmt --edition 2021 --files-with-diff 2>/dev/null)
+    if [ -n "$reformatted" ]; then
+        printf '%s\n' "$reformatted" | xargs rustfmt --edition 2021
+        printf '%s\n' "$reformatted" | xargs git add
+        echo "rustfmt adjusted:" >&2
+        printf '%s\n' "$reformatted" | sed 's/^/  /' >&2
     fi
+    (cd src-tauri && cargo clippy --all-targets -- -D warnings)
 fi
 
 # TypeScript check only when a TS file changed, ignoring src-tauri (which
