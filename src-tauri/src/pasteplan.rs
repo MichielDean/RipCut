@@ -38,7 +38,7 @@ pub enum Step {
     /// Inject the paste into the app that holds focus.
     Inject,
     /// Move the pasted entry to the top of its store.
-    Promote { item: HistoryItem },
+    Promote,
     /// Exit search mode and reset the query.
     ClearSearch,
 }
@@ -60,7 +60,7 @@ impl PastePlan {
             steps.push(Step::Write { item: item.clone() });
             steps.push(Step::Inject);
             if move_to_top {
-                steps.push(Step::Promote { item });
+                steps.push(Step::Promote);
             }
         }
         steps.push(Step::ClearSearch);
@@ -222,7 +222,7 @@ mod tests {
                 Step::Hide,
                 Step::Write { item: item.clone() },
                 Step::Inject,
-                Step::Promote { item },
+                Step::Promote,
                 Step::ClearSearch,
             ]
         );
@@ -233,10 +233,7 @@ mod tests {
         let item = text_item("hello");
         let plan = PastePlan::plan(Some(item.clone()), true);
         let (rest, verdict) = after_write(&plan, WriteOutcome::Ok);
-        assert_eq!(
-            rest,
-            vec![Step::Inject, Step::Promote { item }, Step::ClearSearch,]
-        );
+        assert_eq!(rest, vec![Step::Inject, Step::Promote, Step::ClearSearch,]);
         assert_eq!(verdict, PasteVerdict::Pasted);
     }
 
@@ -270,7 +267,7 @@ mod tests {
         let item = text_item("hello");
         let plan = PastePlan::plan(Some(item.clone()), true);
         let (rest, verdict) = after_inject(&plan, true);
-        assert_eq!(rest, vec![Step::Promote { item }, Step::ClearSearch]);
+        assert_eq!(rest, vec![Step::Promote, Step::ClearSearch]);
         assert_eq!(verdict, PasteVerdict::Pasted);
     }
 

@@ -39,7 +39,14 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
             // hide first so focus returns to the app the user came from
             Step::Hide => {
                 crate::diag::app_log(app, "bridge: paste plan step: hide");
-                hide_main_window(app, "bridge-hide");
+                hide_main_window(
+                    app,
+                    if verdict == PasteVerdict::NoSelection {
+                        "bridge-hide-none"
+                    } else {
+                        "bridge-hide"
+                    },
+                );
                 rest.to_vec()
             }
             // the write reports its outcome; the plan itself aborts
@@ -60,7 +67,7 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
                 verdict = new_verdict;
                 rest
             }
-            Step::Promote { item: _ } => {
+            Step::Promote => {
                 state.promote_pasted();
                 log::debug!("promoted pasted clip to top");
                 crate::diag::app_log(app, "bridge: paste plan step: promote");
@@ -141,7 +148,6 @@ fn write_selected_item(
     let state = app.state::<crate::AppState>();
     match &item.kind {
         crate::state::ItemKind::Text => {
-            state.mark_self_paste(&item.content);
             let result = match &item.html {
                 // Rich paste-back: write the text/html flavor beside the
                 // plain text in one operation so rich-text targets keep
@@ -159,8 +165,13 @@ fn write_selected_item(
                     Err(e) => Err(e.to_string()),
                 },
             };
+            // the self-paste marker names content that actually landed:
+            // mark after the write is verified, never on a failure
             match result {
-                Ok(()) => WriteOutcome::Ok,
+                Ok(()) => {
+                    state.mark_self_paste(&item.content);
+                    WriteOutcome::Ok
+                }
                 Err(e) => {
                     log::error!("failed to write clipboard: {e}");
                     WriteOutcome::Failed
@@ -180,10 +191,12 @@ fn write_selected_item(
                 }
             };
             let (width, height) = (decoded.width(), decoded.height());
-            state.mark_self_paste(&item.content);
             let clipboard_image = tauri::image::Image::new_owned(decoded.into_raw(), width, height);
             match app.clipboard().write_image(&clipboard_image) {
-                Ok(()) => WriteOutcome::Ok,
+                Ok(()) => {
+                    state.mark_self_paste(&item.content);
+                    WriteOutcome::Ok
+                }
                 Err(e) => {
                     log::error!("image paste: clipboard write failed: {e}");
                     WriteOutcome::Failed
@@ -235,8 +248,15 @@ fn inject_paste(app: &tauri::AppHandle<tauri::Wry>) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        crate::suppress_hotkeys_during_injection(app, crate::paste_win::restore_and_send_ctrl_v)
-            .is_ok()
+        let result = crate::suppress_hotkeys_during_injection(
+            app,
+            crate::paste_win::restore_and_send_ctrl_v,
+        );
+        crate::diag::app_log(
+            app,
+            &format!("bridge: clipboard write done, pasting: {result:?}"),
+        );
+        result.is_ok()
     }
     #[cfg(target_os = "linux")]
     match crate::platform::linux::paste_back() {
