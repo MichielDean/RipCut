@@ -80,17 +80,20 @@ jobs:
           fi
           [[ -n "$VER" ]] || { echo "no version to stamp"; exit 1; }
           printf '{"version": "%s"}\n' "$VER" > src-tauri/version-override.json
-      - name: build + sign release bundles
-        if: inputs.heavy != 'false'
+      - name: build + sign release bundles (mac — universal)
+        if: inputs.heavy != 'false' && runner.os == 'macOS'
         working-directory: src-tauri
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          MAC_UNIVERSAL: ${{ runner.os == 'macOS' && 'universal-apple-darwin' || '' }}
-        run: |-
-          extra_build_args=()
-          [[ -n "$MAC_UNIVERSAL" ]] && extra_build_args+=(--target "$MAC_UNIVERSAL")
-          npm run tauri -- build "${extra_build_args[@]}" --bundles ${{ inputs.bundles }} --config "$(cat version-override.json)"
+        run: npm run tauri -- build --target universal-apple-darwin --bundles ${{ inputs.bundles }} --config "$(cat version-override.json)"
+      - name: build + sign release bundles (windows/linux)
+        if: inputs.heavy != 'false' && runner.os != 'macOS'
+        working-directory: src-tauri
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npm run tauri -- build --bundles ${{ inputs.bundles }} --config "$(cat version-override.json)"
       - name: surface universal bins at the standard path
         if: inputs.heavy != 'false' && runner.os == 'macOS'
         run: cp src-tauri/target/universal-apple-darwin/release/ripcut src-tauri/target/universal-apple-darwin/release/hookdaemon src-tauri/target/release/
