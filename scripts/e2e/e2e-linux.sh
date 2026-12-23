@@ -496,7 +496,7 @@ print(item if isinstance(item, str) else "")' "$expected_json" 2>/dev/null)"
 scenario_walk() {
   focus_target
   reset_target
-  # expected: one Left = the second-newest persisted item
+  # expected: one step back (Right) = the second-newest persisted item
   local expected_text="" expected_json
   expected_json="$(store_items | sed -n '2p')"
   expected_text="$(python3 -c 'import json,sys
@@ -510,7 +510,7 @@ print(item if isinstance(item, str) else "")' "$expected_json" 2>/dev/null)"
   chord_open
   wait_bezel_visible 10 || true
   shot "bezel-walk.png"
-  xdotool key Left
+  xdotool key Right
   sleep 0.6
   chord_release   # the walk-paste release pastes the stepped-to item
   wait_for 10 _roundtrip_readback "$expected_text" || true
@@ -584,7 +584,7 @@ print(item if isinstance(item, str) else "")' 2>/dev/null)"
   fi
   chord_open
   wait_bezel_visible 10 || true
-  xdotool key 1      # chord-held digit crosses the stream: jump to front
+  xdotool key 2      # chord-held digit crosses the stream: counter position 2
   sleep 0.5
   xdotool key Return # Enter crosses the stream: paste
   sleep 0.5
@@ -696,7 +696,7 @@ scenario_self_paste_guard() {
   reset_target
   chord_open
   wait_bezel_visible 10 || true
-  xdotool key 2      # chord-held digit crosses the stream: jump to position 2
+  xdotool key 3      # chord-held digit crosses the stream: counter position 3
   sleep 0.5
   xdotool key Return # Enter crosses the stream: paste
   sleep 3            # the 1.5 s self-paste window fully elapses

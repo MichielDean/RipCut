@@ -322,9 +322,9 @@ chord_hold() { # bezel opens (armed): chord + first beat in one delivery;
 }
 
 
-tap_arrows() { # tap LEFT n times: hardware-equivalent CGEvent per beat
+tap_arrows() { # tap RIGHT (step back to older) n times: hardware-equivalent CGEvent per beat
   local n="$1"
-  for ((i=0; i<n; i++)); do fast tap left; done
+  for ((i=0; i<n; i++)); do fast tap right; done
 }
 
 tap_enter() { fast tap enter; }
@@ -579,7 +579,7 @@ scenario_walk() {
   require_target "walk-prev-paste" || return 0
   reset_target || return 0
   # the focused webview owns bezel keys (the tap no longer re-delivers
-  # them while the bezel is visible): one Left tap = exactly one step
+  # them while the bezel is visible): one Right tap = exactly one step back
   local expected1
   expected1="$(store_items_json | python3 -c '
 import json, sys
@@ -588,7 +588,7 @@ if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
   if [[ -z "$expected1" ]]; then
     record "walk-prev-paste" fail "store lacks a second text item to step to"; return 0
   fi
-  fast chord tap left pause 0.4 tap enter pause 0.4 release  # step once, Enter-paste
+  fast chord tap right pause 0.4 tap enter pause 0.4 release  # step back once, Enter-paste
   # the paste lands on the chord release: poll for the exact expected item
   if [[ -n "$expected1" ]]; then
     wait_for 10 _target_is "$expected1" || true
@@ -663,7 +663,7 @@ if len(h) > 1 and isinstance(h[1], str): print(h[1])' 2>/dev/null)"
   fi
   chord_hold
   wait_for 8 bezel_visible || true
-  tap_arrows 1   # step to position 1: the pre-trip copy is now front
+  tap_arrows 1   # step back once: the second-newest item
   tap_enter      # paste the selection (core grammar: Return pastes)
   # poll for the paste effect; a settled readback is the verdict input —
   # there is no fallback paste: if the app's own paste never lands, the
@@ -773,9 +773,9 @@ scenario_self_paste_guard() {
   require_target "self-paste-guard" || return 0
   reset_target || return 0   # fresh, empty buffer
   # one cgevent round-trip: open (arm), step back twice (the CGEventTap
-  # sees the hardware-equivalent Left and the core steps), Enter pastes +
+  # sees the hardware-equivalent Right and the core steps), Enter pastes +
   # disarms + hides; the trailing releases land on a disarmed core
-  fast chord tap left pause 0.4 tap left pause 0.4 tap enter pause 0.4 release
+  fast chord tap right pause 0.4 tap right pause 0.4 tap enter pause 0.4 release
   # compute the expected item from the store, then poll for the paste
   local dup expected_text
   expected_text="$(store_items_json | python3 -c '

@@ -178,6 +178,8 @@ $VK_LEFT  = [ushort]0x25
 $VK_RETURN= [ushort]0x0D
 $VK_ESC   = [ushort]0x1B
 $VK_2     = [ushort]0x32
+$VK_3     = [ushort]0x33
+$VK_RIGHT = [ushort]0x27
 
 # -- clipboard (real system clipboard) --------------------------------
 function Set-ClipText([string]$text) {
@@ -571,7 +573,7 @@ function Scenario-Walk {
   Open-Bezel
   Wait-Until { Bezel-Visible } 5 250 | Out-Null
   Take-Shot "bezel-walk.png"
-  Send-Tap $VK_LEFT                    # daemon steps back exactly once
+  Send-Tap $VK_RIGHT                   # daemon steps back exactly once
   Start-Sleep -Milliseconds 400        # input pacing: settle the step before the release-paste, or the paste races the in-flight selection
   Close-Chord                          # ctrl release pastes the selection
   if (Wait-ReadbackEq $before 15) {
@@ -622,7 +624,7 @@ function Scenario-RoundTrip {
   $expected = $storeState.history[1]
   if ($expected -isnot [string]) { Record "paste-back-roundtrip" $false "store lacks a text item at position 2"; return }
   Open-Bezel
-  Send-Tap 0x31                       # jump to position 1: pre-trip is now front
+  Send-Tap 0x32                       # counter position 2: the second-newest item
   Close-Chord                         # release-to-paste
   $both = Wait-Until { ((Get-ClipText) -eq $expected) -and ((Invoke-Readback) -eq $expected) } 15
   $clip = Get-ClipText
@@ -725,7 +727,7 @@ function Scenario-SelfPasteGuard {
   if (-not (Wait-Until { Bezel-Visible } 5 250)) {
     Record "self-paste-guard" $false "bezel never became visible after the chord (fg pid $([WinE2E]::ForegroundProcessId()))"; return
   }
-  Send-Tap $VK_2                       # jump to position 2 -> the third-newest item
+  Send-Tap $VK_3                       # counter position 3 -> the third-newest item
   Start-Sleep -Milliseconds 400        # input pacing: let the walk step settle before the paste key, or the paste races the in-flight selection
   [System.Windows.Forms.SendKeys]::SendWait("{ENTER}")
   # ENTER pastes the selection; the paste must land, then the app's
