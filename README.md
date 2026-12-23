@@ -105,4 +105,5 @@ All suites run in CI. For a quick local check:
 
 ```sh
 cd src-tauri && cargo test
+npm test
 ```
