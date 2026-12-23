@@ -125,9 +125,7 @@ pub struct Keymap {
 }
 
 impl Keymap {
-    pub fn open(
-        conn: &x11rb::rust_connection::RustConnection,
-    ) -> Result<Self, String> {
+    pub fn open(conn: &x11rb::rust_connection::RustConnection) -> Result<Self, String> {
         let setup = conn.setup();
         // Guard a hostile server reporting an invalid range: the keymap is
         // a boot fact, so a garbage report degrades to the poller fallback.
@@ -197,7 +195,10 @@ impl XRecordStream {
             return Err("RECORD extension not available".into());
         }
         control
-            .record_query_version(record::X11_XML_VERSION.0 as u16, record::X11_XML_VERSION.1 as u16)
+            .record_query_version(
+                record::X11_XML_VERSION.0 as u16,
+                record::X11_XML_VERSION.1 as u16,
+            )
             .map_err(|e| format!("record version: {e}"))?
             .reply()
             .map_err(|e| format!("record version reply: {e}"))?;
@@ -226,7 +227,11 @@ impl XRecordStream {
             .map_err(|e| format!("record create: {e}"))?
             .check()
             .map_err(|e| format!("record create check: {e}"))?;
-        Ok(XRecordStream { context, control, table })
+        Ok(XRecordStream {
+            context,
+            control,
+            table,
+        })
     }
 
     /// Device-event forwarding: runs until the connection dies (session
@@ -378,8 +383,14 @@ impl ModifierPoller {
             .map_err(|e| format!("keymap reply: {e}"))?
             .keys;
         Ok([
-            (TrackedModifier::Shift, keycodes_held(&keymap, &self.shift_keys)),
-            (TrackedModifier::Ctrl, keycodes_held(&keymap, &self.ctrl_keys)),
+            (
+                TrackedModifier::Shift,
+                keycodes_held(&keymap, &self.shift_keys),
+            ),
+            (
+                TrackedModifier::Ctrl,
+                keycodes_held(&keymap, &self.ctrl_keys),
+            ),
         ])
     }
 
@@ -436,7 +447,7 @@ mod tests {
         // letters (lower-case level 0) map to the VK range
         assert_eq!(keysym_to_vk(0x61), Some(K::A)); // 'a'
         assert_eq!(keysym_to_vk(0x7a), Some(K::Z)); // 'z'
-        // digits
+                                                    // digits
         assert_eq!(keysym_to_vk(0x31), Some(K::N0 + 1));
         // keypad digits
         assert_eq!(keysym_to_vk(0xffb3), Some(K::N0 + 3));
