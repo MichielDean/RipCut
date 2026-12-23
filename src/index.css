@@ -148,6 +148,70 @@ body.win {
   }
 }
 
+/* ── 4b. first-run accessibility card (mac, replaces bezel body) ─── */
+.bezel-axcard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  font-size: 13px;
+}
+
+.bezel-axcard-title {
+  color: var(--ink-strong);
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.bezel-axcard-text,
+.bezel-axcard-warn,
+.bezel-axcard-hint {
+  margin: 0;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+.bezel-axcard-warn {
+  color: var(--accent);
+}
+
+.bezel-axcard-hint {
+  font-size: 11px;
+}
+
+.bezel-axcard-hint code {
+  color: var(--ink-strong);
+  font-size: 10px;
+}
+
+.bezel-axcard-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.bezel-axcard-btn {
+  padding: 6px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-strong);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.bezel-axcard-btn:hover {
+  background: rgba(160, 95, 28, 0.15);
+}
+
+.bezel-axcard-secondary {
+  border-color: transparent;
+  color: var(--ink-muted);
+}
+
+.bezel-axcard-secondary:hover {
+  color: var(--ink-strong);
+}
+
 /* ── 5. settings (shares header/palette with the bezel) ──────────── */
 .settings {
   height: 100vh;

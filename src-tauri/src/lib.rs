@@ -14,6 +14,7 @@
 
 #[cfg(test)]
 mod acl_guard;
+mod axpanel;
 mod capture;
 mod clippings;
 mod diag;
@@ -938,6 +939,9 @@ pub fn run() {
         .setup(move |app| Ok(setup_app(app, paste_tx, event_rx)?))
         .invoke_handler(tauri::generate_handler![
             executor::get_view,
+            axpanel::ax_panel_status,
+            axpanel::ax_open_pane,
+            axpanel::ax_request_trust,
             executor::report_view,
             settings::suspend_global_hotkeys,
             settings::resume_global_hotkeys,
