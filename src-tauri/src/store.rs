@@ -254,17 +254,17 @@ impl StoreState {
     }
 
     pub(crate) fn step_back(&mut self) {
-        if self.items.is_empty() {
+        if self.items.is_empty() || self.selection >= self.items.len() - 1 {
             return;
         }
-        self.selection = (self.selection + 1) % self.items.len();
+        self.selection += 1;
     }
 
     pub(crate) fn step_forward(&mut self) {
-        if self.items.is_empty() {
+        if self.items.is_empty() || self.selection == 0 {
             return;
         }
-        self.selection = (self.selection + self.items.len() - 1) % self.items.len();
+        self.selection -= 1;
     }
 
     /// Remove an item by content (needed while a search filter is active,
