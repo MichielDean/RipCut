@@ -41,7 +41,14 @@ jobs:
           # as "app/dependabot" while single-PR reads say "dependabot[bot]",
           # so match on the substring; over-fetch before filtering then cap
           # at 25 so dependabot PRs never evict real ones from the window
-          for num in $(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number,author --limit 50 --jq '[.[] | select(((.author.login // "") | ascii_downcase | test("dependabot")) | not) | .number] | .[0:25] | .[]' < /dev/null); do
+          prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number,author --limit 50 --jq '[.[] | select(((.author.login // "") | ascii_downcase | test("dependabot")) | not) | .number] | .[0:25][]' < /dev/null) || {
+            # a listing failure (401 bad secret, rate limit, outage) used to
+            # yield an empty loop and a green run that updated nothing;
+            # fail the job loudly instead
+            echo "fatal: gh pr list failed; refusing to report success" >&2
+            exit 1
+          }
+          for num in $prs; do
             # mergeStateStatus is computed lazily by GitHub and can be
             # reported as UNKNOWN right after the triggering push; poll
             # briefly until a real status lands
