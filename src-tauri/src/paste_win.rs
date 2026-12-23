@@ -9,7 +9,6 @@ static LAST_FOREGROUND: AtomicUsize = AtomicUsize::new(0);
 
 #[inline]
 fn foreground_pid() -> u32 {
-    use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     unsafe {

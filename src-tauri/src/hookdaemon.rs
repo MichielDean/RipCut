@@ -14,7 +14,7 @@ mod diag;
 #[cfg(target_os = "windows")]
 mod win_impl {
     use std::io::Write;
-    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, GetMessageW, SetWindowsHookExW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
@@ -124,7 +124,9 @@ mod win_impl {
             if hook.is_invalid() {
                 return;
             }
-            std::mem::forget(hook);
+            // HHOOK is a Copy handle in windows 0.62+; the handle must outlive
+            // this function, simply drop it here without freeing anything.
+            let _ = hook;
             let mut message = MSG::default();
             loop {
                 if !GetMessageW(&mut message, None, 0, 0).as_bool() {
