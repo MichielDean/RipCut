@@ -26,8 +26,8 @@ use std::sync::{Arc, OnceLock};
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
-use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 
 use crate::store::{HistoryItem, PersistedItem, PersistedStores};
 
@@ -415,7 +415,9 @@ fn extern_store_key() -> Option<KeyResult> {
     match decode_stored_key(&value) {
         Ok(key) => Some(KeyResult::Key(key)),
         Err(e) => {
-            log::error!("RIPCUT_STORE_KEY unusable for this run ({e}); persistence paused until the variable is fixed");
+            log::error!(
+                "RIPCUT_STORE_KEY unusable for this run ({e}); persistence paused until the variable is fixed"
+            );
             Some(KeyResult::Unavailable)
         }
     }
@@ -529,7 +531,7 @@ pub(crate) mod testutil {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{image_file, ItemKind};
+    use crate::store::{ItemKind, image_file};
 
     fn key() -> [u8; KEY_BYTES] {
         let mut k = [0u8; KEY_BYTES];
@@ -801,9 +803,11 @@ mod tests {
         let k = key();
         let sf = store(&path, FakeKey::with(k));
         sf.save(&text_snapshot("precious"));
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains(r#""enc":""#));
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#""enc":""#)
+        );
 
         // key gone: fresh start, parked file, quiet notice
         let verdict = store(&path, FakeKey::gone()).load();

@@ -39,8 +39,8 @@ pub mod testutil {
     //! Shared test scaffolding: per-test temp dirs, state path builders, and
     //! one fake RGBA pattern for the image paths.
     use super::AppStatePaths;
-    use crate::storefile::testutil::FakeKey;
     use crate::storefile::StoreFile;
+    use crate::storefile::testutil::FakeKey;
     use std::path::{Path, PathBuf};
 
     /// The store-file path builder: one deterministic fake key per path,
@@ -890,11 +890,12 @@ mod tests {
         let path = dir.join(&file);
         assert!(path.exists(), "png written to disk");
         // the recorded path is absolute for frontend display
-        assert!(item
-            .path
-            .as_ref()
-            .unwrap()
-            .starts_with(dir.to_string_lossy().as_ref()));
+        assert!(
+            item.path
+                .as_ref()
+                .unwrap()
+                .starts_with(dir.to_string_lossy().as_ref())
+        );
 
         // decoded size matches capture
         let decoded = image::open(&path).unwrap();
@@ -1235,7 +1236,7 @@ mod tests {
         s.push_search_char('p');
         s.step_back(); // selection 1 ("alpha")
         let after = s.favorite_selected(); // removes "alpha" from history
-                                           // one match remains; selection clamps back into range
+        // one match remains; selection clamps back into range
         assert_eq!(
             after
                 .items
@@ -1283,11 +1284,13 @@ mod tests {
         s.push_item(item);
         let saved = s.save_selected_to_file().unwrap();
         assert!(saved.to_string_lossy().ends_with(".png"));
-        assert!(saved
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("Clipping "));
+        assert!(
+            saved
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("Clipping ")
+        );
         assert_eq!(image::open(&saved).unwrap().width(), 2);
 
         testutil::clean(&dir);
