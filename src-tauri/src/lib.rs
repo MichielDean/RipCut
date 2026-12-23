@@ -31,6 +31,7 @@ mod storefile;
 mod events;
 mod exclusions;
 mod executor;
+mod geometry;
 #[cfg(target_os = "linux")]
 #[path = "keyhook_linux.rs"]
 mod keyhook;
@@ -772,28 +773,23 @@ const WINDOW_SIZE_SETTLE_MS: u64 = 500;
 fn attach_window_geometry(app: &tauri::App, window: &tauri::WebviewWindow<tauri::Wry>) {
     let cell: tauri::State<settings::SettingsCell> = app.state();
     let stored = cell.with(|s| s.window_size);
-    if stored.is_none() {
-        return;
-    }
-    let stored = stored.expect("checked");
+    let stored_text = format!("{stored:?}");
 
     // Restore (and self-heal a legacy below-min value in the same step):
     // the clamped size is exactly what the seam validates, so a value the
     // file carries below the minimum is applied once and rewritten valid.
-    let healed = stored.clamped();
-    if window
-        .set_size(tauri::LogicalSize::new(
-            healed.width as f64,
-            healed.height as f64,
-        ))
-        .is_err()
-    {
-        // surface instead of silently reopening at the config default
-        // forever: warn and leave the stored value for the next launch's
-        // retry (the apply below still heals a below-min value)
-        log::warn!("failed to restore settings window size {stored:?}");
-    }
-    if healed != stored {
+    if let Some(healed) = geometry::restore(stored, |(w, h)| {
+        let result = window
+            .set_size(tauri::LogicalSize::new(w as f64, h as f64))
+            .map_err(|_| ());
+        if result.is_err() {
+            // surface instead of silently reopening at the config default
+            // forever: warn and leave the stored value for the next
+            // launch's retry (the heal commit below still applies)
+            log::warn!("failed to restore settings window size {stored_text}");
+        }
+        result
+    }) {
         let path = settings::settings_path(app.handle());
         let mut effects = settings::NoEffects;
         let _ = settings::apply(
@@ -846,13 +842,9 @@ fn apply_window_size(window: &tauri::WebviewWindow<tauri::Wry>, physical: (u32, 
         Ok(scale) => scale,
         Err(_) => return,
     };
-    let size = settings::WindowSize {
-        width: (physical.0 as f64 / scale).round() as usize,
-        height: (physical.1 as f64 / scale).round() as usize,
-    };
-    if cell.with(|s| s.window_size) == Some(size) {
+    let Some(size) = geometry::settled(cell.with(|s| s.window_size), scale, physical) else {
         return;
-    }
+    };
     let path = settings::settings_path(app);
     let mut effects = settings::NoEffects;
     if let Err(error) = settings::apply(
