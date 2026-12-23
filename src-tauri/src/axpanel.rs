@@ -41,8 +41,25 @@ fn status_from_exe(trusted: bool, exe: &std::path::Path) -> AxPanelStatus {
 
 #[cfg(target_os = "macos")]
 fn trusted_now() -> bool {
+    // SAFETY: plain FFI queries without prompting; see keyhook_macos.
+    // Two services gate the app: Accessibility (sending keystrokes /
+    // AppleEvents) and Input Monitoring (CGEventTap listening for the
+    // global hotkey). The tap's own macOS prompt fires at startup, so the
+    // card must reflect BOTH or it vanishes while hotkeys still fail.
     // SAFETY: plain FFI query without prompting; see keyhook_macos.
-    unsafe { keyhook::ax_is_process_trusted_raw() }
+    unsafe {
+        keyhook::ax_is_process_trusted_raw()
+            && (CGPreflightListenEventAccess() != 0)
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGPreflightListenEventAccess() -> bool;
+    /// Raises the Input Monitoring prompt, attributed to this app bundle —
+    /// Apple's supported in-process request API for event-tap listening.
+    fn CGRequestListenEventAccess() -> bool;
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -71,12 +88,17 @@ pub fn ax_open_pane() {
     }
 }
 
-/// Raise the native macOS Accessibility prompt from a short-lived copy of
-/// this app binary (see module docs for why). No-op on other platforms.
+/// Raise both macOS prompts the app needs, attributed to the RipCut bundle:
+/// Input Monitoring (in-process, Apple's supported request API) and
+/// Accessibility (a short-lived copy of this app binary — see module docs
+/// for why). No-op on other platforms.
 #[tauri::command]
 pub fn ax_request_trust() {
     #[cfg(target_os = "macos")]
     {
+        unsafe {
+            CGRequestListenEventAccess();
+        }
         let exe = std::env::current_exe().unwrap_or_default();
         let _ = std::process::Command::new(exe)
             .arg("--accessibility-prompt")

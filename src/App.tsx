@@ -248,9 +248,10 @@ export function AxCard(props: {
     <div className="bezel-axcard" data-testid="ax-card">
       <div className="bezel-axcard-title">One permission needed</div>
       <p className="bezel-axcard-text">
-        RipCut needs Accessibility permission to paste on your behalf. Click
-        <strong> Allow</strong> in the prompt that appears. If no prompt
-        appears, use “Open the pane”.
+        RipCut needs two macOS permissions to paste on your behalf: Input
+        Monitoring (hears the chord) and Accessibility (sends the paste).
+        Click <strong>Allow</strong> in each prompt. If none appears, use
+        “Open the pane”.
       </p>
       {misplaced ? (
         <p className="bezel-axcard-warn">
@@ -269,7 +270,8 @@ export function AxCard(props: {
       </div>
       <p className="bezel-axcard-hint">
         RipCut missing from the list? Its grant never registered — run
-        <code> tccutil reset Accessibility app.ripcut.desktop</code> in
+        <code> tccutil reset Accessibility app.ripcut.desktop</code> and
+        <code> tccutil reset ListenEvent app.ripcut.desktop</code> in
         Terminal, relaunch, click Grant.
       </p>
     </div>
