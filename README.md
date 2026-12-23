@@ -30,6 +30,8 @@ Grab your installer from the
 - **macOS:** open the `.dmg`, drag RipCut to Applications. Grant Accessibility
   permission when prompted — pasting into other apps needs it. The installer
   is self-signed; Gatekeeper asks once on first launch (right-click → Open).
+  Apple Silicon and Intel are both covered by the universal build, so any
+  recent Mac works without Rosetta.
 - **Windows:** run the `.exe` setup. SmartScreen warns on first run —
   "More info" → "Run anyway".
 - **Linux:** install the `.deb` or run the `.AppImage`. X11 vs Wayland below.
