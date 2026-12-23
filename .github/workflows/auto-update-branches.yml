@@ -22,15 +22,19 @@ permissions:
 
 concurrency:
   group: auto-update-branches-${{ github.ref }}
-  # latest-only: each run rescans all behind PRs, so a superseded run still
-  # pending is redundant; cancelling it is safe and keeps the newest state
-  cancel-in-progress: true
+  # sequential, not latest-only: a supersedee already skipped or updated
+  # half the PR set is a safe redundant re-scan, so the runs just queue;
+  # cancelling the earlier one risks losing its half-done pass while the
+  # newer one hits mergeStateStatus UNKNOWN on freshly-invalidated
+  # mergeability and skips too (both green, branches still stale —
+  # 2026-12-23 review finding). a queued duplicate is the cheap outcome.
+  cancel-in-progress: false
 
 jobs:
   update:
     name: update outdated PR branches
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - name: update PR branches behind main
         run: |
@@ -51,12 +55,14 @@ jobs:
           for num in $prs; do
             # mergeStateStatus is computed lazily by GitHub and can be
             # reported as UNKNOWN right after the triggering push; poll
-            # briefly until a real status lands
+            # up to ~60s until a real status lands — skipping on UNKNOWN
+            # here is a silent no-op that leaves the branch stale
+            # (2026-12-23 review finding)
             status=""
-            for _ in 1 2 3 4 5; do
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
               status=$(gh pr view "$num" --repo "$GITHUB_REPOSITORY" --json mergeStateStatus --jq .mergeStateStatus < /dev/null)
               if [ "$status" != "UNKNOWN" ]; then break; fi
-              sleep 3
+              sleep 6
             done
             if [ "$status" = "UNKNOWN" ]; then
               echo "PR $num: status still UNKNOWN after polling, skipping"
