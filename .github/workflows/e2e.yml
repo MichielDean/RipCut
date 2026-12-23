@@ -9,7 +9,7 @@ on:
   workflow_call:
     inputs:
       heavy:
-        description: "'false' on a docs-only PR: the named job skips (still reported, so the ruleset sees its context)"
+        description: "'false' on a docs-only PR: the job's steps skip so it completes as a fast success with its required check name"
         type: string
         default: ''
       e2e_mode:
@@ -29,30 +29,30 @@ jobs:
   e2e:
     # the job name is just the OS label so the check context reads
     # "e2e / linux|macos|windows" (branch protection requires these);
-    # skipped (skipped satisfies the ruleset) on a docs-only PR
-    if: inputs.heavy != 'false'
     name: ${{ inputs.name }}
     timeout-minutes: 60
     runs-on: ${{ inputs.os }}
     steps:
       - uses: actions/checkout@v7
+        if: inputs.heavy != 'false'
       - uses: actions/download-artifact@v8
+        if: inputs.heavy != 'false'
         with:
           name: bin-${{ inputs.name }}
           path: src-tauri/target/release
       - name: runtime deps (linux - display, injection, clipboard, window manager)
-        if: runner.os == 'Linux'
+        if: inputs.heavy != 'false' && (runner.os == 'Linux')
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=10
           sudo apt-get install -y -qq -o Acquire::Retries=10 xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
           chmod +x src-tauri/target/release/ripcut
       - name: run full-chain e2e (linux)
-        if: runner.os == 'Linux'
+        if: inputs.heavy != 'false' && (runner.os == 'Linux')
         # linux always runs the full chain (the driver has no mode split)
         run: scripts/e2e/e2e-linux.sh
       - name: run full-chain e2e (windows)
-        if: runner.os == 'Windows'
+        if: inputs.heavy != 'false' && (runner.os == 'Windows')
         # windows always runs the full chain (the driver has no mode split)
         shell: pwsh
         run: scripts/e2e/e2e-windows.ps1
@@ -60,22 +60,22 @@ jobs:
         # mac core keeps the synthetic-input-verifiable scenarios; the
         # keyboard-stepping scenarios are dispatch-only (the tap cannot
         # see synthetic events on virtualized runners)
-        if: runner.os == 'macOS'
+        if: inputs.heavy != 'false' && (runner.os == 'macOS')
         env:
           E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
         run: chmod +x src-tauri/target/release/ripcut src-tauri/target/release/hookdaemon && scripts/e2e/e2e-mac.sh
       - name: capture screenshot gallery (linux)
-        if: runner.os == 'Linux'
+        if: inputs.heavy != 'false' && (runner.os == 'Linux')
         run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./src-tauri/target/release/ripcut --shots=shots
       - name: capture screenshot gallery (windows)
-        if: runner.os == 'Windows'
+        if: inputs.heavy != 'false' && (runner.os == 'Windows')
         shell: pwsh
         run: .\src-tauri\target\release\ripcut.exe --shots=shots
       - name: capture screenshot gallery (macos)
-        if: runner.os == 'macOS'
+        if: inputs.heavy != 'false' && (runner.os == 'macOS')
         run: chmod +x src-tauri/target/release/ripcut && ./src-tauri/target/release/ripcut --shots=shots
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: inputs.heavy != 'false' && (always())
         with:
           name: e2e-${{ inputs.name }}
           path: |
