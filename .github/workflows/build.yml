@@ -10,7 +10,7 @@ on:
   workflow_call:
     inputs:
       heavy:
-        description: "'false' on a docs-only PR: the named job skips (still reported, so the ruleset sees its context)"
+        description: "'false' on a docs-only PR: the job's steps skip so it completes as a fast success with its required check name"
         type: string
         default: ''
       tag:
@@ -32,35 +32,40 @@ on:
 
 jobs:
   build:
-    # skipped (skipped satisfies the ruleset) on a docs-only PR
-    if: inputs.heavy != 'false'
     name: build + sign (${{ inputs.name }})
     timeout-minutes: 40
     runs-on: ${{ inputs.os }}
     steps:
       - uses: actions/checkout@v7
+        if: inputs.heavy != 'false'
         with:
           fetch-depth: 0
           fetch-tags: true
       - uses: actions/setup-node@v7
+        if: inputs.heavy != 'false'
         with:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
+        if: inputs.heavy != 'false'
       - uses: Swatinem/rust-cache@v2
+        if: inputs.heavy != 'false'
         with:
           workspaces: src-tauri
       - name: install linux deps
-        if: runner.os == 'Linux'
+        if: inputs.heavy != 'false' && (runner.os == 'Linux')
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpipewire-0.3-dev libgbm-dev libegl-dev
       - name: install frontend deps
+        if: inputs.heavy != 'false'
         run: npm ci
       - name: build frontend
+        if: inputs.heavy != 'false'
         run: npm run build
       - name: stamp the version (release runs stamp from the tag; other builds use the tree)
+        if: inputs.heavy != 'false'
         shell: bash
         env:
           TAG: ${{ inputs.tag }}
@@ -73,12 +78,14 @@ jobs:
           [[ -n "$VER" ]] || { echo "no version to stamp"; exit 1; }
           printf '{"version": "%s"}\n' "$VER" > src-tauri/version-override.json
       - name: build + sign release bundles
+        if: inputs.heavy != 'false'
         working-directory: src-tauri
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri -- build --bundles ${{ inputs.bundles }} --config "$(cat version-override.json)"
       - uses: actions/upload-artifact@v7
+        if: inputs.heavy != 'false'
         with:
           name: bin-${{ inputs.name }}
           path: |
@@ -86,12 +93,14 @@ jobs:
             src-tauri/target/release/hookdaemon*
           if-no-files-found: error
       - name: stage release bundles
+        if: inputs.heavy != 'false'
         shell: bash
         run: |
           mkdir -p stage
           find src-tauri/target/release/bundle -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.msi" -o -name "*.exe" -o -name "*.sig" \) -exec cp {} stage/ \;
           ls -la stage/
       - uses: actions/upload-artifact@v7
+        if: inputs.heavy != 'false'
         with:
           name: bundles-${{ inputs.name }}
           path: stage/
