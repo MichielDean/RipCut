@@ -6,11 +6,21 @@ export PATH="$HOME/.cargo/bin:$PATH"
 
 changed=$(git diff --cached --name-only)
 
-# Rust: gate on rustfmt first, then clippy, so a commit ships formatted and
-# clean of warnings. Run `cargo fmt` to fix what this gate flags.
+# Rust: auto-format the staged commit, then gate on clippy over it. rustfmt is
+# invoked directly per file (not cargo fmt), because cargo fmt only descends
+# into modules matching the host platform's cfg and would silently skip the
+# macOS and Windows sources on Linux. Any file it rewrites is folded back into
+# the commit, so committed code is always formatted and formatting never
+# fails a commit.
 rs_changed=$(printf '%s\n' "$changed" | grep '^src-tauri/.*\.rs$' || true)
 if [ -n "$rs_changed" ]; then
-    (cd src-tauri && cargo fmt --check)
+    reformatted=$(printf '%s\n' "$rs_changed" | xargs rustfmt --edition 2021 --files-with-diff 2>/dev/null)
+    if [ -n "$reformatted" ]; then
+        printf '%s\n' "$reformatted" | xargs rustfmt --edition 2021
+        printf '%s\n' "$reformatted" | xargs git add
+        echo "rustfmt adjusted:" >&2
+        printf '%s\n' "$reformatted" | sed 's/^/  /' >&2
+    fi
     (cd src-tauri && cargo clippy --all-targets -- -D warnings)
 fi
 
