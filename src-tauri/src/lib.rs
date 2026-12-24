@@ -522,6 +522,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let show_item = MenuItemBuilder::with_id("show", "Show RipCut").build(app)?;
     let settings_item = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
     let clear_item = MenuItemBuilder::with_id("clear", "Clear history").build(app)?;
+    let version = app.package_info().version.to_string();
+    let version_item = MenuItemBuilder::with_id("app_version", format!("RipCut v{version}"))
+        .enabled(false)
+        .build(app)?;
     let check_updates_item =
         MenuItemBuilder::with_id("check_updates", "Check for updates…").build(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
@@ -532,6 +536,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .separator()
         .item(&clear_item)
         .separator()
+        .item(&version_item)
         .item(&check_updates_item)
         .separator()
         .item(&quit_item)
@@ -544,7 +549,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .icon(default_icon.clone())
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .tooltip("RipCut")
+        .tooltip(format!("RipCut v{version}"))
         .on_menu_event(|app, event| {
             let state: tauri::State<AppState> = app.state();
             match event.id().as_ref() {
@@ -962,6 +967,7 @@ pub fn run() {
             state::encryption_notice,
             platform::platform_status,
             settings::get_settings,
+            settings::app_version,
             settings::update_settings,
             settings::get_autostart,
             settings::set_autostart,

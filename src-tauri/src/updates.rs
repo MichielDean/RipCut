@@ -171,7 +171,7 @@ pub fn tray_check_update(app: AppHandle<tauri::Wry>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{acquire_slot, UpdateStatus, UPDATE_IN_FLIGHT};
+    use super::{UPDATE_IN_FLIGHT, UpdateStatus, acquire_slot};
     use std::sync::atomic::Ordering;
 
     #[test]

@@ -46,6 +46,9 @@ Tray icon → Settings → **Check for updates**, or right-click the tray icon �
 an available version installs itself and the app restarts). Or download the
 latest installer.
 
+The running version shows in the tray menu (under **RipCut v…**) and beside
+the update button in Settings.
+
 ## Use it
 
 - Paste normally. Nothing changes.

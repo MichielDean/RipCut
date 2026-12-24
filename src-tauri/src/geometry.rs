@@ -19,11 +19,7 @@ pub(crate) fn restore(
     let stored = stored?;
     let healed = stored.clamped();
     let _ = set_size((healed.width, healed.height));
-    if healed != stored {
-        Some(healed)
-    } else {
-        None
-    }
+    if healed != stored { Some(healed) } else { None }
 }
 
 /// One settled resize burst: decide whether it converts to a patch worth

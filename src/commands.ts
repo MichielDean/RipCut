@@ -15,6 +15,7 @@ export const commands = {
   platformStatus: "platform_status",
   encryptionNotice: "encryption_notice",
   getSettings: "get_settings",
+  appVersion: "app_version",
   updateSettings: "update_settings",
   suspendGlobalHotkeys: "suspend_global_hotkeys",
   resumeGlobalHotkeys: "resume_global_hotkeys",
