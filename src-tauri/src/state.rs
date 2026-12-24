@@ -3,10 +3,10 @@
 //! Both stores persist to JSON on every mutation. The pure store model lives
 //! in store.rs; the image lifecycle lives beside the cache in imagestore.rs.
 
-pub(crate) use crate::store::lock;
 pub use crate::store::{HistoryItem, ItemKind, Store, StoreView};
 use crate::store::{StoreGuard, StoreState};
 use crate::storefile::StoreFile;
+use crate::sync::lock;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -82,6 +82,15 @@ pub mod testutil {
     }
 
     /// The images-dir builder (captured PNGs land here).
+    /// The shots-mode paths: an unavailable store file (its own load is a
+    /// quiet no-op), no save dir.
+    pub fn persist_unavailable() -> AppStatePaths {
+        AppStatePaths {
+            store_file: Some(crate::storefile::StoreFile::unavailable()),
+            ..Default::default()
+        }
+    }
+
     pub fn images(dir: &Path) -> AppStatePaths {
         AppStatePaths {
             images_dir: Some(dir.to_path_buf()),
@@ -216,11 +225,16 @@ impl AppState {
         lock(&self.favorites).max_items = limit;
     }
 
-    /// Directory and store-file handle, configured in one call. The ordering
-    /// constraint — images_dir known before load_persisted hydrates image
-    /// paths — is enforced here by setting all fields atomically: callers
-    /// pass the pieces they know and load afterwards.
-    pub fn configure(&self, paths: AppStatePaths) {
+    /// Opens the app state on the given paths: directories configured and
+    /// the persisted store loaded, in one call — the ordering constraint
+    /// (images_dir known before the load hydrates image paths) becomes the
+    /// method's shape instead of a prose ordering between two calls. The
+    /// load is always run: a shots-mode store file is unavailable, its load
+    /// is a quiet no-op, and its orphan prune is skipped with it — the
+    /// prune only runs after the load actually read from a real store.
+    /// Callers in shots mode still pass no images_dir (nothing there to
+    /// hydrate), but the load path itself can no longer sweep a real one.
+    pub fn open(&self, paths: AppStatePaths) {
         let AppStatePaths {
             store_file,
             save_dir,
@@ -229,6 +243,7 @@ impl AppState {
         *lock(&self.store_file) = store_file;
         *lock(&self.save_dir) = save_dir;
         self.images.set_dir(images_dir);
+        self.load_persisted();
     }
 
     /// Clear the main history store (favorites stay).
@@ -309,7 +324,7 @@ impl AppState {
         sf.save(&snapshot);
     }
 
-    pub fn load_persisted(&self) {
+    fn load_persisted(&self) {
         let Some(sf) = lock(&self.store_file).clone() else {
             return;
         };
@@ -331,7 +346,13 @@ impl AppState {
                     .push_front(self.hydrate_image_path(persisted));
             }
         }
-        self.prune_images();
+        // The orphan prune sees the loaded reference set: a real store's
+        // load (even a Fresh one) prunes the cache, while an unavailable
+        // store-file handle (shots mode) stops here — an empty reference
+        // set against a real images dir must never sweep.
+        if sf.is_available() {
+            self.prune_images();
+        }
     }
 
     /// A message about the persisted store (corruption / locked notice) for
@@ -642,6 +663,35 @@ mod tests {
         assert_eq!(view.items[0].content, "item-7");
     }
 
+    // A shots-shaped open (an unavailable store file, a real-shaped images
+    // dir) must not sweep the images dir: the load's orphan prune runs
+    // against an empty reference set, and the caller's guard is the None
+    // images dir. Planted files survive; the production caller passes
+    // None in shots mode — this pins the coupling against re-fusing.
+    #[test]
+    fn a_shots_shaped_open_never_prunes_the_images_dir() {
+        let dir = testutil::temp_dir("shots-images");
+        let images = dir.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        std::fs::write(images.join("entry.png"), b"png").unwrap();
+        std::fs::write(images.join("capture.png.part"), b"part").unwrap();
+        let s = state();
+        s.open(testutil::persist_unavailable().with_images(&images));
+        assert!(
+            images.join("entry.png").exists(),
+            "planted entry png deleted"
+        );
+        assert!(
+            images.join("capture.png.part").exists(),
+            "planned part file deleted"
+        );
+        assert!(
+            s.view_items_of(Store::History).is_empty(),
+            "unavailable store loads nothing"
+        );
+        testutil::clean(&dir);
+    }
+
     #[test]
     fn a_parked_corrupt_store_starts_fresh_and_the_notice_is_one_shot() {
         let dir = testutil::temp_dir("parked");
@@ -649,8 +699,7 @@ mod tests {
         // envelope-shaped but undecryptable: the storefile module parks it
         std::fs::write(&path, r#"{"v":1,"enc":"aes-256-gcm","data":"AAAA"}"#).unwrap();
         let s = state();
-        s.configure(testutil::persist(&path));
-        s.load_persisted();
+        s.open(testutil::persist(&path));
         assert!(
             s.view_items_of(Store::History).is_empty(),
             "fresh start, no crash"
@@ -683,8 +732,7 @@ mod tests {
             },
         );
         let s = state();
-        s.configure(testutil::persist_without_keys(&path));
-        s.load_persisted();
+        s.open(testutil::persist_without_keys(&path));
         assert!(
             s.view_items_of(Store::History).is_empty(),
             "starts fresh while locked"
@@ -775,13 +823,12 @@ mod tests {
         let path = dir.join("stores.json");
 
         let s = state();
-        s.configure(testutil::persist(&path));
+        s.open(testutil::persist(&path));
         s.push_history("auto".into());
         // a fresh store on the same file sees the mutation: persistence happened
         // inside push_history, not because any caller called persist
         let s2 = state();
-        s2.configure(testutil::persist(&path));
-        s2.load_persisted();
+        s2.open(testutil::persist(&path));
         let restored = contents(&s2, Store::History);
         assert_eq!(restored, vec!["auto"]);
         testutil::clean(&dir);
@@ -793,7 +840,7 @@ mod tests {
         let path = dir.join("stores.json");
 
         let s = state();
-        s.configure(testutil::persist(&path));
+        s.open(testutil::persist(&path));
         s.push_history("h1".into());
         s.push_history("h2".into());
         s.store_of(Store::Favorites)
@@ -801,8 +848,7 @@ mod tests {
         s.persist();
 
         let s2 = state();
-        s2.configure(testutil::persist(&path));
-        s2.load_persisted();
+        s2.open(testutil::persist(&path));
         let restored = contents(&s2, Store::History);
         assert_eq!(restored, vec!["h2", "h1"]);
         let favs = contents(&s2, Store::Favorites);
@@ -862,7 +908,7 @@ mod tests {
     fn save_to_file_writes_selected_content() {
         let dir = testutil::temp_dir("save");
         let s = state();
-        s.configure(testutil::save(&dir));
+        s.open(testutil::save(&dir));
         s.push_history("clipping body".into());
         let path = s.save_selected_to_file().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "clipping body");
@@ -875,7 +921,7 @@ mod tests {
     fn capture_image_writes_png_and_round_trips_identity() {
         let dir = testutil::temp_dir("img");
         let s = state();
-        s.configure(testutil::images(&dir));
+        s.open(testutil::images(&dir));
 
         let item = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         let (file, width, height) = match &item.kind {
@@ -924,15 +970,14 @@ mod tests {
         let path = dir.join("stores.json");
 
         let s = state();
-        s.configure(testutil::persist(&path).with_images(&images));
+        s.open(testutil::persist(&path).with_images(&images));
         let item = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         s.push_item(HistoryItem::text("before".into()));
         s.push_item(item);
         s.persist();
 
         let s2 = state();
-        s2.configure(testutil::persist(&path).with_images(&images));
-        s2.load_persisted();
+        s2.open(testutil::persist(&path).with_images(&images));
         let items = s2.view_items_of(Store::History);
         assert_eq!(items.len(), 2);
 
@@ -955,8 +1000,7 @@ mod tests {
         let legacy = dir.join("legacy.json");
         std::fs::write(&legacy, r#"{"history":["old text"],"favorites":[]}"#).unwrap();
         let s3 = state();
-        s3.configure(testutil::persist(&legacy));
-        s3.load_persisted();
+        s3.open(testutil::persist(&legacy));
         assert_eq!(s3.view_items_of(Store::History)[0].content, "old text");
         assert!(s3.view_items_of(Store::History)[0].is_text());
 
@@ -968,7 +1012,7 @@ mod tests {
         let dir = testutil::temp_dir("prune");
         let images = dir.join("images");
         let s = state();
-        s.configure(testutil::images(&images));
+        s.open(testutil::images(&images));
 
         // capture→push in order, like the watcher does
         let a = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
@@ -1017,11 +1061,10 @@ mod tests {
         std::fs::write(&orphan, b"not an image").unwrap();
         std::fs::write(images.join("0123456789abcdef.part"), b"x").unwrap();
         let path = dir.join("stores.json");
-        s.configure(testutil::persist(&path));
+        s.open(testutil::persist(&path));
         s.persist();
         let s2 = state();
-        s2.configure(testutil::persist(&path).with_images(&images));
-        s2.load_persisted();
+        s2.open(testutil::persist(&path).with_images(&images));
         assert!(!orphan.exists(), "orphan png pruned at load");
         assert!(!images.join("0123456789abcdef.part").exists());
         assert!(exists_in(&images, &file_b));
@@ -1042,7 +1085,7 @@ mod tests {
         let dir = testutil::temp_dir("evict");
         let images = dir.join("images");
         let s = AppState::with_limits(1);
-        s.configure(testutil::images(&images));
+        s.open(testutil::images(&images));
 
         let a = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         let b = s
@@ -1068,7 +1111,7 @@ mod tests {
     fn search_skips_image_items() {
         let s = state();
         s.push_history("alpha".into());
-        s.configure(testutil::images(&std::env::temp_dir().join("nonexistent")));
+        s.open(testutil::images(&std::env::temp_dir().join("nonexistent")));
         let image_item = HistoryItem {
             content: "img-hash".into(),
             kind: ItemKind::Image {
@@ -1207,7 +1250,7 @@ mod tests {
         let dir = testutil::temp_dir("delimg");
         let images = dir.join("images");
         let s = state();
-        s.configure(testutil::images(&images));
+        s.open(testutil::images(&images));
         let a = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         let file = match &a.kind {
             ItemKind::Image { file, .. } => file.clone(),
@@ -1256,7 +1299,7 @@ mod tests {
     fn empty_query_search_shows_image_items() {
         let s = state();
         s.push_history("alpha".into());
-        s.configure(testutil::images(&std::env::temp_dir().join("nonexistent")));
+        s.open(testutil::images(&std::env::temp_dir().join("nonexistent")));
         let image_item = HistoryItem {
             content: "img-hash".into(),
             kind: ItemKind::Image {
@@ -1283,7 +1326,7 @@ mod tests {
         let dir = testutil::temp_dir("imgsave");
         let images = dir.join("images");
         let s = state();
-        s.configure(testutil::save(&dir).with_images(&images));
+        s.open(testutil::save(&dir).with_images(&images));
         let item = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         s.push_item(item);
         let saved = s.save_selected_to_file().unwrap();
@@ -1306,7 +1349,7 @@ mod tests {
     fn save_and_remove_deletes_only_the_saved_entry() {
         let dir = testutil::temp_dir("saveremove");
         let s = state();
-        s.configure(testutil::save(&dir));
+        s.open(testutil::save(&dir));
         s.push_history("kept".into());
         s.push_history("saved body".into());
         let path = s.save_selected_and_remove().unwrap();
@@ -1337,7 +1380,7 @@ mod tests {
         // no write permission on the destination directory
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         let s = state();
-        s.configure(testutil::save(&dir));
+        s.open(testutil::save(&dir));
         s.push_history("stays".into());
         let saved = s.save_selected_and_remove();
         assert!(saved.is_none());
@@ -1354,7 +1397,7 @@ mod tests {
         let dir = testutil::temp_dir("drainfav");
         let images = dir.join("images");
         let s = state();
-        s.configure(testutil::images(&images));
+        s.open(testutil::images(&images));
         let item = s.capture_image(testutil::fake_rgba(), 2, 2).unwrap();
         let file = match &item.kind {
             ItemKind::Image { file, .. } => file.clone(),
