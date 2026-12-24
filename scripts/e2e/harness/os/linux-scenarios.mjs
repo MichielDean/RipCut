@@ -47,7 +47,7 @@ async function cancelPaste(ctx) {
   await shot('bezel-open.png');
   await waitBezelVisible();
   xdotoolKey(ctx, 'Escape');
-  await sleep(500);
+  await sleep(200);
   await chordRelease();
   const got = readTarget();
   const visible = await bezelVisibleNow();
@@ -103,7 +103,6 @@ async function walk(ctx) {
   await waitBezelVisible();
   await shot('bezel-walk.png');
   xdotoolKey(ctx, 'Right');
-  await sleep(600);
   await chordRelease(); // the walk-paste release pastes the stepped-to item
   await pollUntil(() => readTarget() === expected, { timeoutMs: 10_000, intervalMs: 250 });
   const got = readTarget();
@@ -132,12 +131,13 @@ async function searchPaste(ctx) {
   chordOpen();
   await waitBezelVisible();
   xdotoolKey(ctx, 'Tab'); // chord-held Tab crosses the stream, disarms the paste
-  await sleep(500);
+  await sleep(200);
   await chordRelease();
-  await sleep(300);
   await shot('bezel-search.png');
   await xdotoolType(ctx, query);
-  await sleep(500);
+  // the query lands in the focused mirror as scratch: wait for it before
+  // Return (reactive, not a settle)
+  await pollUntil(() => endsWith(readTarget(), query), { timeoutMs: 4000, intervalMs: 200 });
   xdotoolKey(ctx, 'Return');
   await pollUntil(() => endsWith(readTarget(), expected), { timeoutMs: 10_000, intervalMs: 300 });
   const got = readTarget();
@@ -155,7 +155,10 @@ async function roundTrip(ctx) {
   // unrelated content on the clipboard first: the bridge's clipboard
   // write below must visibly change it
   clipWrite(`e2e-pre-trip-${Date.now() % 10000}`);
-  await sleep(2500);
+  await pollUntil(() => {
+    const clip = clipRead();
+    return clip !== '' && store.frontText() === clip;
+  }, { timeoutMs: 15_000, intervalMs: 300 });
   const expected = textAt(store, 1);
   if (expected === null) {
     ctx.record('paste-back-roundtrip', 'fail', 'store lacks a text item at position 2');
@@ -165,9 +168,9 @@ async function roundTrip(ctx) {
   chordOpen();
   await waitBezelVisible();
   xdotoolKey(ctx, '2'); // chord-held digit crosses the stream: counter position 2
-  await sleep(500);
+  await sleep(200);
   xdotoolKey(ctx, 'Return'); // Enter crosses the stream: paste
-  await sleep(500);
+  await sleep(200);
   await chordRelease(); // the arm is consumed: the release must stay a no-op
   await pollUntil(() => endsWith(readTarget(), expected), { timeoutMs: 10_000, intervalMs: 250 });
   const got = readTarget();
