@@ -123,7 +123,9 @@ async function provisionTcc(app) {
 // focused app — the same channel the app's own paste delivery uses
 const SE_CODES = { esc: 53, tab: 48, enter: 36, left: 123, right: 124, space: 49, backspace: 51, delete: 117, '0': 29, '1': 18, '2': 19, '3': 20 };
 
-const seKey = (expression) => osascript(`tell application "System Events" to ${expression}`);
+const seKey = (expression) =>
+  osascript('tell application "System Events" to set frontmost of (first application process whose name contains "ipcut") to true')
+    .then(() => osascript(`tell application "System Events" to ${expression}`));
 const seTap = (key, mods = '') => seKey(`key code ${SE_CODES[key]}${mods ? ` using {${mods}}` : ''}`);
 const seType = (text) => seKey(`keystroke "${text.replaceAll('"', '\\"')}"`);
 
