@@ -150,7 +150,7 @@ async function searchPaste(ctx) {
 }
 
 async function roundTrip(ctx) {
-  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, clipRead, readTarget, store } = ctx.os;
+  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, clipRead, readTarget, store, clipWrite } = ctx.os;
   await resetTarget();
   // unrelated content on the clipboard first: the bridge's clipboard
   // write below must visibly change it

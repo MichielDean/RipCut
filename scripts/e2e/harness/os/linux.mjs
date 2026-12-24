@@ -357,6 +357,10 @@ export async function run(ctx) {
   VIEW_LOG = path.join(APP_DATA, 'ripcut-debug.log');
   dns.env.RIPCUT_STORE_KEY = dns.env.RIPCUT_STORE_KEY || (await sh('/usr/bin/openssl', ['rand', '-base64', '32'], { must: true }));
 
+  // leftover sweep: a previous run's app may still hold the singleton
+  // port (its 'duplicate launch exits' would insta-kill this run's app)
+  spawnSync('/usr/bin/pkill', ['-f', APP]);
+  spawnSync('/bin/sh', ['-c', 'pkill -f "[m]irror-target" || true']);
   fs.chmodSync(APP, 0o755);
   for (const need of ['node', 'openssl', 'Xvfb', 'xdotool', 'xclip', 'openbox', 'import', 'convert', 'python3', 'dbus-run-session']) {
     const probe = spawnSync('/usr/bin/env', [need, '--version'], { encoding: 'utf8' });
