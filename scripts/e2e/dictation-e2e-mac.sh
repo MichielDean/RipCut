@@ -38,7 +38,7 @@ STORE_KEY="$(python3 -c 'import base64,os; print(base64.b64encode(os.urandom(32)
 export RIPCUT_STORE_KEY="$STORE_KEY"
 
 cleanup() {
-  kill "$APP_PID" 2>/dev/null
+  [[ -n "${APP_PID:-}" ]] && kill "$APP_PID" 2>/dev/null
   [[ -n "${TARGET_PID:-}" ]] && kill "$TARGET_PID" 2>/dev/null
   osascript -e 'tell application "System Events" to set frontmost of (first process whose name is "Finder") to true' >/dev/null 2>&1
 }
@@ -52,7 +52,7 @@ record() {
 }
 
 [[ -x "$APP" ]] || { echo "dictation-e2e: app binary missing: $APP (build release first)"; exit 2; }
-[[ -x /usr/bin/node ]] || { echo "dictation-e2e: node missing (store reads decrypt through store_read.js)"; exit 2; }
+command -v node >/dev/null || { echo "dictation-e2e: node missing (store reads decrypt through store_read.js)"; exit 2; }
 
 # speech fixture: say → afconvert to a transport-shaped wav (16 kHz mono LEI16)
 say -o "$WORK/fixture.aiff" "Hello from RipCut dictation delivery, spoken for the end to end run." || exit 2
