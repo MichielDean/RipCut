@@ -339,6 +339,9 @@ export async function run(ctx) {
     await startTarget();
     await startApp();
     ctx.os = api;
+    // late-bound: api was built at module load, before the Store existed —
+    // ctx owns the live one (linux runs it under the sandboxed XDG dirs)
+    ctx.os.store = ctx.store;
     ctx.profile = { readbackMatcher: 'endsWith' };
     const linux = await import('./linux-scenarios.mjs');
     return linux.runLinux(ctx);
