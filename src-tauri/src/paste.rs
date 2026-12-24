@@ -189,6 +189,15 @@ fn write_selected_item(
     let state = app.state::<crate::AppState>();
     match &item.kind {
         crate::state::ItemKind::Text => {
+            // the self-paste mark names content that the poller must
+            // skip: a mark placed after the verified write leaves the
+            // poller a window between the OS write landing and the mark
+            // (capture.rs polls on its own thread), so a suppressing
+            // mark goes in before the write — inert within its short
+            // window and harmless when the subsequent write fails
+            if suppress_capture {
+                state.mark_self_paste(&item.content);
+            }
             let result = match &item.html {
                 // Rich paste-back: write the text/html flavor beside the
                 // plain text in one operation so rich-text targets keep
@@ -211,15 +220,11 @@ fn write_selected_item(
                     pasteplan::WriteMode::Concealed => write_concealed_text(&item.content),
                 },
             };
-            // the self-paste marker names content that actually landed:
-            // mark after the write is verified, never on a failure
+            // the suppressing mark went in before the write; an
+            // unsuppressed write (dictation with keep-in-history on)
+            // relies on the poller recording it, so it never gets marked
             match result {
-                Ok(()) => {
-                    if suppress_capture {
-                        state.mark_self_paste(&item.content);
-                    }
-                    WriteOutcome::Ok
-                }
+                Ok(()) => WriteOutcome::Ok,
                 Err(e) => {
                     log::error!("failed to write clipboard: {e}");
                     WriteOutcome::Failed
@@ -240,13 +245,11 @@ fn write_selected_item(
             };
             let (width, height) = (decoded.width(), decoded.height());
             let clipboard_image = tauri::image::Image::new_owned(decoded.into_raw(), width, height);
+            if suppress_capture {
+                state.mark_self_paste(&item.content);
+            }
             match app.clipboard().write_image(&clipboard_image) {
-                Ok(()) => {
-                    if suppress_capture {
-                        state.mark_self_paste(&item.content);
-                    }
-                    WriteOutcome::Ok
-                }
+                Ok(()) => WriteOutcome::Ok,
                 Err(e) => {
                     log::error!("image paste: clipboard write failed: {e}");
                     WriteOutcome::Failed
@@ -379,7 +382,6 @@ fn simulate_paste() -> Result<(), String> {
     // that holds focus. Each cycle consults the pure handoff decision in
     // pasteplan (still-frontmost waits, a settled holder names the
     // paste address, a blip the mirror re-asserts keeps waiting).
-    use objc2_app_kit::NSWorkspace;
     let me = std::process::id() as i32;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
     loop {

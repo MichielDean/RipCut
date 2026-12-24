@@ -382,12 +382,23 @@ fn configure_state(app: &tauri::App, settings: &settings::Settings) {
     });
     // The dictation store attaches beside the clipboard stores; shots
     // mode never persists (a memory-only slot, like the stores above).
+    // A data-dir resolution failure keeps the slot memory-only too and
+    // surfaces the failure — nothing writes to a guessed path.
+    let dictation_store = if shots_mode {
+        None
+    } else {
+        match settings::dictations_path(&app_handle) {
+            Some(path) => Some(path),
+            None => {
+                log::error!(
+                    "dictation store path unavailable; the last-dictation slot stays memory-only"
+                );
+                None
+            }
+        }
+    };
     app.state::<crate::dictation::DictationState>()
-        .init_store(if shots_mode {
-            None
-        } else {
-            settings::dictations_path(&app_handle)
-        });
+        .init_store(dictation_store);
 }
 
 /// Moves hook/daemon key events into the router in a worker thread; a panic

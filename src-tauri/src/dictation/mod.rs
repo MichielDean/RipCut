@@ -45,17 +45,19 @@ impl Default for DictationState {
 }
 
 impl DictationState {
-    /// Attaches the persisted store (its file location comes from the
-    /// app-data dir at setup).
+    /// Attaches the persisted store, or keeps the slot memory-only when
+    /// the caller resolved no path (shots mode, or a data-dir resolution
+    /// failure the caller already surfaced). Never writes to a guessed
+    /// relative path: no path means no disk writes.
     pub fn init_store(&self, path: Option<std::path::PathBuf>) {
-        *self.store.lock().expect("dictation state poisoned") =
-            Some(DictationStore::new(path.unwrap_or_else(|| {
-                std::path::PathBuf::from("dictations.json")
-            })));
+        if let Some(path) = path {
+            *self.store.lock().expect("dictation state poisoned") = Some(DictationStore::new(path));
+        }
     }
 
     /// Records a take as the last-dictation slot; memory-only when no
-    /// store was attached (shots mode).
+    /// store was attached (shots mode, or a data-dir resolution failure
+    /// the setup layer already surfaced).
     fn record_slot(&self, text: &str, now_ms: u64) {
         let mut store = self.store.lock().expect("dictation state poisoned");
         if let Some(store) = store.as_mut() {
@@ -156,7 +158,17 @@ pub async fn dictate_stop(
     match text {
         Some(text) => {
             state.record_slot(&text, now_ms());
-            crate::paste::run_dictation_delivery(&app, text.clone());
+            // delivery is fully synchronous and long (clipboard open +
+            // the platform inject paths block, macOS up to a 4 s focus
+            // handoff): run it on its own thread like the paste bridge,
+            // never across an await or on a runtime worker
+            let delivery = app.clone();
+            let delivered_text = text.clone();
+            std::thread::spawn(move || {
+                crate::paste::run_dictation_delivery(&delivery, delivered_text);
+            })
+            .join()
+            .map_err(|e| format!("dictation delivery thread failed: {e:?}"))?;
             Ok(Some(text))
         }
         None => Ok(None),

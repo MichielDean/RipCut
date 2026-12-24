@@ -1,7 +1,8 @@
 //! The client-side dictation store: the persisted record of dictation
-//! takes, whose head entry is the last-dictation slot (#183, #184). The
-//! resend hotkey and the tray resend entry read the head; the history
-//! panel slice grows the read surface on the same file.
+//! takes, whose head entry is the last-dictation slot (#183, #184). This
+//! slice (ticket #195) writes the head at record time; the read surface —
+//! the resend hotkey and the tray entry — lands with the hotkey slice,
+//! and the history panel grows the read surface on the same file.
 //!
 //! Load/save contract, mirroring the storefile module's shape (the full
 //! load-classification machinery is deliberately not carried over — no
@@ -20,7 +21,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// One dictation take. `text` is the polished transcript; `raw` and
+/// One dictation take. `id` is a store-local counter (advisory only:
+/// when a corrupt file parks to `.corrupt` and the store restarts empty,
+/// later ids can repeat ids in the parked history — nothing assumes
+/// uniqueness). `text` is the polished transcript; `raw` and
 /// `chain` carry the server's pre-cleanup transcript and cleanup-chain
 /// identity when the server supplies them (the current server contract
 /// returns final text only, so both stay `None` today — the slots exist
