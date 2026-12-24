@@ -1,0 +1,40 @@
+---
+name: e2e-harness
+description: Author, modify, or debug the e2e harness in scripts/e2e (adapters, scenarios, mirror-target, beat servers). Run the harness gates before committing; keep the single-tier and polling-discipline contracts. Triggers on any change to scripts/e2e/** or mirror-target/**.
+---
+
+# e2e Harness
+
+## Gates (mandatory, before every commit touching scripts/e2e/**)
+
+```sh
+npx --no-install eslint --max-warnings 0 scripts/e2e
+node scripts/e2e/harness/check-links.mjs
+```
+
+Both must exit clean. The wiring check catches adapter↔scenario contract
+breaks; eslint's no-undef catches never-imported calls. Run them the same
+moment any cross-file change lands — not after a push.
+
+## Contracts
+
+- Every adapter (`harness/os/<os>.mjs`): `export async function run(ctx)`,
+  binds `ctx.os = api` before calling its flow entrypoint, and
+  late-binds `ctx.os.store = ctx.store` (the api object snapshots the
+  store at module load; an unbound ctx runs scenarios against the
+  OS-name string or an undefined store).
+- Single tier: every OS runs the complete chain. No core/full splits.
+- Flow modules destructure only names the adapter's api surface declares.
+- Per-OS injection channels: mac System Events for bezel keys (runner
+  CGEventTaps see no synthetic events), chord open/close via cgevent;
+  linux xdotool; windows SendInput chords through the persistent
+  winbeat.ps1 server.
+
+## Polling discipline
+
+Every pass/fail decision is a bounded reactive poll on externally
+observable state (store front, target mirror, pasteboard, receipts).
+Never a sleep as a settle; never a single read as a verdict. Sleeps only
+as keystroke-protocol pacing inside a beat. Absence waits (a re-capture
+that must not happen, a paste that must not land) are bounded watches
+whose flip decides the assert.
