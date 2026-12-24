@@ -1,6 +1,7 @@
 # Reusable: classify one pipeline tree as heavy or docs-only. Called by
-# pipeline.yml and codeql.yml so the classification logic lives in exactly
-# one place.
+# pipeline.yml (codeql.yml stopped calling it on 2026-12-24 when its
+# analysis moved to main pushes and schedules only), so the
+# classification logic lives in exactly one place.
 #
 # Light PR (heavy=false) = every non-merge commit subject typed docs: AND
 # every changed file a document (.md/.mdx/.txt/.rst/.adoc) or a screenshot
