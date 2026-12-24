@@ -15,7 +15,7 @@ arboard = { version = "3", features = ["wayland-data-control"] }
 # frontmost keeper on runner images: NSApp-level activation, not just
 # key-window. objc2 is required as a direct dep for MainThreadMarker.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", features = ["NSApplication"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSWorkspace", "NSRunningApplication"] }
 
 [profile.release]
 opt-level = "s"

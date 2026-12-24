@@ -53,11 +53,19 @@ fn activate_app() {}
 #[cfg(target_os = "macos")]
 fn should_reassert(target_focused: bool) -> bool {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::NSApplication;
-    match MainThreadMarker::new() {
-        Some(mtm) => !NSApplication::sharedApplication(mtm).isActive(),
-        None => !target_focused,
+    use objc2_app_kit::{NSApplication, NSWorkspace};
+    let mtm = match MainThreadMarker::new() {
+        Some(mtm) => mtm,
+        None => return !target_focused,
+    };
+    // yield to the app's bezel: while a RipCut window is frontmost, the
+    // bezel owns the keys and reactivating the target would steal them
+    if let Some(front) = NSWorkspace::sharedWorkspace().frontmostApplication() {
+        if front.localizedName().to_string().contains("RipCut") {
+            return false;
+        }
     }
+    !NSApplication::sharedApplication(mtm).isActive()
 }
 #[cfg(not(target_os = "macos"))]
 fn should_reassert(target_focused: bool) -> bool {
