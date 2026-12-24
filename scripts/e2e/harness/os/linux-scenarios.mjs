@@ -1,0 +1,243 @@
+// linux-scenarios.mjs — the Linux flow scenarios, ported beat-for-beat
+// from the former e2e-linux.sh: chord release IS the paste on the stream
+// model, walk/digit beats ride the held chord, query keys land in the
+// focused mirror as scratch (readbacks are endsWith, the clipboard stays
+// exact). The shared core scenarios (capture, uiRenders, dedupeCap,
+// image, duplicate) come from scenarios.mjs.
+import { pollUntil, sleep } from '../lib/poll.mjs';
+import { makeMinimalRedPng } from '../lib/red-png.mjs';
+
+const textAt = (store, index) => store.textAt(index);
+const endsWith = (actual, expected) => typeof actual === 'string' && actual.endsWith(expected);
+
+export async function runLinux(ctx) {
+  const { report } = ctx;
+  const os = ctx.os;
+
+  const capture = await import('../../scenarios.mjs');
+  const core = {
+    captureText: capture.captureText,
+    uiRenders: capture.uiRenders,
+    dedupeCap: capture.dedupeCap,
+    imageCapture: capture.imageCapture,
+  };
+
+  await core.captureText(ctx);
+  await core.uiRenders(ctx);
+  await cancelPaste(ctx);
+  await releasePaste(ctx);
+  await walk(ctx);
+  await searchPaste(ctx);
+  await roundTrip(ctx);
+  await core.dedupeCap(ctx);
+  await core.imageCapture(ctx);
+  await selfPasteGuard(ctx);
+  await capture.duplicateLaunch(ctx);
+  os.copyTapLog();
+  return 0;
+}
+
+// the documented cancel gesture with the bound key (Escape on Linux): bezel
+// open with the chord held, Esc, then the chord released — nothing may
+// paste and the bezel must actually close
+async function cancelPaste(ctx) {
+  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, readTarget, bezelVisibleNow, shot } = ctx.os;
+  await resetTarget();
+  chordOpen();
+  await shot('bezel-open.png');
+  await waitBezelVisible();
+  xdotoolKey(ctx, 'Escape');
+  await sleep(500);
+  await chordRelease();
+  const got = readTarget();
+  const visible = await bezelVisibleNow();
+  const ok = got === '' && visible === false;
+  ctx.record('cancel-paste', ok ? 'pass' : 'fail', ok
+    ? 'the bound cancel key disarmed the paste; chord release pasted nothing (readback empty, bezel closed)'
+    : `readback '${got.slice(0, 80)}', bezel visible: ${visible} (want: no) — the cancel did not disarm the paste`);
+  xdotoolKey(ctx, 'Escape');
+  await sleep(300);
+}
+
+// the headline Linux flow: chord opens the bezel with modifiers held, and
+// the chord release — not Return — is the paste; asserts the paste arriving
+// in the foreground target and the bezel closing
+async function releasePaste(ctx) {
+  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, readTarget, bezelVisibleNow, store, shot } = ctx.os;
+  await resetTarget();
+  const expected = store.frontText();
+  if (!expected) {
+    ctx.record('release-paste', 'fail', "store's front item is not plain text");
+    return;
+  }
+  chordOpen();
+  const open = await waitBezelVisible();
+  await shot('bezel-open.png');
+  if (!open) {
+    ctx.record('bezel-open', 'fail', 'bezel never became visible after the chord (want: true)', ['bezel-open.png']);
+    return;
+  }
+  ctx.record('bezel-open', 'pass', 'chord with held modifiers opened the bezel (stream model)', ['bezel-open.png']);
+  await chordRelease();
+  const ok = await pollUntil(() => readTarget() === expected, { timeoutMs: 10_000, intervalMs: 250 });
+  const visible = await bezelVisibleNow();
+  const got = readTarget();
+  ctx.record('release-paste', ok && visible === false ? 'pass' : 'fail', ok && visible === false
+    ? `chord release (not Return) pasted the selection '${expected}'; the bezel closed`
+    : `readback '${got.slice(0, 120)}', wanted '${expected}', bezel visible: ${visible} (want: no) — the chord release did not paste`, ['bezel-open.png']);
+  xdotoolKey(ctx, 'Escape');
+  await sleep(300);
+}
+
+// expected: one step back (Right) = the second-newest persisted item
+async function walk(ctx) {
+  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, readTarget, store, shot } = ctx.os;
+  await resetTarget();
+  const expected = textAt(store, 1);
+  if (expected === null) {
+    ctx.record('walk-prev-paste', 'fail', 'store lacks a text item at position 2');
+    xdotoolKey(ctx, 'Escape');
+    return;
+  }
+  chordOpen();
+  await waitBezelVisible();
+  await shot('bezel-walk.png');
+  xdotoolKey(ctx, 'Right');
+  await sleep(600);
+  await chordRelease(); // the walk-paste release pastes the stepped-to item
+  await pollUntil(() => readTarget() === expected, { timeoutMs: 10_000, intervalMs: 250 });
+  const got = readTarget();
+  const ok = got === expected;
+  ctx.record('walk-prev-paste', ok ? 'pass' : 'fail', ok
+    ? `stepped once while the chord held, chord release pasted item 2: ${expected}`
+    : `readback ${got.length} bytes, expected item 2 '${expected}' (readback: ${got.slice(0, 120)})`, ['bezel-walk.png']);
+  xdotoolKey(ctx, 'Escape');
+  await sleep(300);
+}
+
+// query "alpha": chord, Tab disarms the paste, release, type the query,
+// Return; the query keys also land in the focused mirror as scratch
+async function searchPaste(ctx) {
+  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, readTarget, store, shot } = ctx.os;
+  await resetTarget();
+  const query = 'alpha';
+  const expected = [...store.history()]
+    .reverse()
+    .find((item) => typeof item === 'string' && item.toLowerCase().includes(query));
+  if (!expected) {
+    ctx.record('search-paste', 'fail', `no history item contains query '${query}' — can't exercise search`);
+    xdotoolKey(ctx, 'Escape');
+    return;
+  }
+  chordOpen();
+  await waitBezelVisible();
+  xdotoolKey(ctx, 'Tab'); // chord-held Tab crosses the stream, disarms the paste
+  await sleep(500);
+  await chordRelease();
+  await sleep(300);
+  await shot('bezel-search.png');
+  await xdotoolType(ctx, query);
+  await sleep(500);
+  xdotoolKey(ctx, 'Return');
+  await sleep(2500);
+  const got = readTarget();
+  const ok = endsWith(got, expected);
+  ctx.record('search-paste', ok ? 'pass' : 'fail', ok
+    ? `typed '${query}', bezel pasted the filtered match: ${expected}`
+    : `readback '${got.slice(0, 120)}', expected filtered match '${expected}'`, ['bezel-search.png']);
+  xdotoolKey(ctx, 'Escape');
+  await sleep(300);
+}
+
+async function roundTrip(ctx) {
+  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, clipRead, readTarget, store } = ctx.os;
+  await resetTarget();
+  // unrelated content on the clipboard first: the bridge's clipboard
+  // write below must visibly change it
+  clipWrite(ctx, `e2e-pre-trip-${Date.now() % 10000}`);
+  await sleep(2500);
+  const expected = textAt(store, 1);
+  if (expected === null) {
+    ctx.record('paste-back-roundtrip', 'fail', 'store lacks a text item at position 2');
+    xdotoolKey(ctx, 'Escape');
+    return;
+  }
+  chordOpen();
+  await waitBezelVisible();
+  xdotoolKey(ctx, '2'); // chord-held digit crosses the stream: counter position 2
+  await sleep(500);
+  xdotoolKey(ctx, 'Return'); // Enter crosses the stream: paste
+  await sleep(500);
+  await chordRelease(); // the arm is consumed: the release must stay a no-op
+  await pollUntil(() => endsWith(readTarget(), expected), { timeoutMs: 10_000, intervalMs: 250 });
+  const got = readTarget();
+  const clip = clipRead();
+  const ok = endsWith(got, expected) && clip === expected;
+  ctx.record('paste-back-roundtrip', ok ? 'pass' : 'fail', ok
+    ? `bezel item written to the clipboard and read back from the foreground target: ${expected}`
+    : `clipboard '${clip.slice(0, 60)}' / readback '${got.slice(0, 120)}', wanted '${expected}'`);
+  xdotoolKey(ctx, 'Escape');
+  await sleep(300);
+}
+
+// phase 2: move_pasted_to_top disabled; paste item 3 (digit 3). the app
+// writes its own paste to the clipboard; the watcher must skip it —
+// provable because with no guard the re-captured content would move to
+// the front, and here it must not.
+async function selfPasteGuard(ctx) {
+  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, clipWrite, clipRead, readTarget, killApp, startApp, writeSettings, store } = ctx.os;
+  const { focusTarget } = ctx.os;
+  await killApp();
+  writeSettings(8, false);
+  // the clipboard may hold phase-1 leftovers (e.g. an image): harmless
+  // text first so the fresh app's first capture is not an image
+  clipWrite('e2e-phase2-reset');
+  await startApp();
+  if (!(await pollUntil(() => store.frontText() === 'e2e-phase2-reset', { timeoutMs: 10_000, intervalMs: 250 }))) {
+    ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
+    return;
+  }
+  for (const c of ['a', 'b', 'c', 'd']) {
+    const text = `e2e-selfp-${c}`;
+    clipWrite(text);
+    await sleep(1200);
+  }
+  if (!(await pollUntil(() => store.frontText() === 'e2e-selfp-d', { timeoutMs: 30_000, intervalMs: 250 }))) {
+    ctx.record('self-paste-guard', 'fail', `setup: d never captured (front=${store.frontText()})`);
+    return;
+  }
+  await focusTarget();
+  await resetTarget();
+  chordOpen();
+  await waitBezelVisible();
+  xdotoolKey(ctx, '3'); // chord-held digit: counter position 3
+  await sleep(500);
+  xdotoolKey(ctx, 'Return');
+  await sleep(3000); // the 1.5s self-paste window fully elapses
+  await chordRelease(); // after the Return paste the arm is consumed
+  // 1) passive first: clipboard holds the paste
+  const expected = store.textAt(2);
+  const clip = clipRead();
+  // 2) the store, read BEFORE any readback copy pollutes it
+  const front = store.frontText();
+  const cnt = store.occurrencesOf(expected ?? '\u0000');
+  // 3) the foreground proof (this copy may be captured — decided above).
+  // '3' and Enter also land in the focused mirror: ends-with verdict.
+  const got = readTarget();
+  const ok = clip === expected && endsWith(got, expected) && front === 'e2e-selfp-d' && cnt === 1 && store.length() === 5;
+  ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
+    ? `pasted '${expected}' confirmed in the target; the app's own paste was not re-captured`
+    : `clip='${clip}', readback '${got.slice(0, 120)}', front='${front}', count=${cnt}, len=${store.length()}`);
+  xdotoolKey(ctx, 'Escape');
+}
+
+// xdotool beat helpers (context carries the DISPLAY-bound adapter)
+function xdotoolKey(ctx, key) {
+  ctx.os.keyBeat?.(key);
+}
+
+async function xdotoolType(ctx, text) {
+  ctx.os.typeBeat?.(text);
+}
+
+export { xdotoolKey, xdotoolType };
