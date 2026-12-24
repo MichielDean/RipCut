@@ -26,6 +26,7 @@ let targetBufferPath;
 let targetSpawned = false;
 
 let repoRoot;
+let scriptDir;
 
 const runCmd = async (bin, args, { must = false } = {}) => {
   try {
@@ -383,7 +384,12 @@ export async function run(ctx) {
   OUT = ctx.outDir;
   store = ctx.store;
   APP = path.join(repoRoot, 'src-tauri/target/release/ripcut');
-  fs.chmodSync(APP, 0o755);
+  try {
+    fs.chmodSync(APP, 0o755);
+  } catch {
+    // the artifact step chmods both binaries; a missing app here fails
+    // loudly startApp-side with the stdout tail
+  }
   dns.on('SIGINT', () => process.exit(1));
   dns.on('exit', () => {
     try {

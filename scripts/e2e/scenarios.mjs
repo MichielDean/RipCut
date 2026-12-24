@@ -384,8 +384,10 @@ function compareReadback(ctx, actual, expected) {
 
 // ── mac orchestration ────────────────────────────────────────────────
 export async function runMac(ctx) {
-  const { report, record } = ctx;
   const api = ctx.os;
+  // late-bound: the adapter's api object was built at module load, before
+  // it had the Store instance — ctx owns the live one
+  ctx.os.store = ctx.store;
   const mode = dns.env.E2E_MODE || 'core';
   // core: the scenarios synthetic input verifiably drives on virtualized
   // runners; the four keyboard-stepping scenarios need event delivery the
@@ -406,7 +408,7 @@ export async function runMac(ctx) {
     'selfPasteGuard',
   ];
 
-  report.record('accessibility-trust', 'pass', `${ctx.accessibilityDiag}`);
+  api.record('accessibility-trust', 'pass', `${ctx.accessibilityDiag}`);
   for (const name of order) {
     if (want(name)) {
       await scenarios[name](ctx);
