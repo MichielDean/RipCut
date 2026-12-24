@@ -197,7 +197,10 @@ export async function resetTarget() {
   if (!(await focusTarget())) {
     return false;
   }
-  await fast(chord(['tap', 'a', 'release', 'tap', 'backspace']));
+  // beat-exact with the former driver: chord, tap a, settle 0.4, release
+  // (the modifiers' down->up transition needs the settle before the tap
+  // beat that follows), then the unconditional clear
+  await fast(['chord', 'tap', 'a', 'pause', '0.4', 'release', 'tap', 'backspace']);
   // select-all is not guaranteed to register ahead of the backspace (CI:
   // 'start' → 'star'), so the clear is unconditional: one backspace per
   // remaining char until the buffer is empty
