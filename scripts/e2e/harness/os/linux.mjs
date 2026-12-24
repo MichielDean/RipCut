@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { sleep, pollUntil } from '../lib/poll.mjs';
+import { Store } from '../lib/store.mjs';
 import { makeMinimalRedPng } from '../lib/red-png.mjs';
 
 const exec = promisify(execFile);
@@ -79,7 +80,9 @@ async function startTarget() {
     throw new Error(`mirror-target binary missing: ${bin}`);
   }
   const bufferPath = path.join(WORK, 'target-buffer.txt');
-  const child = spawn(resolved, [], {
+  // GTK's window creation needs a session bus even on bare Xvfb (the
+  // portal handshake hangs without one) — same wrapper the app gets
+  const child = spawn('/usr/bin/dbus-run-session', ['--', resolved], {
     cwd: WORK,
     env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath },
     stdio: ['ignore', 'ignore', fs.openSync(path.join(OUT, 'logs', 'target.log'), 'a')],
@@ -308,6 +311,9 @@ export async function run(ctx) {
   APP_CONFIG = path.join(WORK, 'xdg/config/app.ripcut.desktop');
   dns.env.XDG_DATA_HOME = path.join(WORK, 'xdg/data');
   dns.env.XDG_CONFIG_HOME = path.join(WORK, 'xdg/config');
+  // the app writes its store under the sandboxed XDG dirs, so the store
+  // reader must follow (run.mjs built one against the ambient XDG)
+  ctx.store = new Store(path.join(APP_DATA, 'stores.json'));
   VIEW_LOG = path.join(APP_DATA, 'ripcut-debug.log');
   dns.env.RIPCUT_STORE_KEY = dns.env.RIPCUT_STORE_KEY || (await sh('/usr/bin/openssl', ['rand', '-base64', '32'], { must: true }));
 
