@@ -64,9 +64,12 @@ if git diff --cached --quiet; then
   exit 0
 fi
 
-git config user.name "ripcut-release-bot"
-git config user.email "noreply@users.noreply.github.com"
-git commit -m "chore: sync version modules to $TAG [skip release-tag]" --no-verify
+# pass the bot identity inline: a `git config user.name` here persists in the
+# shared local config and would silently rebrand every later commit (seen
+# 2026-12-24: agent commits landed as "noreply" after a version sync)
+if ! git -c user.name="ripcut-release-bot" -c user.email="noreply@users.noreply.github.com" commit -m "chore: sync version modules to $TAG [skip release-tag]" --no-verify; then
+  echo "error: version sync commit failed"; exit 1
+fi
 
 if ! git push "$REMOTE" HEAD:main 2>push-err.log; then
   # a rejected push means ACTIONS_PUSH_TOKEN lost admin rights; fail so
