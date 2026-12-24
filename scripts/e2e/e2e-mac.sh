@@ -366,10 +366,13 @@ spawn_target_bg() {
     export E2E_TARGET_FRONTMOST="keep"
     "$TARGET_BIN" >>"$WORK/target.log" 2>&1 &
     echo $! > "$WORK/target-pid"
-    # the binary mirrors its startup buffer ('start') before running the
-    # event loop: a non-empty buffer file is the readiness observable
-    if wait_for 45 [[ -s "$E2E_TARGET_OUT" ]] && kill -0 "$(cat "$WORK/target-pid")" 2>/dev/null; then
+    echo "$(date +%H:%M:%S) e2e-mac: mirror target spawned (pid $(cat "$WORK/target-pid"))" >> "$WORK/target.log"
+    # readiness observable: the binary mirrors its startup buffer before
+    # window creation, so a non-empty buffer means the target is live
+    # independent of runner WindowServer cold-start time
+    if wait_for 120 [[ -s "$E2E_TARGET_OUT" ]] && kill -0 "$(cat "$WORK/target-pid")" 2>/dev/null; then
       touch "$TARGET_READY"
+      echo "$(date +%H:%M:%S) e2e-mac: mirror target ready" >> "$WORK/target.log"
     else
       touch "$TARGET_FAILED"
     fi
@@ -377,19 +380,22 @@ spawn_target_bg() {
   BG_TARGET_PID=$!
 }
 
-wait_target_ready() { # wait_target_ready [timeout=60]
-  local timeout="${1:-60}"
+wait_target_ready() { # wait_target_ready [timeout=300]: compile+launch live here, so the cap covers a cold swiftc run
+  local default=300
+  local timeout="${1:-$default}"
   local deadline=$((SECONDS + timeout))
   while (( SECONDS < deadline )); do
     [[ -f "$TARGET_READY" ]] && return 0
     if [[ -f "$TARGET_FAILED" ]]; then
       echo "e2e-mac: mirror target failed to become ready (see $WORK/target.log)" >&2
+      cp -f "$WORK/target.log" "$OUT/logs/target.log" 2>/dev/null || true
       tail -30 "$WORK/target.log" >&2 || true
       return 1
     fi
     sleep 0.5
   done
   echo "e2e-mac: mirror target never became ready (see $WORK/target.log)" >&2
+  cp -f "$WORK/target.log" "$OUT/logs/target.log" 2>/dev/null || true
   tail -30 "$WORK/target.log" >&2 || true
   return 1
 }
@@ -403,6 +409,10 @@ kill_target() {
 # frontmost.
 
 focus_target() {
+  # readiness first: compile + launch live in the background subshell, so
+  # the first paste-address scenario absorbs the cold compile instead of a
+  # rigid setup step
+  wait_target_ready 300 || return 1
   # verify-and-retry, matching provision_tcc's retry discipline: a silent
   # `set frontmost` failure pastes into the wrong app, and the grant comes
   # live on its own clock, so this poll runs a generous deadline and
@@ -474,6 +484,7 @@ APP_PID=""
 cleanup() {
   ae -e 'key up command' >/dev/null 2>&1
   ae -e 'key up shift' >/dev/null 2>&1
+  cp -f "$WORK/target.log" "$OUT/logs/target.log" 2>/dev/null || true
   [[ -n "${APP_PID:-}" ]] && kill "$APP_PID" >/dev/null 2>&1
   kill_target
   [[ -n "${BG_TARGET_PID:-}" ]] && kill "$BG_TARGET_PID" >/dev/null 2>&1
@@ -826,18 +837,11 @@ fi
 record "accessibility-trust" pass "TCC rows inserted and verified in db; app AXIsProcessTrusted=${TRUST:-none} (informational)"
 
 # paste target compiles + launches in the background here: the compile and
-# AppKit cold start overlap TCC settle and app startup; scenario beats block
-# only in wait_target_ready (via require_target) when they need the target
+# AppKit cold start overlap TCC settle and app startup; target-touching
+# scenarios block in focus_target/require_target (readiness + frontmost),
+# never in a rigid setup step
 pkill -f "$TARGET_BIN" 2>/dev/null || true
 spawn_target_bg
-if ! wait_target_ready 60; then
-  echo "e2e-mac: FAIL paste-target setup"
-  record "paste-target" fail "mirror target never became ready (see $WORK/target.log)"
-  write_manifest
-  exit 1
-fi
-echo "e2e-mac: RipCutTarget ready" >&2
-reset_target || { echo "e2e-mac: FAIL target reset (focus)"; record "paste-target" fail "target never held frontmost at startup"; write_manifest; exit 1; }
 
 write_settings 5 true
 start_app

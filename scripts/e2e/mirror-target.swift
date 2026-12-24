@@ -79,6 +79,10 @@ if delegate.outPath.isEmpty {
     FileHandle.standardError.write("mirror-target: E2E_TARGET_OUT is required\n".data(using: .utf8)!)
     exit(2)
 }
+// readiness observable: the startup buffer mirrors BEFORE window creation,
+// so target readiness is independent of runner WindowServer cold-start time
+try? "start".data(using: .utf8)?.write(to: URL(fileURLWithPath: delegate.outPath))
+FileHandle.standardError.write("mirror-target: started, startup buffer mirrored\n".data(using: .utf8)!)
 app.delegate = delegate
 app.setActivationPolicy(.regular)
 app.run()
