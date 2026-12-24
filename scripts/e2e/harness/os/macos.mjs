@@ -198,8 +198,15 @@ export async function resetTarget() {
     return false;
   }
   await fast(chord(['tap', 'a', 'release', 'tap', 'backspace']));
-  const cleared = await pollUntil(() => readTarget() === '', { timeoutMs: 3000, intervalMs: 200 });
-  if (!cleared) {
+  // select-all is not guaranteed to register ahead of the backspace (CI:
+  // 'start' → 'star'), so the clear is unconditional: one backspace per
+  // remaining char until the buffer is empty
+  let ok = await pollUntil(() => readTarget() === '', { timeoutMs: 3000, intervalMs: 200 });
+  for (let i = 0; !ok && i < 8; i += 1) {
+    await fast(['tap', 'backspace']);
+    ok = await pollUntil(() => readTarget() === '', { timeoutMs: 2000, intervalMs: 200 });
+  }
+  if (!ok) {
     console.error(`e2e: warn: target buffer not empty after reset: '${readTarget()}'`);
   }
   return true;
