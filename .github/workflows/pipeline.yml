@@ -16,7 +16,8 @@
 #     skipped required check satisfies the ruleset, verified on the first
 #     docs-only PR (fallback: add an always-runs stub check to the
 #     ruleset). The classifier logic lives in exactly one place: the
-#     reusable classify.yml, consumed by this pipeline and by codeql.yml.
+#     reusable classify.yml, consumed only by this pipeline now that
+#     codeql.yml runs on main pushes and schedules only.
 #     plain non-release
 #     main pushes (and version-sync commits) run nothing downstream of
 #     the version job except update-branches.
@@ -164,7 +165,8 @@ jobs:
     # docs-only classification: heavy=false lets the heavy stages skip on
     # a docs-only PR. called as a sibling of version so classification
     # never blocks or waits on release calculus; the logic lives in the
-    # reusable classify.yml, shared with codeql.yml.
+    # reusable classify.yml, which codeql.yml no longer calls (its
+    # analysis runs on main pushes and schedules only).
     uses: ./.github/workflows/classify.yml
 
   test:
