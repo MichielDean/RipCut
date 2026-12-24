@@ -332,7 +332,7 @@ export const lastViewLine = () => {
   }
 };
 
-export const shot = (name) => run('/usr/sbin/screencapture', ['-x', path.join(OUT, name)]);
+export const shot = (name) => runCmd('/usr/sbin/screencapture', ['-x', path.join(OUT, name)]);
 
 export const appVersionFromPackage = () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
