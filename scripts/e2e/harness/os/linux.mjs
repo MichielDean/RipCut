@@ -358,7 +358,6 @@ export async function run(ctx) {
   dns.env.RIPCUT_STORE_KEY = dns.env.RIPCUT_STORE_KEY || (await sh('/usr/bin/openssl', ['rand', '-base64', '32'], { must: true }));
   console.error(`e2e: linux adapter: store key length=${(dns.env.RIPCUT_STORE_KEY || '').length} xdg=${dns.env.XDG_DATA_HOME}`);
   fs.writeFileSync(path.join(WORK, 'adapter-env.json'), JSON.stringify({ DISPLAY: dns.env.DISPLAY, XDG: [dns.env.XDG_DATA_HOME, dns.env.XDG_CONFIG_HOME], KEY_LEN: (dns.env.RIPCUT_STORE_KEY || '').length, KEYS: Object.keys(dns.env).sort() }, null, 1));
-  dns.env.RUST_LOG = 'debug';
 
   // leftover sweep: a previous run's app may still hold the singleton
   // port (its 'duplicate launch exits' would insta-kill this run's app)
