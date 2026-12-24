@@ -320,6 +320,13 @@ const api = {
   keyUp,
   openBezel,
   closeChord,
+  tapEscape: () => tap(VK.ESC),
+  typeText: async (text) => {
+    const r = await beatSend(`keys ${encodeURIComponent(text)}`);
+    if (!r.ok) {
+      console.error(`e2e: warn: typeText failed: ${r.error}`);
+    }
+  },
   clipWrite,
   clipWritePng,
   clipRead: () => clipRead(),

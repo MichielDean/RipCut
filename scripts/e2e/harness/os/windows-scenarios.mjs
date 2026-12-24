@@ -51,7 +51,7 @@ async function noStrayConsole(ctx) {
 // the bound cancel key is Space (pinned in settings): bezel open, Space,
 // chord release — nothing may paste
 async function cancelPaste(ctx) {
-  const { resetTarget, openBezel, waitBezelVisible, tap, closeChord, readTarget, beatClear, tapEscape } = ctx.os;
+  const { resetTarget, openBezel, waitBezelVisible, tap, closeChord, readTarget, tapEscape } = ctx.os;
   await resetTarget();
   await openBezel();
   await waitBezelVisible();
