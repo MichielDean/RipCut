@@ -1,4 +1,5 @@
-# Reusable: rust tests, selftest, frontend tests. Called by pipeline.yml.
+# Reusable: rust tests + selftest (ubuntu job) and frontend tests
+# (parallel ubuntu job). Called by pipeline.yml.
 name: test (reusable)
 
 on:
@@ -24,6 +25,8 @@ jobs:
         if: inputs.heavy != 'false'
       - uses: Swatinem/rust-cache@v2
         if: inputs.heavy != 'false'
+        with:
+          workspaces: src-tauri
       - name: install linux deps
         if: inputs.heavy != 'false'
         run: |
@@ -47,6 +50,23 @@ jobs:
         if: inputs.heavy != 'false'
         working-directory: src-tauri
         run: cargo run --quiet -- --selftest
+
+  frontend:
+    # split from the old combined test job: npm ci + vitest run in their
+    # own ubuntu job, started at the same time as the rust job. the
+    # check context "rust tests + selftest / frontend tests" is in the
+    # main ruleset alongside the original context (unchanged), so no
+    # required check disappears.
+    name: frontend tests
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        if: inputs.heavy != 'false'
+        with:
+          # vitest needs no history or tags; a shallow clone shaves
+          # startup seconds
+          fetch-depth: 1
       - uses: actions/setup-node@v7
         if: inputs.heavy != 'false'
         with:
