@@ -1,6 +1,9 @@
 # Auto-update stale PR branches (reusable workflow): rebase/merge-base update
 # any open PR branch that is behind main but has no conflicts, so auto-merge
 # PRs stay current instead of sitting stale until manual updates.
+# Only PRs with auto-merge enabled count: the flag is the mechanical
+# "intended for merge" signal, so abandoned or manual-merge PRs are skipped
+# instead of re-running their whole pipeline on every main change.
 # Conflicted branches are left alone (GitHub still reports the conflict).
 # The push uses ACTIONS_PUSH_TOKEN (a PAT, not the Actions token) because
 # pushes made with github.token never trigger downstream workflows — the
@@ -45,7 +48,11 @@ jobs:
           # as "app/dependabot" while single-PR reads say "dependabot[bot]",
           # so match on the substring; over-fetch before filtering then cap
           # at 25 so dependabot PRs never evict real ones from the window
-          prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number,author --limit 50 --jq '[.[] | select(((.author.login // "") | ascii_downcase | test("dependabot")) | not) | .number] | .[0:25][]' < /dev/null) || {
+          # only update PRs with auto-merge enabled: that flag is the free
+          # "someone wants this merged" signal, and re-running a pipeline
+          # for an abandoned PR keeps zombie CI current for nothing. PRs
+          # without auto-merge are left to their authors
+          prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number,author,autoMergeRequest --limit 50 --jq '[.[] | select(((.author.login // "") | ascii_downcase | test("dependabot")) | not) | select(.autoMergeRequest.enabledAt != null) | .number] | .[0:25][]' < /dev/null) || {
             # a listing failure (401 bad secret, rate limit, outage) used to
             # yield an empty loop and a green run that updated nothing;
             # fail the job loudly instead
