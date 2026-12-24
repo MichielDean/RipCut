@@ -2,17 +2,10 @@
 //! right now". Registration policy lives here — the os_registered filter,
 //! the one make-the-OS-match implementation, suspension, and the
 //! Wayland-portal and Windows injection-window platform facts — behind a
-//! three-operation interface: match, suspend, resume.
-//!
-//! One owner, one implementation: lib.rs's startup call, the
-//! settings-patch effect, the recording suspend/resume, and the paste
-//! injection window all reach the OS through the same
-//! make-the-OS-match path, so a registration-policy change is made once
-//! and observed everywhere.
-//!
-//! The OS-facing surface is the [`ShortcutAdapter`] seam: the Tauri
-//! adapter in production, an in-memory adapter in tests, so registration
-//! ordering and failure handling are testable without a running app.
+//! three-operation interface: match, suspend, resume. The OS-facing
+//! surface is the [`ShortcutAdapter`] seam: the Tauri adapter in
+//! production, an in-memory adapter in tests, so registration ordering
+//! and failure handling are testable without a running app.
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::Shortcut as PluginShortcut;

@@ -90,9 +90,8 @@ export function mergeApplied(
 // ("" and out-of-range keystrokes); a complete number is what commits, and
 // anything unusable restores the last committed value without reaching the
 // backend. The backend stays the sole range authority — its clamp is never
-// mirrored here, because two rule sets are what wiped history (#116): a
-// cleared field applying 0 would clamp to 1 server-side with no error to
-// snap back from. Restoring locally sends nothing.
+// mirrored here: a clamped apply without an error (a cleared field
+// applying 0) leaves nothing to snap back from.
 export function commitNumber(
   raw: string,
   committed: number,
