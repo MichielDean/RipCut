@@ -141,18 +141,13 @@ cold-starts in about a second.
   assertion accepts items[1..2] and the detail field records the actual
   step result.
 
-## Modes
+## Coverage
 
-- windows and linux: always run the complete chain — neither has a
-  core/full split.
-- `E2E_MODE=core` (default for macos in CI): the five scenarios synthetic
-  input verifiably drives on virtualized runners — capture, bezel-open
-  (via the registered hotkey), dedupe/cap, image capture.
-- `E2E_MODE=full` (macos only, workflow_dispatch): adds the four
-  keyboard-stepping scenarios (walk, search-paste, paste-back, self-paste
-  guard) driven through the accessibility channel; best-effort on runner
-  focus.
-
+Single tier: every OS runs the complete chain — no core/full split. On
+macOS the chord opens/closes via the registered hotkey (cgevent CGEvents)
+while the bezel keys travel through System Events (the accessibility
+channel the app's own paste delivery uses, which runner taps do see),
+so the CI gate's scenarios are identical across all three OSes.
 ## macOS platform fact (proven, December 2026)
 
 CGEventTaps at every location (HID included) receive no synthetic events
