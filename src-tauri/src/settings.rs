@@ -363,6 +363,18 @@ pub struct HotkeySet {
     pub hotkey_next: String,
 }
 
+impl HotkeySet {
+    /// The description owning a role, the same mapping as
+    /// Settings::hotkey_desc for the snapshot form the effects carry.
+    pub fn role_desc(&self, role: Role) -> &str {
+        match role {
+            Role::Main => &self.hotkey,
+            Role::Prev => &self.hotkey_prev,
+            Role::Next => &self.hotkey_next,
+        }
+    }
+}
+
 impl Settings {
     pub fn hotkey_set(&self) -> HotkeySet {
         HotkeySet {
@@ -747,36 +759,6 @@ fn xdg_system_autostart_conflicts() -> Vec<String> {
     }
     conflicts
 }
-/// Unregister everything and register the three role hotkeys.
-/// Shared by the settings patch path and the resume-from-recording path.
-fn reregister_hotkeys(app: &tauri::AppHandle, hotkeys: &HotkeySet) -> Result<(), String> {
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-    app.global_shortcut()
-        .unregister_all()
-        .map_err(|e| e.to_string())?;
-    let snapshot = Settings {
-        hotkey: hotkeys.hotkey.clone(),
-        hotkey_prev: hotkeys.hotkey_prev.clone(),
-        hotkey_next: hotkeys.hotkey_next.clone(),
-        ..Settings::default()
-    };
-    for role in crate::keyrouter::Role::ALL {
-        let desc = snapshot.hotkey_desc(role);
-        let parsed = parse_hotkey(desc).ok_or_else(|| format!("unrecognized hotkey {desc:?}"))?;
-        // Windows walk roles hold no OS registration (they would steal
-        // Ctrl+Shift+Arrow while the bezel is closed); keep validating the
-        // description so a bad entry still errors loudly in the UI.
-        if !role.os_registered() {
-            continue;
-        }
-        app.global_shortcut()
-            .register(parsed)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
 /// The production effect adapter: OS shortcut re-registration and the
 /// history-limit push into the store side.
 struct TauriEffects<'a> {
@@ -797,16 +779,20 @@ impl ApplyEffects for NoEffects {
 impl ApplyEffects for TauriEffects<'_> {
     fn effect(&mut self, effect: &Effect) -> Result<(), String> {
         match effect {
-            Effect::ReRegisterHotkeys { to, from } => match reregister_hotkeys(self.app, to) {
-                Ok(()) => Ok(()),
-                Err(err) => {
-                    // leave the OS no worse than before the patch
-                    match reregister_hotkeys(self.app, from) {
-                        Ok(()) => Err(err),
-                        Err(restore_err) => Err(format!("{err}/restore failed too: {restore_err}")),
+            Effect::ReRegisterHotkeys { to, from } => {
+                match crate::hotkey_registry::match_hotkeys(self.app, to) {
+                    Ok(()) => Ok(()),
+                    Err(err) => {
+                        // leave the OS no worse than before the patch
+                        match crate::hotkey_registry::match_hotkeys(self.app, from) {
+                            Ok(()) => Err(err),
+                            Err(restore_err) => {
+                                Err(format!("{err}/restore failed too: {restore_err}"))
+                            }
+                        }
                     }
                 }
-            },
+            }
             Effect::HistoryLimit(limit) => {
                 let state: tauri::State<crate::state::AppState> = self.app.state();
                 state.set_limits(*limit);
@@ -820,32 +806,13 @@ impl ApplyEffects for TauriEffects<'_> {
 /// records a key press, so recording doesn't trigger the actions).
 #[tauri::command]
 pub fn suspend_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
-    if windows_daemon_owns_chords(&app) {
-        return Ok(());
-    }
-    use tauri_plugin_global_shortcut::GlobalShortcutExt;
-
-    app.global_shortcut()
-        .unregister_all()
-        .map_err(|e| e.to_string())
+    crate::hotkey_registry::suspend(&app)
 }
 
 /// Re-register the global hotkeys from the live settings.
 #[tauri::command]
 pub fn resume_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
-    if windows_daemon_owns_chords(&app) {
-        return Ok(());
-    }
-    let cell = app.state::<SettingsCell>();
-    let set = cell.with(|s| s.hotkey_set());
-    reregister_hotkeys(&app, &set)
-}
-
-/// On Windows the daemon hook stream owns the chords while the bezel is
-/// open, and only the main chord holds an OS registration (Role::os_registered)
-/// so walk chords stay free for other apps while it is closed.
-fn windows_daemon_owns_chords(_app: &tauri::AppHandle) -> bool {
-    cfg!(target_os = "windows")
+    crate::hotkey_registry::resume(&app)
 }
 
 fn letter_code(letter: &str) -> Option<Code> {
