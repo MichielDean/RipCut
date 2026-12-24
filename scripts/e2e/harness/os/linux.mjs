@@ -55,18 +55,18 @@ const xdotool = (args, opts = {}) => {
 
 // ── clipboard helpers (real system clipboard) ─────────────────────────
 const clipWrite = (text) => {
-  // xclip's detached owner must escape node's child reaping (the same
-  // reaping that killed an unsetsid'd Xvfb), so the writer runs through
-  // setsid with the text on the child's argv-free stdin file
-  const stdinFile = path.join(WORK, 'clip-stdin.txt');
+  // xclip daemonizes an owner and its fork keeps the stdout/stderr pipe
+  // ends open forever, which would block spawnSync: stdin comes from a
+  // file fd and the other stdio are closed, so spawnSync returns as soon
+  // as the direct child exits and the daemon keeps serving the selection
+  const stdinFile = path.join(WORK, `clip-stdin-${Date.now()}.txt`);
   fs.writeFileSync(stdinFile, text);
-  // setsid itself waits for the daemon it forks, which would block the
-  // engine: background inside the shell and let the orphan serve the
-  // selection (verified alive in CI artifacts via clipRead)
-  const r = spawnSync('/bin/sh', [
-    '-c',
-    `setsid /usr/bin/xclip -selection clipboard -in -d ${DISPLAY} < "${stdinFile}" > /dev/null 2>&1 & sleep 1; rm -f "${stdinFile}"`,
-  ], { encoding: 'utf8' });
+  const inFd = fs.openSync(stdinFile, 'r');
+  const r = spawnSync('/usr/bin/xclip', ['-selection', 'clipboard', '-in', '-d', DISPLAY], {
+    stdio: [inFd, 'ignore', 'ignore'],
+  });
+  fs.closeSync(inFd);
+  fs.rmSync(stdinFile, { force: true });
   return r.status === 0;
 };
 
