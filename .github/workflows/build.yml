@@ -65,6 +65,9 @@ jobs:
         run: |
           echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
           echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          # default 2G thrashes on a tauri release build; 5G shares the
+          # per-repo 10G ceiling with the rust-cache entries
+          echo "SCCACHE_CACHE_SIZE=5G" >> "$GITHUB_ENV"
       - name: install linux deps
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         run: |
