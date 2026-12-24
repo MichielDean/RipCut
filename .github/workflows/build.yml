@@ -52,6 +52,22 @@ jobs:
         if: inputs.heavy != 'false'
         with:
           workspaces: src-tauri
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+        if: inputs.heavy != 'false'
+      # sccache caches compiled rust objects across runs (github actions
+      # cache backend), so a repeat pull_request build of an unchanged
+      # dependency tree reuses the .rlibs instead of recompiling them.
+      # rust-cache keeps the restored dep sources; sccache keeps the
+      # compiled outputs — the two are complementary, not redundant.
+      - name: wrap rustc with sccache
+        if: inputs.heavy != 'false'
+        shell: bash
+        run: |
+          echo "SCCACHE_GHA_ENABLED=true" >> "$GITHUB_ENV"
+          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
+          # default 2G thrashes on a tauri release build; 5G shares the
+          # per-repo 10G ceiling with the rust-cache entries
+          echo "SCCACHE_CACHE_SIZE=5G" >> "$GITHUB_ENV"
       - name: install linux deps
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         run: |
@@ -130,6 +146,11 @@ jobs:
             find "$root" -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.msi" -o -name "*.exe" -o -name "*.sig" \) -exec cp {} stage/ \;
           done
           ls -la stage/
+      - name: sccache stats
+        if: inputs.heavy != 'false'
+        shell: bash
+        run: |
+          "$SCCACHE_PATH" --show-stats
       - uses: actions/upload-artifact@v7
         if: inputs.heavy != 'false'
         with:
