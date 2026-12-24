@@ -1,0 +1,195 @@
+// mirror-target — the e2e paste target used by the unified test harness on
+// all three OSes: a real, focusable text window that mirrors its text buffer
+// to disk (E2E_TARGET_OUT) on every change plus a 300ms tick, so paste
+// assertions read externally observable state instead of app APIs.
+//
+// It is an instrument, never the app and never installed: build.yml compiles
+// it next to RipCut and only the e2e artifact stream carries it; installers
+// build separately from the bundle/ paths.
+//
+// The buffer starts as "start" (parity with the per-OS targets it replaces)
+// and is mirrored before window creation, so harness readiness is
+// independent of runner window-server cold start.
+//
+// Editing model matches what the drivers type:
+//   - ReceivedImeText inserts at the end (caret is always the end)
+//   - Cmd/Ctrl+A selects all; Backspace clears a selection, else pops a char
+//   - Cmd/Ctrl+V inserts the pasteboard text (the paste keystroke path)
+//   - Cmd/Ctrl+C writes the buffer back to the pasteboard (linux round-trip)
+//   - Enter/NumpadEnter insert a newline
+// Chord-held letters/digits the drivers inject also arrive here (the OS
+// delivers every key to the focused app — the same thing a user's document
+// accumulates), which is exactly what the harness's ends-with readbacks
+// tolerate.
+use arboard::Clipboard;
+use std::time::{Duration, Instant};
+use tao::event::{ElementState, Event, StartCause, WindowEvent};
+use tao::keyboard::ModifiersState;
+use tao::event_loop::{ControlFlow, EventLoop};
+use tao::keyboard::KeyCode;
+use tao::window::WindowBuilder;
+
+#[cfg(target_os = "macos")]
+fn activate_app() {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationOptions};
+    let app = NSApplication::sharedApplication();
+    if !app.isActive() {
+        app.activate(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn activate_app() {}
+
+struct Target {
+    text: String,
+    selected: bool,
+    focused: bool,
+    modifiers: ModifiersState,
+    out_path: String,
+    keep_front: bool,
+    clipboard: Option<Clipboard>,
+    mirror_error_logged: bool,
+}
+
+impl Target {
+    fn mirror(&mut self) {
+        if let Err(e) = std::fs::write(&self.out_path, self.text.as_bytes()) {
+            if !self.mirror_error_logged {
+                self.mirror_error_logged = true;
+                eprintln!("mirror-target: mirror write failed: {e}");
+            }
+        }
+    }
+    fn insert(&mut self, s: &str) {
+        if self.selected {
+            self.text.clear();
+            self.selected = false;
+        }
+        self.text.push_str(s);
+    }
+    fn clear_or_pop(&mut self) {
+        if self.selected {
+            self.text.clear();
+            self.selected = false;
+        } else {
+            self.text.pop();
+        }
+    }
+    // X11 selection ownership dies with the arboard object, so one
+    // long-lived instance serves both directions (paste and copy)
+    fn paste(&mut self) {
+        if let Some(cb) = self.clipboard.as_mut() {
+            if let Ok(s) = cb.get_text() {
+                self.insert(&s);
+            }
+        }
+    }
+    fn copy(&mut self) {
+        if let Some(cb) = self.clipboard.as_mut() {
+            let _ = cb.set_text(self.text.clone());
+        }
+    }
+    fn chord(&self) -> bool {
+        self.modifiers.control_key() || self.modifiers.super_key()
+    }
+}
+
+fn main() {
+    let out_path = match std::env::var("E2E_TARGET_OUT") {
+        Ok(p) if !p.is_empty() => p,
+        _ => {
+            eprintln!("mirror-target: E2E_TARGET_OUT is required");
+            std::process::exit(2);
+        }
+    };
+    // readiness observable: mirror the startup buffer before any window
+    // work, mirroring the Tk target's startup-mirror contract
+    let mut target = Target {
+        text: "start".to_string(),
+        selected: false,
+        focused: false,
+        modifiers: ModifiersState::empty(),
+        out_path,
+        keep_front: (std::env::var("E2E_TARGET_FRONTMOST").unwrap_or_default()) == "keep",
+        clipboard: Clipboard::new().ok(),
+        mirror_error_logged: false,
+    };
+    target.mirror();
+    eprintln!("mirror-target: started, startup buffer mirrored");
+
+    let event_loop = EventLoop::new();
+    let window = WindowBuilder::new()
+        .with_title("RipCutTarget")
+        .with_inner_size(tao::dpi::LogicalSize::new(420.0, 220.0))
+        .build(&event_loop)
+        .expect("mirror-target: window creation");
+    eprintln!("mirror-target: window created");
+    let mut next_ping = Instant::now() + Duration::from_millis(300);
+
+    event_loop.run(move |event, _, control_flow| match event {
+        Event::NewEvents(StartCause::ResumeTimeReached { .. })
+        | Event::NewEvents(StartCause::Init) => {
+            if target.keep_front && !target.focused {
+                window.set_focus();
+                activate_app();
+            }
+            if event_time_to_ping(&mut next_ping) {
+                target.mirror();
+            }
+            *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(300));
+        }
+        Event::MainEventsCleared => {
+            *control_flow = ControlFlow::WaitUntil(next_ping);
+        }
+        Event::WindowEvent { event, .. } => match event {
+            WindowEvent::CloseRequested => *control_flow = ControlFlow::Exit,
+            WindowEvent::Focused(f) => {
+                target.focused = f;
+            }
+            WindowEvent::ModifiersChanged(m) => {
+                target.modifiers = m;
+            }
+            WindowEvent::ReceivedImeText(s) => {
+                if !target.chord() {
+                    target.insert(&s);
+                    target.mirror();
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state == ElementState::Pressed =>
+            {
+                match event.physical_key {
+                    KeyCode::KeyA if target.chord() => target.selected = true,
+                    KeyCode::KeyV if target.chord() => {
+                        target.paste();
+                        target.mirror();
+                    }
+                    KeyCode::KeyC if target.chord() => target.copy(),
+                    KeyCode::Backspace if !target.chord() => {
+                        target.clear_or_pop();
+                        target.mirror();
+                    }
+                    KeyCode::Delete if !target.chord() => {
+                        target.clear_or_pop();
+                        target.mirror();
+                    }
+                    KeyCode::Enter | KeyCode::NumpadEnter if !target.chord() => {
+                        target.insert("\n");
+                        target.mirror();
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        },
+        _ => {}
+    });
+}
+
+fn event_time_to_ping(next: &mut Instant) -> bool {
+    let due = Instant::now() >= *next;
+    if due {
+        *next = Instant::now() + Duration::from_millis(300);
+    }
+    due
+}

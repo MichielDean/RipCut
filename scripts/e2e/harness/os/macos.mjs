@@ -1,0 +1,431 @@
+// os/macos.mjs — the macOS adapter: real pasteboard, the app's own store,
+// System Events focus/window checks, CGEvent chord injection (cgevent.py),
+// TCC provisioning, and screencapture screenshots. A faithful port of the
+// e2e-mac.sh driver, module-shaped for the shared scenario engine.
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import dns from 'node:process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { sleep, pollUntil } from '../lib/poll.mjs';
+
+const exec = promisify(execFile);
+
+export const APP_DATA = path.join(dns.env.HOME, 'Library/Application Support/app.ripcut.desktop');
+const VIEW_LOG = path.join(APP_DATA, 'ripcut-debug.log');
+const TCC_SYS = '/Library/Application Support/com.apple.TCC/TCC.db';
+const TCC_USER = path.join(dns.env.HOME, 'Library/Application Support/com.apple.TCC/TCC.db');
+
+let APP;
+let WORK;
+let OUT;
+let store;
+let appPid = null;
+let targetPid = null;
+let targetBufferPath;
+let targetSpawned = false;
+
+let repoRoot;
+let scriptDir;
+
+const runCmd = async (bin, args, { must = false } = {}) => {
+  try {
+    const { stdout } = await exec(bin, args, { timeout: 30_000 });
+    return stdout.trim();
+  } catch (e) {
+    if (must) {
+      throw new Error(`${bin} failed: ${e.message}`);
+    }
+    return '';
+  }
+};
+
+const osascript = (script) => runCmd('/usr/bin/osascript', ['-e', script]);
+
+// ── TCC provisioning (runner images ship SIP-disabled) ───────────────
+const TCC_VALUES = {
+  service: (v) => `'${v.service}'`,
+  client: (v) => `'${v.client}'`,
+  client_type: () => '1',
+  auth_value: () => '2',
+  auth_reason: () => '2',
+  auth_version: () => '1',
+  csreq: () => 'NULL',
+  policy_id: () => '2',
+  indirect_object_identifier_type: (v) => (v.indirect ? '0' : 'NULL'),
+  indirect_object_identifier: (v) => (v.indirect ? `'${v.indirect}'` : "'UNUSED'"),
+  indirect_object_code_identity: () => 'NULL',
+  flags: () => '0',
+  // last_modified is handled separately (tccd live-updates on its clock)
+  boot_uuid: () => "'UNUSED'",
+  pid: () => '0',
+  pid_version: () => '0',
+  last_reminded: () => "CAST(strftime('%s','now') AS INTEGER)",
+};
+
+async function tccGrant(dbPath, service, client, indirect = '') {
+  try {
+    const cols = (
+      await runCmd('/usr/bin/sudo', ['/usr/bin/sqlite3', dbPath, 'PRAGMA table_info(access);'])
+    )
+      .split('\n')
+      .map((line) => line.split('|')[1])
+      .filter(Boolean);
+    if (cols.length === 0) {
+      throw new Error('cannot read tcc columns');
+    }
+    const spec = { service, client, indirect };
+    const values = cols.map((col) =>
+      col === 'last_modified' ? String(Math.floor(Date.now() / 1000)) : (TCC_VALUES[col]?.(spec) ?? 'NULL'),
+    );
+    if (values.includes(undefined)) {
+      throw new Error(`unexpected tcc column set: ${cols.join(',')}`);
+    }
+    await exec('/usr/bin/sudo', [
+      '/usr/bin/sqlite3',
+      dbPath,
+      `INSERT OR REPLACE INTO access (${cols.join(',')}) VALUES (${values.join(',')});`,
+    ]);
+  } catch (e) {
+    console.error(`e2e: tcc grant failed for ${service} client=${client}: ${e.message}`);
+  }
+}
+
+const axReady = () => osascript('tell application "System Events" to get name of first application process');
+
+async function provisionTcc(app) {
+  const canSudo = await runCmd('/usr/bin/sudo', ['-n', 'true'])
+    .then(() => true)
+    .catch(() => false);
+  if (!canSudo) {
+    console.error('e2e: sudo unavailable, cannot provision TCC grants');
+    return;
+  }
+  await tccGrant(TCC_SYS, 'kTCCServiceAccessibility', app);
+  await tccGrant(TCC_SYS, 'kTCCServiceAccessibility', '/usr/bin/osascript');
+  await tccGrant(TCC_SYS, 'kTCCServiceScreenCapture', '/usr/sbin/screencapture');
+  await tccGrant(TCC_USER, 'kTCCServiceAppleEvents', '/usr/bin/osascript', 'com.apple.systemevents');
+  await tccGrant(TCC_USER, 'kTCCServiceAppleEvents', '/usr/bin/osascript', 'com.apple.textedit');
+  await tccGrant(TCC_USER, 'kTCCServiceAppleEvents', app, 'com.apple.systemevents');
+  await tccGrant(TCC_USER, 'kTCCServicePasteboard', app);
+  await execFile('/usr/bin/sudo', ['/usr/bin/killall', 'tccd']).catch(() => {});
+  // the grant live-updates on tccd's own clock: probe fast; re-grant and
+  // restart tccd on a fixed cadence (the grant going live is the race — an
+  // osascript poll that races it fails as -25211)
+  const ready = await pollUntil(axReady, { timeoutMs: 60_000, intervalMs: 500 });
+  if (!ready) {
+    console.error('e2e: warn: system events probe never satisfied; window checks become best-effort');
+  }
+}
+
+// ── key injection: one cgevent.py invocation posts a whole beat sequence
+async function fast(beats) {
+  const r = spawnSync('/usr/bin/python3', [path.join(scriptDir, 'cgevent.py'), ...beats], { encoding: 'utf8' });
+  if (r.status !== 0 || r.signal) {
+    console.error(`e2e: warn: cgevent beat failed (${r.stderr || ''}${r.signal || ''})`);
+  }
+}
+
+const chord = (inner) => ['chord', ...inner, 'release'];
+
+// ── paste target: the compiled mirror-target binary, spawned at setup so
+// its compile/launch overlaps the app start; target-touching scenarios
+// block in focusTarget instead of a rigid readiness step ────────────────
+async function startTarget() {
+  const bin = dns.env.E2E_TARGET_BIN || path.join(repoRoot, 'src-tauri/target/release/mirror-target');
+  if (!fs.existsSync(bin)) {
+    throw new Error(`mirror-target binary missing: ${bin} (build.yml compiles it beside ripcut)`);
+  }
+  targetBufferPath = path.join(WORK, 'target-buffer.txt');
+  const child = spawn(bin, [], {
+    cwd: WORK,
+    env: { ...dns.env, E2E_TARGET_OUT: targetBufferPath, E2E_TARGET_FRONTMOST: 'keep' },
+    stdio: ['ignore', 'ignore', fs.openSync(path.join(OUT, 'logs', 'target.log'), 'a')],
+  });
+  targetPid = child.pid;
+  targetSpawned = true;
+  child.unref();
+  // the binary mirrors its startup buffer ('start') before any window
+  // work, so a non-empty buffer means the target process is live
+  await pollUntil(() => {
+    try {
+      return fs.statSync(targetBufferPath).size > 0;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs: 120_000, intervalMs: 250 }).then((ok) => {
+    if (!ok) {
+      throw new Error('mirror target never mirrored its startup buffer (see e2e logs/target.log)');
+    }
+  });
+}
+
+// a silent set-frontmost failure pasted a scenario into the wrong app once
+// (CI run 50168347711), so the target is settled only when System Events
+// names it frontmost; denied reads re-grant on a slow cadence
+const targetSelector = 'irror-t'; // the binary is "mirror-target"
+
+async function focusTarget(timeoutMs = 60_000) {
+  if (!targetSpawned) {
+    return false;
+  }
+  let i = 0;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    i += 1;
+    await osascript(`tell application "System Events" to set frontmost of (first process whose name contains "${targetSelector}") to true`);
+    const fn = await osascript('tell application "System Events" to get name of first application process whose frontmost is true');
+    if (fn.includes(targetSelector)) {
+      return true;
+    }
+    if (fn === '' && i % 10 === 0) {
+      await tccGrant(TCC_SYS, 'kTCCServiceAccessibility', '/usr/bin/osascript');
+      await execFile('/usr/bin/sudo', ['/usr/bin/killall', 'tccd']).catch(() => {});
+    }
+    await sleep(500);
+  }
+  console.error('e2e: warn: mirror target never became frontmost');
+  return false;
+}
+
+export async function requireTarget() {
+  return focusTarget();
+}
+
+export async function resetTarget() {
+  if (!(await focusTarget())) {
+    return false;
+  }
+  await fast(chord(['tap', 'a', 'release', 'tap', 'backspace']));
+  const cleared = await pollUntil(() => readTarget() === '', { timeoutMs: 3000, intervalMs: 200 });
+  if (!cleared) {
+    console.error(`e2e: warn: target buffer not empty after reset: '${readTarget()}'`);
+  }
+  return true;
+}
+
+export const readTarget = () => {
+  try {
+    return fs.readFileSync(targetBufferPath, 'utf8');
+  } catch {
+    return '';
+  }
+};
+
+export async function waitTargetText(text, timeoutMs = 10_000) {
+  return pollUntil(() => readTarget() === text, { timeoutMs, intervalMs: 250 });
+}
+
+// ── app lifecycle ──────────────────────────────────────────────────────
+export function writeSettings(limit, movePastedToTop) {
+  fs.mkdirSync(APP_DATA, { recursive: true });
+  fs.writeFileSync(
+    path.join(APP_DATA, 'settings.json'),
+    `${JSON.stringify({
+      hotkey: 'Cmd+Shift+V',
+      hotkey_prev: 'Ctrl+Shift+Left',
+      hotkey_next: 'Ctrl+Shift+Right',
+      history_limit: limit,
+      cancel_key: 'escape',
+      start_minimized: true,
+      move_pasted_to_top: movePastedToTop,
+    }, null, 1)}\n`,
+  );
+}
+
+const isAppRunning = () => {
+  const r = spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8' });
+  return r.status === 0;
+};
+
+export async function killApp() {
+  if (appPid !== null) {
+    try {
+      process.kill(appPid);
+    } catch {}
+    appPid = null;
+    await pollUntil(() => !isAppRunning(), { timeoutMs: 5000, intervalMs: 200 });
+  }
+}
+
+export async function startApp() {
+  if (fs.existsSync(VIEW_LOG)) {
+    fs.cpSync(VIEW_LOG, path.join(OUT, 'logs', `debug-${Date.now()}`), { force: true });
+  }
+  fs.rmSync(store.storePath, { force: true });
+  const tapLog = path.join(APP_DATA, 'ripcut-tap.log');
+  if (fs.existsSync(tapLog)) {
+    fs.cpSync(tapLog, path.join(OUT, 'logs', `tap-${Date.now()}`), { force: true });
+    fs.rmSync(tapLog, { force: true });
+  }
+  fs.rmSync(path.join(WORK, 'app-stdout.log'), { force: true });
+  const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
+  const child = spawn(APP, [], { stdio: ['ignore', fd, fd] });
+  appPid = child.pid;
+  child.unref();
+
+  const settingsReady = await pollUntil(() => {
+    try {
+      return fs.statSync(path.join(APP_DATA, 'settings.json')).size > 0;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs: 60_000, intervalMs: 200 });
+  if (!settingsReady) {
+    const tail = fs.existsSync(path.join(WORK, 'app-stdout.log'))
+      ? fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').trim().split('\n').slice(-5).join(' | ')
+      : '(no app stdout)';
+    throw new Error(`app never became ready (settings.json); tail: ${tail}`);
+  }
+
+  await pollUntil(
+    () => {
+      try {
+        return fs.statSync(tapLog).size > 0;
+      } catch {
+        return false;
+      }
+    },
+    { timeoutMs: 20_000, intervalMs: 200 },
+  ).then((ok) => {
+    if (!ok) {
+      console.error('e2e: warn: no tap log within 20s of settings ready (tap install unconfirmed)');
+    }
+  });
+}
+
+// ── pasteboard, windows, screenshots ───────────────────────────────────
+export const clipWrite = (text) => {
+  const r = spawnSync('/bin/sh', ['-c', `printf '%s' "$E2E_TEXT" | /usr/bin/pbcopy`, 'sh'], {
+    encoding: 'utf8',
+    env: { ...dns.env, E2E_TEXT: text },
+  });
+  return r.status === 0;
+};
+
+export const clipRead = () => {
+  const r = spawnSync('/usr/bin/pbpaste', [], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.replace(/\n$/, '') : '';
+};
+
+export const clipWritePng = (pngPath) =>
+  osascript(`set the clipboard to (read (POSIX file "${pngPath}") as «class PNGf»)`).then(() => true).catch(() => false);
+
+// CGEvent injection activates nothing, so the bezel is a visible window of
+// the ripcut process while frontmost stays on the paste target
+export const bezelVisible = () =>
+  osascript('tell application "System Events" to (name of windows of (first application process whose name contains "ipcut")) contains "RipCut"')
+    .then((v) => v === 'true')
+    .catch(() => false);
+
+export const waitBezelVisible = (timeoutMs = 8000) => pollUntil(bezelVisible, { timeoutMs, intervalMs: 250 });
+export const waitBezelGone = (timeoutMs = 3000) =>
+  pollUntil(async () => !(await bezelVisible()), { timeoutMs, intervalMs: 250 });
+
+export const lastViewLine = () => {
+  try {
+    const lines = fs.readFileSync(VIEW_LOG, 'utf8').split('\n').filter((l) => l.includes('view rendered:'));
+    return lines[lines.length - 1] || '';
+  } catch {
+    return '';
+  }
+};
+
+export const shot = (name) => run('/usr/sbin/screencapture', ['-x', path.join(OUT, name)]);
+
+export const appVersionFromPackage = () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  return pkg.version;
+};
+
+export const tapLogExists = () => {
+  try {
+    return fs.statSync(VIEW_LOG.replace('ripcut-debug.log', 'ripcut-tap.log')).size > 0;
+  } catch {
+    return false;
+  }
+};
+
+export const appPath = () => APP;
+export const appDataDir = () => APP_DATA;
+export const viewLogPath = () => VIEW_LOG;
+export const viewLogContains = (needle) => {
+  try {
+    return fs.readFileSync(VIEW_LOG, 'utf8').includes(needle);
+  } catch {
+    return false;
+  }
+};
+
+export const copyTapLog = () => {
+  const tapLog = path.join(APP_DATA, 'ripcut-tap.log');
+  if (fs.existsSync(tapLog)) {
+    fs.cpSync(tapLog, path.join(OUT, 'logs', 'ripcut-tap.log'), { force: true });
+  }
+  for (const f of ['app-stdout.log']) {
+    if (fs.existsSync(path.join(WORK, f))) {
+      fs.cpSync(path.join(WORK, f), path.join(OUT, 'logs', f), { force: true });
+    }
+  }
+  if (fs.existsSync(VIEW_LOG)) {
+    fs.cpSync(VIEW_LOG, path.join(OUT, 'logs', 'ripcut-debug.log'), { force: true });
+  }
+};
+
+// ── lifecycle entry ────────────────────────────────────────────────────
+export async function run(ctx) {
+  repoRoot = ctx.repoRoot;
+  scriptDir = ctx.scriptDir;
+  WORK = ctx.workDir;
+  OUT = ctx.outDir;
+  store = ctx.store;
+  APP = path.join(repoRoot, 'src-tauri/target/release/ripcut');
+  fs.chmodSync(APP, 0o755);
+  dns.on('SIGINT', () => process.exit(1));
+  dns.on('exit', () => {
+    try {
+      if (targetPid !== null) {
+        process.kill(targetPid);
+      }
+    } catch {}
+    try {
+      if (appPid !== null) {
+        process.kill(appPid);
+      }
+    } catch {}
+  });
+
+  await provisionTcc(APP);
+  const scenarios = await import('../../scenarios.mjs');
+  return scenarios.runMac(ctx, api);
+}
+
+const api = {
+  fast,
+  chord,
+  startTarget,
+  requireTarget,
+  resetTarget,
+  readTarget,
+  waitTargetText,
+  writeSettings,
+  killApp,
+  startApp,
+  clipWrite,
+  clipRead,
+  clipWritePng,
+  bezelVisible,
+  waitBezelVisible,
+  waitBezelGone,
+  lastViewLine,
+  shot,
+  appVersionFromPackage,
+  tapLogExists,
+  copyTapLog,
+  appPath,
+  appDataDir,
+  viewLogPath,
+  viewLogContains,
+  clipWriteText: clipWrite,
+  store,
+};
