@@ -12,7 +12,7 @@ on:
 
 jobs:
   test:
-    name: test
+    name: rust tests
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
