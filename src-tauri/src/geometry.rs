@@ -4,9 +4,7 @@
 //! pure; the window operation and the settings registry calls happen here
 //! too, through the two injected faces: `WindowOps` (the real window) and
 //! `SettingsAccess` (the storage side), each with a real and a test
-//! adapter. The wiring the two pure decisions used to orbit in lib.rs —
-//! the settle worker, the heal commit, the scale conversion — is this
-//! module's implementation now, testable through the same seam.
+//! adapter.
 
 use std::sync::Arc;
 use tauri::Manager;
@@ -20,9 +18,7 @@ use crate::settings::{self, FieldPatch, NoEffects, SettingsCell, WindowSize};
 /// constant's.
 const SETTLE_MS: u64 = 500;
 
-// ————————————————————————————————————————————————————————————
 // The two faces a dispatch crosses: the window and the storage side.
-// ————————————————————————————————————————————————————————————
 
 /// The window operations geometry performs. The production adapter speaks
 /// to the real `WebviewWindow`; tests record calls through captures.
@@ -77,9 +73,7 @@ impl SettingsAccess for ManagedSettings {
     }
 }
 
-// ————————————————————————————————————————————————————————————
 // The decisions (pure).
-// ————————————————————————————————————————————————————————————
 
 /// Restores a stored window size: applies the clamped size, and heals a
 /// legacy below-min value in the same step. Returns the healed size to
@@ -119,9 +113,7 @@ fn settled(current: Option<WindowSize>, scale: f64, physical: (u32, u32)) -> Opt
     }
 }
 
-// ————————————————————————————————————————————————————————————
 // The live wiring.
-// ————————————————————————————————————————————————————————————
 
 /// The handle `attach` returns: the resize feed to pipe the window's
 /// events into, and (in tests) the settle worker's join handle.
@@ -217,9 +209,7 @@ fn apply_settled(
     }
 }
 
-// ————————————————————————————————————————————————————————————
 // The production wiring: the real window and the app handle.
-// ————————————————————————————————————————————————————————————
 
 /// Attaches the geometry behavior to the settings window: the managed
 /// cells carry the storage side, the real window the operation side, and

@@ -28,6 +28,23 @@ Always check the source for the latest version before using any library or build
 Hard sleeps in tests are not acceptable. Reactive polling is always more effective.
 If you find hard sleeps, they must be removed and never added back.
 
+## Code Comments
+
+Write a comment only where it states something the code cannot say on its
+own: an invariant, a constraint, a platform or library quirk, or the reason
+behind a surprising choice. State it in as few words as the fact holds, and
+prefer well-named types and APIs over explanatory prose — code that needs a
+paragraph is a signal to restructure the code first. When the code changes,
+update or delete its comments: a stale comment is worse than a missing one.
+
+Long-form content (incident narratives, measured platform behavior, design
+rationale) lives in `docs/` under a topic file. The `docs/` bar is high: a
+file earns its place only when future sessions will consult it repeatedly.
+A fact a one-line comment covers stays in that comment. Narrative history
+("this bug appeared when...", "this used to live in...") stays out of both
+comments and `docs/` — it belongs in the session report, and git already
+keeps the history.
+
 ## README Currency
 
 The README is the user-facing document for RipCut: treat it as part of every

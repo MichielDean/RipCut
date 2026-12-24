@@ -21,9 +21,7 @@ use crate::keyrouter;
 use crate::platform;
 use crate::settings::{self, HotkeySet, SettingsCell};
 
-// ————————————————————————————————————————————————————————————
 // The OS seam: what "make the OS match" needs, nothing more.
-// ————————————————————————————————————————————————————————————
 
 /// The OS-facing shortcuts surface: one unregister and one register. The
 /// Tauri adapter satisfies it in production; tests record calls through
@@ -64,9 +62,7 @@ impl ShortcutAdapter for TauriShortcuts<'_> {
     }
 }
 
-// ————————————————————————————————————————————————————————————
 // The interface: match / suspend / resume.
-// ————————————————————————————————————————————————————————————
 
 /// Which shortcuts the OS should hold: only roles with an OS registration
 /// (see Role::os_registered — on Windows the walk roles stay unregistered
