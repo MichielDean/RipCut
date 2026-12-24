@@ -405,6 +405,11 @@ export async function run(ctx) {
   });
 
   await provisionTcc(APP);
+  // setup order mirrors the former driver: TCC grants, trust note, target
+  // spawn (overlaps), seeded settings, then the app
+  await startTarget();
+  writeSettings(5, true);
+  await startApp();
   ctx.accessibilityDiag = accessibilityDiag();
   const { runMac } = await import('../../scenarios.mjs');
   return runMac(ctx);
