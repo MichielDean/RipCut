@@ -78,7 +78,7 @@ async function releasePaste(ctx) {
   }
   ctx.record('bezel-open', 'pass', 'chord with held modifiers opened the bezel (stream model)', ['bezel-open.png']);
   await chordRelease();
-  const ok = await pollUntil(() => readTarget() === expected, { timeoutMs: 10_000, intervalMs: 250 });
+  const ok = await pollUntil(() => readTarget() === expected, { timeoutMs: 4000, intervalMs: 250 });
   const visible = await bezelVisibleNow();
   const got = readTarget();
   ctx.record('release-paste', ok && visible === false ? 'pass' : 'fail', ok && visible === false
@@ -103,7 +103,7 @@ async function walk(ctx) {
   await shot('bezel-walk.png');
   xdotoolKey(ctx, 'Right');
   await chordRelease(); // the walk-paste release pastes the stepped-to item
-  await pollUntil(() => readTarget() === expected, { timeoutMs: 10_000, intervalMs: 250 });
+  await pollUntil(() => readTarget() === expected, { timeoutMs: 4000, intervalMs: 250 });
   const got = readTarget();
   const ok = got === expected;
   ctx.record('walk-prev-paste', ok ? 'pass' : 'fail', ok
@@ -137,7 +137,7 @@ async function searchPaste(ctx) {
   // Return (reactive, not a settle)
   await pollUntil(() => endsWith(readTarget(), query), { timeoutMs: 4000, intervalMs: 200 });
   xdotoolKey(ctx, 'Return');
-  await pollUntil(() => endsWith(readTarget(), expected), { timeoutMs: 10_000, intervalMs: 300 });
+  await pollUntil(() => endsWith(readTarget(), expected), { timeoutMs: 4000, intervalMs: 300 });
   const got = readTarget();
   const ok = endsWith(got, expected);
   ctx.record('search-paste', ok ? 'pass' : 'fail', ok
@@ -156,7 +156,7 @@ async function roundTrip(ctx) {
   await pollUntil(() => {
     const clip = clipRead();
     return clip !== '' && store.frontText() === clip;
-  }, { timeoutMs: 15_000, intervalMs: 300 });
+  }, { timeoutMs: 5000, intervalMs: 300 });
   const expected = textAt(store, 1);
   if (expected === null) {
     ctx.record('paste-back-roundtrip', 'fail', 'store lacks a text item at position 2');
@@ -168,11 +168,11 @@ async function roundTrip(ctx) {
   xdotoolKey(ctx, '2'); // chord-held digit crosses the stream: counter position 2
   xdotoolKey(ctx, 'Return'); // Enter crosses the stream: paste
   await chordRelease(); // the arm is consumed: the release must stay a no-op
-  await pollUntil(() => endsWith(readTarget(), expected), { timeoutMs: 10_000, intervalMs: 250 });
+  await pollUntil(() => endsWith(readTarget(), expected), { timeoutMs: 4000, intervalMs: 250 });
   const got = readTarget();
   // the paste writes the clipboard before the target delivery arrives:
   // poll the pasteboard instead of trusting one read
-  await pollUntil(() => clipRead() === expected, { timeoutMs: 10_000, intervalMs: 400 });
+  await pollUntil(() => clipRead() === expected, { timeoutMs: 4000, intervalMs: 400 });
   const clip = clipRead();
   const ok = endsWith(got, expected) && clip === expected;
   ctx.record('paste-back-roundtrip', ok ? 'pass' : 'fail', ok
@@ -194,16 +194,16 @@ async function selfPasteGuard(ctx) {
   // text first so the fresh app's first capture is not an image
   clipWrite('e2e-phase2-reset');
   await startApp();
-  if (!(await pollUntil(() => store.frontText() === 'e2e-phase2-reset', { timeoutMs: 10_000, intervalMs: 250 }))) {
+  if (!(await pollUntil(() => store.frontText() === 'e2e-phase2-reset', { timeoutMs: 4000, intervalMs: 250 }))) {
     ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
     return;
   }
   for (const c of ['a', 'b', 'c', 'd']) {
     const text = `e2e-selfp-${c}`;
     clipWrite(text);
-    await pollUntil(() => store.frontText() === text, { timeoutMs: 12_000, intervalMs: 250 });
+    await pollUntil(() => store.frontText() === text, { timeoutMs: 4000, intervalMs: 250 });
   }
-  if (!(await pollUntil(() => store.frontText() === 'e2e-selfp-d', { timeoutMs: 30_000, intervalMs: 250 }))) {
+  if (!(await pollUntil(() => store.frontText() === 'e2e-selfp-d', { timeoutMs: 5000, intervalMs: 250 }))) {
     ctx.record('self-paste-guard', 'fail', `setup: d never captured (front=${store.frontText()})`);
     return;
   }
@@ -219,7 +219,7 @@ async function selfPasteGuard(ctx) {
   await chordRelease(); // after the Return paste the arm is consumed
   // 1) passive first: clipboard holds the paste — polled, not sampled
   const expected = store.textAt(2);
-  await pollUntil(() => clipRead() === expected, { timeoutMs: 10_000, intervalMs: 400 });
+  await pollUntil(() => clipRead() === expected, { timeoutMs: 4000, intervalMs: 400 });
   const clip = clipRead();
   // 2) the store, read BEFORE any readback copy pollutes it
   const front = store.frontText();

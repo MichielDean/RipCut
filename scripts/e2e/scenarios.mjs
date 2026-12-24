@@ -33,10 +33,11 @@ export async function captureText(ctx) {
   // driver: WinForms clipboard contention; linux: X selection owner hand-
   // off) — re-seed between polls; each retry reports what actually sat in
   // the clipboard and the store so failures stay diagnosable
+  // two-level: 3s per attempt, the write re-issued per attempt
   let ok = false;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     clipWrite(text);
-    ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 12_000, intervalMs: 250 });
+    ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 3000, intervalMs: 250 });
     if (ok) {
       break;
     }
@@ -330,7 +331,7 @@ export async function selfPasteGuard(ctx) {
   await startApp();
   // wait for the startup capture before writing 'a' so the first poll
   // cannot lose the reset item to a fast replacement
-  if (!(await pollUntil(() => store.frontText() === reset, { timeoutMs: 10_000, intervalMs: 250 }))) {
+  if (!(await pollUntil(() => store.frontText() === reset, { timeoutMs: 4000, intervalMs: 250 }))) {
     ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
     return false;
   }
@@ -461,7 +462,7 @@ async function searchBeats(ctx, beats) {
   // typed query to arrive before pressing Enter (reactive, not a settle)
   await pollUntil(() => (readTarget() || '').endsWith(query), { timeoutMs: 4000, intervalMs: 200 });
   await beats.enter();
-  const ok = await pollUntil(() => (readTarget() || '').endsWith(expected), { timeoutMs: 10_000, intervalMs: 250 });
+  const ok = await pollUntil(() => (readTarget() || '').endsWith(expected), { timeoutMs: 4000, intervalMs: 250 });
   ctx.record('search-paste', ok ? 'pass' : 'fail', ok
     ? `query filtered and pasted '${expected}'` : `readback '${readTarget().slice(0, 80)}', expected the filtered match '${expected}'`, ['bezel-search.png']);
   await beats.esc();
@@ -494,7 +495,7 @@ async function roundTripBeats(ctx, beats) {
   const got = readTarget();
   // the paste writes the pasteboard before the target delivery arrives:
   // poll the pasteboard instead of trusting one read
-  await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 10_000, intervalMs: 400 });
+  await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 4000, intervalMs: 400 });
   const clip = String(await clipRead());
   const ok = got === expected && clip === expected;
   ctx.record('paste-back-roundtrip', ok ? 'pass' : 'fail', ok
@@ -540,7 +541,7 @@ async function selfPasteGuardBeats(ctx, beats) {
   // flips the store front and the assertion below fails on the flip
   await pollUntil(() => store.frontText() !== 'e2e-selfp-d', { timeoutMs: 2500, intervalMs: 200 }).catch(() => {});
   // the paste writes the pasteboard before the target delivery: poll it
-  await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 10_000, intervalMs: 400 });
+  await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 4000, intervalMs: 400 });
   const clip = String(await clipRead());
   const front = store.frontText();
   const dup = store.occurrencesOf(expected ?? '\u0000');

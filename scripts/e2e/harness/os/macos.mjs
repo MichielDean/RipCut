@@ -112,7 +112,7 @@ async function provisionTcc(app) {
   // the grant live-updates on tccd's own clock: probe fast; re-grant and
   // restart tccd on a fixed cadence (the grant going live is the race — an
   // osascript poll that races it fails as -25211)
-  const ready = await pollUntil(axReady, { timeoutMs: 60_000, intervalMs: 500 });
+  const ready = await pollUntil(axReady, { timeoutMs: 20_000, intervalMs: 500 });
   if (!ready) {
     console.error('e2e: warn: system events probe never satisfied; window checks become best-effort');
   }
@@ -166,7 +166,7 @@ async function startTarget() {
     } catch {
       return false;
     }
-  }, { timeoutMs: 120_000, intervalMs: 250 }).then((ok) => {
+  }, { timeoutMs: 30_000, intervalMs: 250 }).then((ok) => {
     if (!ok) {
       throw new Error('mirror target never mirrored its startup buffer (see e2e logs/target.log)');
     }
@@ -309,7 +309,7 @@ export async function startApp() {
         return false;
       }
     },
-    { timeoutMs: 20_000, intervalMs: 200 },
+    { timeoutMs: 10_000, intervalMs: 200 },
   ).then((ok) => {
     if (!ok) {
       console.error('e2e: warn: no tap log within 20s of settings ready (tap install unconfirmed)');

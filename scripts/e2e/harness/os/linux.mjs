@@ -116,7 +116,7 @@ async function startTarget() {
       return true;
     }
     return false;
-  }, { timeoutMs: 20_000, intervalMs: 500 });
+  }, { timeoutMs: 15_000, intervalMs: 300 });
   if (!ok) {
     throw new Error('RipCutTarget window never appeared (see e2e logs/target.log)');
   }
@@ -246,7 +246,7 @@ const startApp = async () => {
     } catch {
       return false;
     }
-  }, { timeoutMs: 60_000, intervalMs: 250 });
+  }, { timeoutMs: 20_000, intervalMs: 250 });
   if (!ready) {
     const tail = fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').trim().split('\n').slice(-5).join(' | ');
     throw new Error(`app never became ready (settings.json); tail: ${tail}`);

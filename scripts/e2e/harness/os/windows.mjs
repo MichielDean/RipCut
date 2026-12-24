@@ -43,7 +43,7 @@ async function startBeatServer() {
   const ready = await pollUntil(async () => {
     const reply = await beatSend('sleep 0');
     return reply.ok;
-  }, { timeoutMs: 60_000, intervalMs: 500 });
+  }, { timeoutMs: 20_000, intervalMs: 500 });
   if (!ready) {
     throw new Error('beat server never became ready');
   }
