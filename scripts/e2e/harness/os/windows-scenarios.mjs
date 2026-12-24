@@ -55,9 +55,10 @@ async function cancelPaste(ctx) {
   await resetTarget();
   await openBezel();
   await waitBezelVisible();
+  const before = readTarget(); // the buffer after the reset (may hold residue)
   await tap('0x20'); // the bound cancel key: space
   await closeChord(); // release must be a no-op after a cancel
-  const pasted = await pollUntil(() => readTarget() !== '', { timeoutMs: 6000, intervalMs: 250 });
+  const pasted = await pollUntil(() => readTarget() !== before, { timeoutMs: 6000, intervalMs: 250 });
   const got = readTarget();
   const ok = !pasted;
   ctx.record('cancel-paste', ok ? 'pass' : 'fail', ok
@@ -153,7 +154,7 @@ async function searchPaste(ctx) {
 }
 
 async function roundTrip(ctx) {
-  const { resetTarget, clipWrite, clipRead, openBezel, waitBezelVisible, tap, closeChord, readTarget, tapEscape } = ctx.os;
+  const { resetTarget, clipWrite, openBezel, waitBezelVisible, tap, closeChord, readTarget, tapEscape } = ctx.os;
   const preTrip = `e2e-pre-trip-${uid()}`;
   clipWrite(preTrip);
   const captured = await pollUntil(() => ctx.store.frontText() === preTrip, { timeoutMs: 20_000, intervalMs: 250 });
@@ -172,7 +173,7 @@ async function roundTrip(ctx) {
   await closeChord(); // release-to-paste
   await pollUntil(() => compareEndsWith(readTarget(), expected), { timeoutMs: 15_000, intervalMs: 250 });
   const got = readTarget();
-  const clip = clipRead();
+  const clip = String(await clipRead());
   const ok = compareEndsWith(got, expected) && clip === expected;
   ctx.record('paste-back-roundtrip', ok ? 'pass' : 'fail', ok
     ? `bezel item '${expected}' written to the clipboard (buffer held pre-trip text before) and read back out of the mirror buffer`
@@ -249,7 +250,7 @@ async function imageCapture(ctx) {
 // phase 2: move_pasted_to_top disabled; paste item 3 (digit 3). the app
 // writes its own paste to the clipboard; the watcher must skip it
 async function selfPasteGuard(ctx) {
-  const { writeSettings, killApp, startApp, clipWrite, clipRead, resetTarget, openBezel, waitBezelVisible, tap, closeChord, readTarget, tapEscape } = ctx.os;
+  const { writeSettings, killApp, startApp, clipWrite, resetTarget, openBezel, waitBezelVisible, tap, closeChord, readTarget, tapEscape, clipRead } = ctx.os;
   const { store } = ctx;
   await killApp();
   writeSettings(8, false);
@@ -281,7 +282,7 @@ async function selfPasteGuard(ctx) {
   await sleep(3000); // the 1.5s self-paste window fully elapses
   await closeChord(); // after the Enter paste the arm is consumed
   // order: clipboard, then the store, then the foreground readback
-  const clip = clipRead();
+  const clip = String(await clipRead());
   const front = store.frontText();
   const cnt = store.occurrencesOf(expected);
   const got = readTarget();

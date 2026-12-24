@@ -196,7 +196,9 @@ const waitTargetEndsWith = (expected, timeoutMs = 15_000) =>
   pollUntil(() => readTarget().endsWith(expected), { timeoutMs, intervalMs: 250 });
 
 async function resetTarget() {
-  await focusTarget();
+  if (!(await focusTarget())) {
+    console.error('e2e: warn: windows target never took the foreground; the clear below may land elsewhere');
+  }
   await beatSend('keys ^a{DEL}');
   await pollUntil(() => readTarget().trim() === '', { timeoutMs: 5000, intervalMs: 250 });
 }
