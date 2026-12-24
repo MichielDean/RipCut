@@ -62,7 +62,7 @@ $script:Results = @()
 function Record {
   param([string]$scenario, [bool]$pass, [string]$detail)
   $script:Results += [pscustomobject]@{ scenario = $scenario; pass = $pass; detail = $detail }
-  if ($pass) { Write-Host "dictation-e2e: pass $scenario" } else { Write-Host "dictation-e2e: FAIL $scenario: $detail" }
+  if ($pass) { Write-Host "dictation-e2e: pass $scenario" } else { Write-Host "dictation-e2e: FAIL ${scenario}: $detail" }
 }
 
 function Wait-Until([scriptblock]$condition, [int]$secs) {
