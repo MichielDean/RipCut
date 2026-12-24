@@ -27,6 +27,23 @@ jobs:
         if: inputs.heavy != 'false'
         with:
           workspaces: src-tauri
+          # keep the cache budget warm: only main/tag pushes save targets
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+      - name: week stamp for apt cache
+        if: inputs.heavy != 'false'
+        shell: bash
+        run: echo "WEEK=$(date -u +'%g-w%V')" >> "$GITHUB_ENV"
+      - name: cache apt packages
+        # rolling week key; restore-keys reuse the previous week's debs.
+        # keyed with the build jobs' dev set so both stages share it
+        if: inputs.heavy != 'false'
+        uses: actions/cache@v4
+        with:
+          path: |
+            /var/lib/apt/lists
+            /var/cache/apt/archives
+          key: apt-linux-dev-${{ env.WEEK }}
+          restore-keys: apt-linux-dev-
       - name: install linux deps
         if: inputs.heavy != 'false'
         run: |

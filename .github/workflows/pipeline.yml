@@ -160,7 +160,10 @@ jobs:
     name: build + sign
     needs: [version, classify]
     # builds on PRs (required checks; docs-only skip via heavy) and releases;
-    # version-sync main pushes skip
+    # version-sync main pushes skip. release-shaped runs are pushes (a main
+    # release push or a tag) and build the full installer set; PR and
+    # dispatch runs build bins only — nothing downstream of e2e consumes
+    # installers.
     if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
     uses: ./.github/workflows/build.yml
     with:
@@ -168,7 +171,7 @@ jobs:
       heavy: ${{ needs.classify.outputs.heavy }}
       os: ubuntu-latest
       name: linux
-      bundles: deb,appimage
+      bundles: ${{ github.event_name == 'push' && 'deb,appimage' || 'none' }}
     secrets: inherit
 
   build-macos:
@@ -181,7 +184,7 @@ jobs:
       heavy: ${{ needs.classify.outputs.heavy }}
       os: macos-latest
       name: macos
-      bundles: dmg,app
+      bundles: ${{ github.event_name == 'push' && 'dmg,app' || 'none' }}
     secrets: inherit
 
   build-windows:
@@ -194,7 +197,7 @@ jobs:
       heavy: ${{ needs.classify.outputs.heavy }}
       os: windows-latest
       name: windows
-      bundles: msi,nsis
+      bundles: ${{ github.event_name == 'push' && 'msi,nsis' || 'none' }}
     secrets: inherit
 
   e2e-linux:
