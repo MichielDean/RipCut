@@ -529,7 +529,6 @@ async function selfPasteGuardBeats(ctx, beats) {
   await beats.stepRight();
   await beats.stepRight();
   await beats.enter();
-  await sleep(400);
   await beats.release();
   await waitBezelGone();
   // the 1.5s self-paste window is watched, never slept: a re-capture

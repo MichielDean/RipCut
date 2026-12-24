@@ -74,8 +74,10 @@ function beatSend(line) {
 const keyDown = (vk) => beatSend(`keydown ${vk}`);
 const keyUp = (vk) => beatSend(`keyup ${vk}`);
 async function tap(vk) {
+  // SendInput pacing: the keydown->keyup gap the injection protocol needs
+  // (also enforced server-side); state is always verified by polls after
   await beatSend(`tap ${vk}`);
-  await sleep(150);
+  await sleep(120);
 }
 
 // hold ctrl+shift, tap V (bezel opens; the mirror target's window is
@@ -91,10 +93,12 @@ async function openBezel() {
   await tap(VK.V);
 }
 
+// the chord's release is the clipboard-write trigger: state is verified
+// reactively by each caller's poll (mirror buffer gains the selection,
+// store front changes); the beat itself needs no settle
 async function closeChord() {
   await keyUp(VK.CTRL);
   await keyUp(VK.SHIFT);
-  await sleep(400);
 }
 
 // ── clipboard (STA, through the beat server) ───────────────────────────

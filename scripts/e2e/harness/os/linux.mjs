@@ -132,7 +132,8 @@ const focusTarget = async () => {
   if (!xdotool(['windowactive', TARGET_WIN]).ok) {
     xdotool(['windowfocus', TARGET_WIN]);
   }
-  await sleep(300);
+  // observable: the target's window actually holds the focus
+  await pollUntil(() => xdotool(['windowactive', TARGET_WIN]).ok, { timeoutMs: 3000, intervalMs: 100 });
 };
 
 const readTarget = () => {
@@ -150,7 +151,8 @@ async function resetTarget() {
   await focusTarget();
   // F2 is the mirror target's own clear binding, delivered window-targeted
   xdotool(['key', '--window', TARGET_WIN, 'F2']);
-  await sleep(300);
+  // observable: the buffer mirrors the clear
+  await pollUntil(() => readTarget() === '', { timeoutMs: 3000, intervalMs: 100 });
 }
 
 // ── chord beats (chord release IS the paste on the stream model) ──────
@@ -217,11 +219,11 @@ const killApp = async () => {
     } catch {}
     APP_PID = null;
   }
-  await sleep(500);
   // dbus-run-session's child ripcut may outlive its parent: kill by name
   // so a second launch never shares the store with a zombie
   spawnSync('/usr/bin/pkill', ['-f', APP]);
-  await sleep(1000);
+  // observable: the daemon and its child are actually gone
+  await pollUntil(() => spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8' }).status !== 0, { timeoutMs: 5000, intervalMs: 200 });
 };
 
 const startApp = async () => {
@@ -249,7 +251,6 @@ const startApp = async () => {
     const tail = fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').trim().split('\n').slice(-5).join(' | ');
     throw new Error(`app never became ready (settings.json); tail: ${tail}`);
   }
-  await sleep(1500);
 };
 
 const lastViewLine = () => {
@@ -340,7 +341,11 @@ async function startXvfb() {
   // a real window manager so global key grabs, focus return and the
   // overlay behave as in real use
   spawn('/usr/bin/openbox', [], { stdio: 'ignore', env: { ...dns.env, DISPLAY } }).unref();
-  await sleep(1000);
+  // observable: a window manager is advertising itself on the root window
+  await pollUntil(() => {
+    const r = spawnSync('/usr/bin/xprop', ['-root', '-notype', '_NET_SUPPORTING_WM_CHECK'], { encoding: 'utf8', env: { ...dns.env, DISPLAY } });
+    return r.status === 0 && (r.stdout || '').includes('_NET_SUPPORTING_WM_CHECK');
+  }, { timeoutMs: 10_000, intervalMs: 250 });
 }
 
 // ── lifecycle entry ───────────────────────────────────────────────────
@@ -432,6 +437,7 @@ const api = {
   resetTarget,
   chordOpen,
   chordRelease,
+  bezelVisibleNow,
   keyBeat: (key) => xdotool(['key', key], { loud: true }),
   typeBeat: (text) => xdotool(['type', '--delay', '80', '--', text], { loud: true }),
   bezelVisibleNow,

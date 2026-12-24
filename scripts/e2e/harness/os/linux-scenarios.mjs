@@ -47,7 +47,6 @@ async function cancelPaste(ctx) {
   await shot('bezel-open.png');
   await waitBezelVisible();
   xdotoolKey(ctx, 'Escape');
-  await sleep(200);
   await chordRelease();
   const got = readTarget();
   const visible = await bezelVisibleNow();
@@ -56,7 +55,7 @@ async function cancelPaste(ctx) {
     ? 'the bound cancel key disarmed the paste; chord release pasted nothing (readback empty, bezel closed)'
     : `readback '${got.slice(0, 80)}', bezel visible: ${visible} (want: no) — the cancel did not disarm the paste`);
   xdotoolKey(ctx, 'Escape');
-  await sleep(300);
+  await pollUntil(async () => !(await bezelVisibleNow()), { timeoutMs: 2000, intervalMs: 150 }).catch(() => {});
 }
 
 // the headline Linux flow: chord opens the bezel with modifiers held, and
@@ -86,12 +85,12 @@ async function releasePaste(ctx) {
     ? `chord release (not Return) pasted the selection '${expected}'; the bezel closed`
     : `readback '${got.slice(0, 120)}', wanted '${expected}', bezel visible: ${visible} (want: no) — the chord release did not paste`, ['bezel-open.png']);
   xdotoolKey(ctx, 'Escape');
-  await sleep(300);
+  await pollUntil(async () => !(await bezelVisibleNow()), { timeoutMs: 2000, intervalMs: 150 }).catch(() => {});
 }
 
 // expected: one step back (Right) = the second-newest persisted item
 async function walk(ctx) {
-  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, readTarget, store, shot } = ctx.os;
+  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, readTarget, store, shot , bezelVisibleNow } = ctx.os;
   await resetTarget();
   const expected = textAt(store, 1);
   if (expected === null) {
@@ -111,13 +110,13 @@ async function walk(ctx) {
     ? `stepped once while the chord held, chord release pasted item 2: ${expected}`
     : `readback ${got.length} bytes, expected item 2 '${expected}' (readback: ${got.slice(0, 120)})`, ['bezel-walk.png']);
   xdotoolKey(ctx, 'Escape');
-  await sleep(300);
+  await pollUntil(async () => !(await bezelVisibleNow()), { timeoutMs: 2000, intervalMs: 150 }).catch(() => {});
 }
 
 // query "alpha": chord, Tab disarms the paste, release, type the query,
 // Return; the query keys also land in the focused mirror as scratch
 async function searchPaste(ctx) {
-  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, readTarget, store, shot } = ctx.os;
+  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, readTarget, store, shot , bezelVisibleNow } = ctx.os;
   await resetTarget();
   const query = 'alpha';
   const expected = [...store.history()]
@@ -131,7 +130,6 @@ async function searchPaste(ctx) {
   chordOpen();
   await waitBezelVisible();
   xdotoolKey(ctx, 'Tab'); // chord-held Tab crosses the stream, disarms the paste
-  await sleep(200);
   await chordRelease();
   await shot('bezel-search.png');
   await xdotoolType(ctx, query);
@@ -146,11 +144,11 @@ async function searchPaste(ctx) {
     ? `typed '${query}', bezel pasted the filtered match: ${expected}`
     : `readback '${got.slice(0, 120)}', expected filtered match '${expected}'`, ['bezel-search.png']);
   xdotoolKey(ctx, 'Escape');
-  await sleep(300);
+  await pollUntil(async () => !(await bezelVisibleNow()), { timeoutMs: 2000, intervalMs: 150 }).catch(() => {});
 }
 
 async function roundTrip(ctx) {
-  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, clipRead, readTarget, store, clipWrite } = ctx.os;
+  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, clipRead, readTarget, store, clipWrite , bezelVisibleNow } = ctx.os;
   await resetTarget();
   // unrelated content on the clipboard first: the bridge's clipboard
   // write below must visibly change it
@@ -168,9 +166,7 @@ async function roundTrip(ctx) {
   chordOpen();
   await waitBezelVisible();
   xdotoolKey(ctx, '2'); // chord-held digit crosses the stream: counter position 2
-  await sleep(200);
   xdotoolKey(ctx, 'Return'); // Enter crosses the stream: paste
-  await sleep(200);
   await chordRelease(); // the arm is consumed: the release must stay a no-op
   await pollUntil(() => endsWith(readTarget(), expected), { timeoutMs: 10_000, intervalMs: 250 });
   const got = readTarget();
@@ -183,7 +179,7 @@ async function roundTrip(ctx) {
     ? `bezel item written to the clipboard and read back from the foreground target: ${expected}`
     : `clipboard '${clip.slice(0, 60)}' / readback '${got.slice(0, 120)}', wanted '${expected}'`);
   xdotoolKey(ctx, 'Escape');
-  await sleep(300);
+  await pollUntil(async () => !(await bezelVisibleNow()), { timeoutMs: 2000, intervalMs: 150 }).catch(() => {});
 }
 
 // phase 2: move_pasted_to_top disabled; paste item 3 (digit 3). the app
@@ -191,8 +187,7 @@ async function roundTrip(ctx) {
 // provable because with no guard the re-captured content would move to
 // the front, and here it must not.
 async function selfPasteGuard(ctx) {
-  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, clipWrite, clipRead, readTarget, killApp, startApp, writeSettings, store } = ctx.os;
-  const { focusTarget } = ctx.os;
+  const { resetTarget, chordOpen, waitBezelVisible, chordRelease, clipWrite, clipRead, readTarget, killApp, startApp, writeSettings, store, bezelVisibleNow, focusTarget } = ctx.os;
   await killApp();
   writeSettings(8, false);
   // the clipboard may hold phase-1 leftovers (e.g. an image): harmless
@@ -217,7 +212,6 @@ async function selfPasteGuard(ctx) {
   chordOpen();
   await waitBezelVisible();
   xdotoolKey(ctx, '3'); // chord-held digit: counter position 3
-  await sleep(500);
   xdotoolKey(ctx, 'Return');
   // the 1.5s self-paste window is watched, never slept: a re-capture
   // flips the store front and the assertion below fails on the flip
