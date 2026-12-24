@@ -21,3 +21,4 @@ src-tauri/.warming
 
 # e2e run outputs (linux driver, local runs)
 e2e-out/
+__pycache__/
