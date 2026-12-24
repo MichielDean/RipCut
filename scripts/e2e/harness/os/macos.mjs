@@ -211,20 +211,17 @@ export async function resetTarget() {
   if (!(await focusTarget())) {
     return false;
   }
-  // beat-exact with the former driver: chord, tap a, settle 0.4, release
-  // (the modifiers' down->up transition needs the settle before the tap
-  // beat that follows), then the unconditional clear
-  await fast(['chord', 'tap', 'a', 'pause', '0.4', 'release', 'tap', 'backspace']);
-  // select-all is not guaranteed to register ahead of the backspace (CI:
-  // 'start' → 'star'), so the clear is unconditional: one backspace per
-  // remaining char until the buffer is empty
-  let ok = await pollUntil(() => readTarget() === '', { timeoutMs: 3000, intervalMs: 200 });
-  for (let i = 0; !ok && i < 8; i += 1) {
-    await fast(['tap', 'backspace']);
-    ok = await pollUntil(() => readTarget() === '', { timeoutMs: 2000, intervalMs: 200 });
+  // the clear is unconditional and reactive: System Events bare backspace
+  // (the only delivery the runners honor) one tap per remaining char per
+  // poll cycle, until the mirror shows empty
+  let ok = await pollUntil(() => readTarget() === '', { timeoutMs: 1000, intervalMs: 100 });
+  for (let i = 0; !ok && i < 64; i += 1) {
+    await seTap('backspace');
+    ok = await pollUntil(() => readTarget() === '', { timeoutMs: 400, intervalMs: 100 });
   }
   if (!ok) {
     console.error(`e2e: warn: target buffer not empty after reset: '${readTarget()}'`);
+    return false;
   }
   return true;
 }
