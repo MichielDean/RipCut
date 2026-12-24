@@ -103,7 +103,7 @@ wait_target || exit 1
 focus_target || exit 1
 
 # launch: the dev trigger fires the whole chain after the delay
-"$APP" --trusted --dictate-dev "$WORK/fixture.wav" --dictate-delay 5000 \
+"$APP" --dictate-dev "$WORK/fixture.wav" --dictate-delay 5000 \
   >"$WORK/app-stdout.log" 2>"$WORK/app-stderr.log" &
 APP_PID=$!
 
