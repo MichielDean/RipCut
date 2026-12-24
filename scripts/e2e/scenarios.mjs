@@ -385,6 +385,7 @@ async function cancelBeats(ctx, beats) {
   }
   await beats.open();
   await ctx.os.waitBezelVisible(8000);
+  await ctx.os.activateRipcut();
   await shot('bezel-open.png');
   const before = readTarget();
   await beats.esc();
@@ -419,6 +420,7 @@ async function walkBeats(ctx, beats) {
   }
   await beats.open();
   await ctx.os.waitBezelVisible(8000);
+  await ctx.os.activateRipcut();
   await shot('bezel-open.png');
   await beats.stepRight();
   await beats.enter();
@@ -450,6 +452,7 @@ async function searchBeats(ctx, beats) {
   }
   await beats.open();
   await ctx.os.waitBezelVisible(8000);
+  await ctx.os.activateRipcut();
   await beats.tab();
   await beats.release();
   await shot('bezel-search.png');
@@ -484,6 +487,7 @@ async function roundTripBeats(ctx, beats) {
   }
   await beats.open();
   await waitBezelVisible();
+  await ctx.os.activateRipcut();
   await beats.stepRight();
   await beats.enter();
   await readbackMatches(ctx, expected, 12_000);
@@ -526,6 +530,7 @@ async function selfPasteGuardBeats(ctx, beats) {
   }
   await beats.open();
   await waitBezelVisible();
+  await ctx.os.activateRipcut();
   await beats.stepRight();
   await beats.stepRight();
   await beats.enter();

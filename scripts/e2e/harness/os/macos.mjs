@@ -447,6 +447,13 @@ async function accessibilityDiag() {
   return `TCC rows inserted and verified in db; app AXIsProcessTrusted=${trust || 'none'} (informational)`;
 }
 
+// activate the app while its bezel is open: System Events keystrokes go
+// to the ACTIVE app, and after the chord the active app is the mirror
+// target (which swallowed the bezel keys on runners). The paste address
+// was already captured from the target at chord time, so this matches
+// the real user flow: bezel opens above the target, keys go to the bezel.
+const activateRipcut = () => osascript('tell application "System Events" to set frontmost of (first application process whose name contains "ipcut") to true');
+
 const seChord = {
   // the chord opens via the registered hotkey (cgevent); bezel keys then
   // arrive bare through System Events — the router's walk/step keys are
@@ -468,6 +475,7 @@ const api = {
   fast,
   chord,
   seChord,
+  activateRipcut,
   ripgrepCount,
   startTarget,
   requireTarget,
