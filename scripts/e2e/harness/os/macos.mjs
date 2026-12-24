@@ -108,7 +108,7 @@ async function provisionTcc(app) {
   await tccGrant(TCC_USER, 'kTCCServiceAppleEvents', '/usr/bin/osascript', 'com.apple.textedit');
   await tccGrant(TCC_USER, 'kTCCServiceAppleEvents', app, 'com.apple.systemevents');
   await tccGrant(TCC_USER, 'kTCCServicePasteboard', app);
-  await execFile('/usr/bin/sudo', ['/usr/bin/killall', 'tccd']).catch(() => {});
+  await runCmd('/usr/bin/sudo', ['/usr/bin/killall', 'tccd']);
   // the grant live-updates on tccd's own clock: probe fast; re-grant and
   // restart tccd on a fixed cadence (the grant going live is the race — an
   // osascript poll that races it fails as -25211)
@@ -180,7 +180,7 @@ async function focusTarget(timeoutMs = 60_000) {
     }
     if (fn === '' && i % 10 === 0) {
       await tccGrant(TCC_SYS, 'kTCCServiceAccessibility', '/usr/bin/osascript');
-      await execFile('/usr/bin/sudo', ['/usr/bin/killall', 'tccd']).catch(() => {});
+      await runCmd('/usr/bin/sudo', ['/usr/bin/killall', 'tccd']);
     }
     await sleep(500);
   }

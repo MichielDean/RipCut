@@ -14,6 +14,7 @@ export class Report {
     fs.mkdirSync(`${outDir}/work`, { recursive: true });
     fs.mkdirSync(`${outDir}/logs`, { recursive: true });
     fs.writeFileSync(this.resultsPath, '');
+    this.writeManifest();
   }
 
   record(scenario, verdict, detail = '', shots = []) {
