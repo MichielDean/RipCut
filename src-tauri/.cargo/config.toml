@@ -1,0 +1,6 @@
+# Windows: rustc's default MSVC link.exe is slow on release links; the lld
+# shipped with the Rust toolchain is a drop-in for this target (tracked as
+# rust-lang/rust#71520, not yet the default). Linux and macOS stay on their
+# rustc defaults (Linux x86_64 has used rust-lld by default since Rust 1.90).
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"

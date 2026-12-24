@@ -33,8 +33,11 @@ Grab your installer from the
   **Grant** button that raises the macOS prompt. If the prompt leads to an
   Accessibility list without RipCut, the grant never registered — run
   `tccutil reset Accessibility app.ripcut.desktop`, relaunch, Grant.
-  Apple Silicon and Intel are both covered by the universal build, so any
-  recent Mac works without Rosetta.
+  Apple Silicon Macs are supported natively; Intel support was retired in
+  the macOS 26 era (the last macOS to run on Intel is out of security
+  support soon after) and existing Intel installs will not receive any
+  updater feed entries (their platform key no longer exists) — grab the
+  latest `.dmg` from the releases page manually.
 - **Windows:** run the `.exe` setup. SmartScreen warns on first run —
   "More info" → "Run anyway".
 - **Linux:** install the `.deb` or run the `.AppImage`. X11 vs Wayland below.
