@@ -24,6 +24,8 @@ jobs:
         if: inputs.heavy != 'false'
       - uses: Swatinem/rust-cache@v2
         if: inputs.heavy != 'false'
+        with:
+          workspaces: src-tauri
       - name: install linux deps
         if: inputs.heavy != 'false'
         run: |
