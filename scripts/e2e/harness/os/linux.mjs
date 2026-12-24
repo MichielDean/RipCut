@@ -62,9 +62,10 @@ const clipWrite = (text) => {
   const stdinFile = path.join(WORK, `clip-stdin-${Date.now()}.txt`);
   fs.writeFileSync(stdinFile, text);
   const inFd = fs.openSync(stdinFile, 'r');
-  const r = spawnSync('/usr/bin/xclip', ['-selection', 'clipboard', '-in', '-d', DISPLAY], {
-    stdio: [inFd, 'ignore', 'ignore'],
-  });
+  const r = spawnSync('/bin/sh', [
+    '-c',
+    `exec setsid /usr/bin/xclip -selection clipboard -in -d ${DISPLAY} < ${stdinFile} > /dev/null 2>&1`,
+  ], { stdio: ['ignore', 'ignore', 'ignore'], detached: true, env: { ...dns.env, DISPLAY } });
   fs.closeSync(inFd);
   fs.rmSync(stdinFile, { force: true });
   return r.status === 0;
@@ -94,11 +95,10 @@ async function startTarget() {
   const bufferPath = path.join(WORK, 'target-buffer.txt');
   // GTK's window creation needs a session bus even on bare Xvfb (the
   // portal handshake hangs without one) — same wrapper the app gets
-  const child = spawn('/usr/bin/dbus-run-session', ['--', resolved], {
-    cwd: WORK,
-    env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath },
-    stdio: ['ignore', 'ignore', fs.openSync(path.join(OUT, 'logs', 'target.log'), 'a')],
-  });
+  const child = spawn('/bin/sh', [
+    '-c',
+    `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
+  ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath } });
   child.unref();
   // the binary mirrors its startup buffer before window creation; on X11
   // readiness is the MAPPED WINDOW (windowactivate needs it)
@@ -223,10 +223,13 @@ const startApp = async () => {
   fs.rmSync(store.storePath, { force: true });
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
   // a session bus: the tray/StatusNotifier path wants D-Bus even on X11
-  const child = spawn('/usr/bin/dbus-run-session', ['--', APP], {
-    stdio: ['ignore', fd, fd],
-    env: dns.env,
-  });
+  // setsid shell detach: apps spawned in node's process group die ~1s
+  // after spawn (same reaping that killed an unsetsid'd Xvfb and the
+  // xclip daemon) — the setsid'd class survives (proven: the Xvfb)
+  const child = spawn('/bin/sh', [
+    '-c',
+    `exec setsid /usr/bin/dbus-run-session -- ${APP} >> ${path.join(WORK, 'app-stdout.log')} 2>&1`,
+  ], { stdio: 'ignore', detached: true, env: dns.env });
   APP_PID = child.pid;
   child.unref();
   const ready = await pollUntil(() => {
