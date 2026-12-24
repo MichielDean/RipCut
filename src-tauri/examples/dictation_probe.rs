@@ -148,27 +148,42 @@ fn mk_stream<T: cpal::SizedSample>(
         .ok()
 }
 
-/// TTS a spoken sentence at 48 kHz, run it through the same normalize +
-/// transport path, and print the server's polished transcript.
+/// TTS a spoken sentence, run it through the same normalize + upload path,
+/// and print the server's polished transcript. espeak-ng on Linux, `say`
+/// on macOS — both write a plain PCM16 wav the reader handles.
+fn tts_command(wav: &str, text: &str) -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    {
+        let mut say = std::process::Command::new("say");
+        say.args([
+            "-v",
+            "Samantha",
+            "--data-format=LEI16@22050",
+            "-o",
+            wav,
+            text,
+        ]);
+        say
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut espeak = std::process::Command::new("espeak-ng");
+        espeak.args(["-v", "en-us", "-s", "160", "-w", wav, text]);
+        espeak
+    }
+}
+
 fn spoken_take(endpoint: &str) {
     let wav_path = std::env::temp_dir().join("ripcut-probe-spoken.wav");
-    let Ok(status) = std::process::Command::new("espeak-ng")
-        .args([
-            "-v",
-            "en-us",
-            "-s",
-            "160",
-            "-w",
-            wav_path.to_str().expect("path"),
-            "Hello from ripcut dictation, this is a live take through the deployed server.",
-        ])
-        .status()
-    else {
-        println!("spoken take: espeak-ng unavailable");
+    let text = "Hello from ripcut dictation, this is a live take through the deployed server.";
+    let wav_str = wav_path.to_string_lossy().to_string();
+    let mut invocation = tts_command(&wav_str, text);
+    let Ok(status) = invocation.status() else {
+        println!("spoken take: tts unavailable");
         return;
     };
     if !status.success() {
-        println!("spoken take: espeak-ng failed");
+        println!("spoken take: tts failed");
         return;
     }
     let Ok(reader) = hound::WavReader::open(&wav_path) else {
