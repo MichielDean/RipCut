@@ -42,15 +42,17 @@ jobs:
           path: src-tauri/target/release
       - name: runtime deps (linux - display, injection, clipboard, window manager)
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
+        # python3-tk dropped with the Tk paste target: the compiled
+        # mirror-target binary ships in the e2e artifact
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=10
-          sudo apt-get install -y -qq -o Acquire::Retries=10 xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
-          chmod +x src-tauri/target/release/ripcut
+          sudo apt-get install -y -qq -o Acquire::Retries=10 xvfb xclip xdotool openbox imagemagick dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
+          chmod +x src-tauri/target/release/ripcut src-tauri/target/release/mirror-target
       - name: run full-chain e2e (linux)
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         # linux always runs the full chain (the driver has no mode split)
-        run: scripts/e2e/e2e-linux.sh
+        run: node scripts/e2e/harness/run.mjs linux
       - name: run full-chain e2e (windows)
         if: inputs.heavy != 'false' && (runner.os == 'Windows')
         # windows always runs the full chain (the driver has no mode split)
