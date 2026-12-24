@@ -130,6 +130,12 @@ fn main() {
         .build(&event_loop)
         .expect("mirror-target: window creation");
     eprintln!("mirror-target: window created");
+    // make the window key NOW: tao does not focus on creation, and a
+    // non-key window swallows the harness's synthetic keystrokes even
+    // while the process is frontmost (System Events sets the process)
+    window.set_focus();
+    #[cfg(target_os = "macos")]
+    activate_app();
     let mut next_ping = Instant::now() + Duration::from_millis(300);
 
     event_loop.run(move |event, _, control_flow| match event {
