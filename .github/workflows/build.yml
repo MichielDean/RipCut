@@ -29,6 +29,10 @@ on:
         description: tauri --bundles list for this OS, or "none" to build bins only (--no-bundle)
         type: string
         required: true
+      week:
+        description: shared ISO week stamp for the apt cache keys (from pipeline's version job)
+        type: string
+        default: ''
 
 jobs:
   build:
@@ -76,20 +80,16 @@ jobs:
           # default 2G thrashes on a tauri release build; 5G shares the
           # per-repo 10G ceiling with the rust-cache entries
           echo "SCCACHE_CACHE_SIZE=5G" >> "$GITHUB_ENV"
-      - name: week stamp for apt cache
-        if: inputs.heavy != 'false' && (runner.os == 'Linux')
-        shell: bash
-        run: echo "WEEK=$(date -u +'%g-w%V')" >> "$GITHUB_ENV"
       - name: cache apt packages
-        # rolling week key: each week saves one fresh entry; restore-keys
-        # let the first build of a week reuse the previous week's debs
+        # rolling week key computed once by pipeline's version job; each
+        # week saves one fresh entry, restore-keys reuse the previous one
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         uses: actions/cache@v4
         with:
           path: |
             /var/lib/apt/lists
             /var/cache/apt/archives
-          key: apt-linux-dev-${{ env.WEEK }}
+          key: apt-linux-dev-${{ inputs.week }}
           restore-keys: apt-linux-dev-
       - name: install linux deps
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
@@ -120,17 +120,20 @@ jobs:
       - name: build + sign release bundles
         if: inputs.heavy != 'false'
         working-directory: src-tauri
+        shell: bash
         env:
+          TAG: ${{ inputs.tag }}
+          BUNDLES: ${{ inputs.bundles }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # "none" = --no-bundle: PR/dispatch runs need only the bins
           # for e2e; installers (and the signing they trigger) are built
           # only where they ship (push to main or a tag)
-          if [[ "${{ inputs.bundles }}" == "none" ]]; then
+          if [[ "$BUNDLES" == "none" ]]; then
             npm run tauri -- build --no-bundle --config "$(cat version-override.json)"
           else
-            npm run tauri -- build --bundles ${{ inputs.bundles }} --config "$(cat version-override.json)"
+            npm run tauri -- build --bundles "$BUNDLES" --config "$(cat version-override.json)"
           fi
           # cwd is src-tauri: both bins must exist or bundling/e2e fail later
           test -f target/release/hookdaemon

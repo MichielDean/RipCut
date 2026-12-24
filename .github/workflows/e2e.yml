@@ -16,6 +16,10 @@ on:
         description: mac e2e gate (linux/windows always run the full chain)
         type: string
         default: core
+      week:
+        description: shared ISO week stamp for the apt cache keys (from pipeline's version job)
+        type: string
+        default: ''
       os:
         description: runner os that runs this e2e
         type: string
@@ -40,20 +44,16 @@ jobs:
         with:
           name: bin-${{ inputs.name }}
           path: src-tauri/target/release
-      - name: week stamp for apt cache
-        if: inputs.heavy != 'false' && (runner.os == 'Linux')
-        shell: bash
-        run: echo "WEEK=$(date -u +'%g-w%V')" >> "$GITHUB_ENV"
       - name: cache apt packages
-        # rolling week key; restore-keys reuse the previous week's debs.
-        # separate from the dev-set key: e2e installs runtime debs only
+        # rolling week key computed once by pipeline's version job; keyed
+        # separately from the dev set: e2e installs runtime debs only
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         uses: actions/cache@v4
         with:
           path: |
             /var/lib/apt/lists
             /var/cache/apt/archives
-          key: apt-linux-e2e-${{ env.WEEK }}
+          key: apt-linux-e2e-${{ inputs.week }}
           restore-keys: apt-linux-e2e-
       - name: runtime deps (linux - display, injection, clipboard, window manager)
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
