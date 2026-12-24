@@ -12,6 +12,10 @@ on:
         description: "'false' on a docs-only PR: the job's steps skip so it completes as a fast success with its required check name"
         type: string
         default: ''
+      week:
+        description: shared ISO week stamp for the apt cache keys (from pipeline's version job)
+        type: string
+        default: ''
       os:
         description: runner os that runs this e2e
         type: string
@@ -36,6 +40,17 @@ jobs:
         with:
           name: bin-${{ inputs.name }}
           path: src-tauri/target/release
+      - name: cache apt packages
+        # rolling week key computed once by pipeline's version job; keyed
+        # separately from the dev set: e2e installs runtime debs only
+        if: inputs.heavy != 'false' && (runner.os == 'Linux')
+        uses: actions/cache@v4
+        with:
+          path: |
+            /var/lib/apt/lists
+            /var/cache/apt/archives
+          key: apt-linux-e2e-${{ inputs.week }}
+          restore-keys: apt-linux-e2e-
       - name: runtime deps (linux - display, injection, clipboard, window manager)
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         # python3-tk dropped with the Tk paste target: the compiled

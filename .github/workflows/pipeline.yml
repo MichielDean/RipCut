@@ -62,11 +62,15 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.ref.outputs.tag || steps.rc.outputs.new_tag || steps.existing.outputs.tag }}
+      week: ${{ steps.week.outputs.week }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           fetch-tags: true
+      - name: shared week stamp (the apt cache key all downstream stages use)
+        id: week
+        run: echo "week=$(date -u +'%g-w%V')" >> "$GITHUB_OUTPUT"
       - name: manually pushed tag — release it as-is
         if: startsWith(github.ref, 'refs/tags/v')
         id: ref
@@ -149,21 +153,26 @@ jobs:
     uses: ./.github/workflows/test.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
+      week: ${{ needs.version.outputs.week }}
     secrets: inherit
 
   build-linux:
     name: build + sign
     needs: [version, classify]
     # builds on PRs (required checks; docs-only skip via heavy) and releases;
-    # version-sync main pushes skip
+    # version-sync main pushes skip. release-shaped runs are pushes (a main
+    # release push or a tag) and build the full installer set; PR and
+    # dispatch runs build bins only — nothing downstream of e2e consumes
+    # installers.
     if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
       heavy: ${{ needs.classify.outputs.heavy }}
+      week: ${{ needs.version.outputs.week }}
       os: ubuntu-latest
       name: linux
-      bundles: deb,appimage
+      bundles: ${{ github.event_name == 'push' && 'deb,appimage' || 'none' }}
     secrets: inherit
 
   build-macos:
@@ -174,9 +183,10 @@ jobs:
     with:
       tag: ${{ needs.version.outputs.tag }}
       heavy: ${{ needs.classify.outputs.heavy }}
+      week: ${{ needs.version.outputs.week }}
       os: macos-latest
       name: macos
-      bundles: dmg,app
+      bundles: ${{ github.event_name == 'push' && 'dmg,app' || 'none' }}
     secrets: inherit
 
   build-windows:
@@ -187,9 +197,10 @@ jobs:
     with:
       tag: ${{ needs.version.outputs.tag }}
       heavy: ${{ needs.classify.outputs.heavy }}
+      week: ${{ needs.version.outputs.week }}
       os: windows-latest
       name: windows
-      bundles: msi,nsis
+      bundles: ${{ github.event_name == 'push' && 'msi,nsis' || 'none' }}
     secrets: inherit
 
   e2e-linux:
@@ -199,6 +210,7 @@ jobs:
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
+      week: ${{ needs.version.outputs.week }}
       os: ubuntu-latest
       name: linux
     secrets: inherit
@@ -209,6 +221,7 @@ jobs:
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
+      week: ${{ needs.version.outputs.week }}
       os: macos-latest
       name: macos
     secrets: inherit
@@ -219,6 +232,7 @@ jobs:
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
+      week: ${{ needs.version.outputs.week }}
       os: windows-latest
       name: windows
     secrets: inherit

@@ -26,9 +26,13 @@ on:
         type: string
         required: true
       bundles:
-        description: tauri --bundles list for this OS
+        description: tauri --bundles list for this OS, or "none" to build bins only (--no-bundle)
         type: string
         required: true
+      week:
+        description: shared ISO week stamp for the apt cache keys (from pipeline's version job)
+        type: string
+        default: ''
 
 jobs:
   build:
@@ -55,6 +59,11 @@ jobs:
         if: inputs.heavy != 'false'
         with:
           workspaces: src-tauri
+          # sccache owns the compiled outputs; skip the duplicate target/
+          # save on PR branches so the combined 10G cache budget stays
+          # warm with less eviction churn
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         if: inputs.heavy != 'false'
       # sccache caches compiled rust objects across runs (github actions
@@ -71,6 +80,17 @@ jobs:
           # default 2G thrashes on a tauri release build; 5G shares the
           # per-repo 10G ceiling with the rust-cache entries
           echo "SCCACHE_CACHE_SIZE=5G" >> "$GITHUB_ENV"
+      - name: cache apt packages
+        # rolling week key computed once by pipeline's version job; each
+        # week saves one fresh entry, restore-keys reuse the previous one
+        if: inputs.heavy != 'false' && (runner.os == 'Linux')
+        uses: actions/cache@v4
+        with:
+          path: |
+            /var/lib/apt/lists
+            /var/cache/apt/archives
+          key: apt-linux-dev-${{ inputs.week }}
+          restore-keys: apt-linux-dev-
       - name: install linux deps
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         run: |
@@ -100,11 +120,20 @@ jobs:
       - name: build + sign release bundles
         if: inputs.heavy != 'false'
         working-directory: src-tauri
+        shell: bash
         env:
+          BUNDLES: ${{ inputs.bundles }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          npm run tauri -- build --bundles ${{ inputs.bundles }} --config "$(cat version-override.json)"
+          # "none" = --no-bundle: PR/dispatch runs need only the bins
+          # for e2e; installers (and the signing they trigger) are built
+          # only where they ship (push to main or a tag)
+          if [[ "$BUNDLES" == "none" ]]; then
+            npm run tauri -- build --no-bundle --config "$(cat version-override.json)"
+          else
+            npm run tauri -- build --bundles "$BUNDLES" --config "$(cat version-override.json)"
+          fi
           # cwd is src-tauri: both bins must exist or bundling/e2e fail later
           test -f target/release/hookdaemon
       # e2e-only paste target: builds beside ripcut so all three e2e jobs
@@ -135,7 +164,7 @@ jobs:
             src-tauri/target/release/mirror-target*
           if-no-files-found: error
       - name: stage release bundles
-        if: inputs.heavy != 'false'
+        if: inputs.heavy != 'false' && inputs.bundles != 'none'
         shell: bash
         run: |
           mkdir -p stage
@@ -147,7 +176,7 @@ jobs:
         run: |
           "$SCCACHE_PATH" --show-stats
       - uses: actions/upload-artifact@v7
-        if: inputs.heavy != 'false'
+        if: inputs.heavy != 'false' && inputs.bundles != 'none'
         with:
           name: bundles-${{ inputs.name }}
           path: stage/
