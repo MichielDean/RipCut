@@ -146,7 +146,7 @@ try {
   if ($pasted.Length -eq 0) {
     Record "dictation-deliver" $false "nothing arrived in the mirror target within 90 s"
     if (Test-Path $stderrFile) { Get-Content $stderrFile -Tail 20 | ForEach-Object { Write-Host "appstderr: $_" } }
-    Write-Manifest; exit 1
+    exit 1
   }
 
   # slot recorded, and the slot text matches what got pasted
