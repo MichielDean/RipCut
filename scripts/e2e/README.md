@@ -102,6 +102,18 @@ recipe (see the run summary for the CI-confirmed status per OS).
 - The app runs under `dbus-run-session` so the tray/StatusNotifier path
   gets a session bus even on a bare Xvfb.
 
+## macOS paste target
+
+The paste target is a Swift/AppKit mirror window
+(`mirror-target.swift`, compiled to `mirror-target` at run start with
+`swiftc` — Xcode command line tools required). Same contract as the Tk
+window Linux uses: the text buffer mirrors to disk on every change plus
+a 300ms tick (`E2E_TARGET_OUT`), and it re-asserts frontmost against the
+runner's Terminal re-activation (`E2E_TARGET_FRONTMOST=keep`). It
+replaced the Tk target on macOS because Tk's cold start on runner images
+blocked inside `tk.Tk()` for the whole 240s buffer-wait — the mac e2e's
+entire overhead; AppKit cold-starts in about a second.
+
 ## Troubleshooting
 
 - App never ready: `e2e-out/work/app-stdout.log`, plus
