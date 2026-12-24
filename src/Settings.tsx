@@ -22,14 +22,12 @@ export type {
 export { FIELD_PATCH_TAGS } from "./settingsFields";
 
 
-// The three hotkey rows differ only in label and settings field.
 const HOTKEY_ROWS: Array<[string, "hotkey" | "hotkey_prev" | "hotkey_next"]> = [
   ["Paste hotkey", "hotkey"],
   ["Walk-back hotkey", "hotkey_prev"],
   ["Walk-forward hotkey", "hotkey_next"],
 ];
 
-// The two toggle rows differ only in settings field and label.
 const CHECK_ROWS: Array<["start_minimized" | "move_pasted_to_top", string]> = [
   ["start_minimized", "Start minimized (bezel hidden; tray icon only)"],
   ["move_pasted_to_top", "Move pasted item to top of history"],
@@ -166,9 +164,7 @@ export default function SettingsPage() {
 
   useEffect(() => {
     // The listen-like cancelled flag mirrors the sibling mount effects: a
-    // promise resolving after unmount must not touch a disposed component
-    // (React shrugs today; the pattern keeps every effect on this page
-    // uniform).
+    // promise resolving after unmount must not touch a disposed component.
     let cancelled = false;
     invoke<string>(commands.appVersion)
       .then((v) => {

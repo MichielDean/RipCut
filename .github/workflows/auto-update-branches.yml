@@ -46,14 +46,12 @@ jobs:
           # as "app/dependabot" while single-PR reads say "dependabot[bot]",
           # so match on the substring; over-fetch before filtering then cap
           # at 25 so dependabot PRs never evict real ones from the window
-          # only update PRs with auto-merge enabled: that flag is the free
-          # "someone wants this merged" signal, and re-running a pipeline
-          # for an abandoned PR keeps zombie CI current for nothing. PRs
+          # only update PRs with auto-merge enabled: re-running the pipeline
+          # for an abandoned PR keeps zombie CI current for nothing; PRs
           # without auto-merge are left to their authors
           prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number,author,autoMergeRequest --limit 50 --jq '[.[] | select(((.author.login // "") | ascii_downcase | test("dependabot")) | not) | select(.autoMergeRequest.enabledAt != null) | .number] | .[0:25][]' < /dev/null) || {
-            # a listing failure (401 bad secret, rate limit, outage) used to
-            # yield an empty loop and a green run that updated nothing;
-            # fail the job loudly instead
+            # a listing failure (401 bad secret, rate limit, outage) yields
+            # a green run that updated nothing; fail the job loudly instead
             echo "fatal: gh pr list failed; refusing to report success" >&2
             exit 1
           }

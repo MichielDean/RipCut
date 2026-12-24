@@ -4,12 +4,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { describeHotkey, stagedModifiers } from "./hotkeys";
 
 /**
- * Press-to-record hotkey control, following the standard keybind-editor
- * pattern (Discord/VS Code/GitHub): a pill showing the current combo with
- * an edit glyph; click to record; the pill pulses "Press keys…" and a
- * caption reminds you Esc cancels / Backspace clears. Global hotkeys are
- * suspended while recording so the combo doesn't fire the real action,
- * and re-armed when recording ends.
+ * Press-to-record hotkey control: a pill showing the current combo with
+ * an edit glyph; click to record; Esc cancels, Backspace clears. Global
+ * hotkeys are suspended while recording so the combo doesn't fire the
+ * real action.
  */
 export default function HotkeyInput({
   label,

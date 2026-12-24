@@ -1,8 +1,6 @@
-// One place owns each field's commit protocol: the merge rule of an applied
-// patch into the draft, the wire tags, and the number field's blur commit.
-// The page calls this module with a field and a value; the per-field choreo-
-// graphy (which field of the response applies, which draft survives, when a
-// number restores instead of commits) never spreads into the call sites.
+// One place owns each field's commit protocol — merge rule, wire tags, and
+// the number field's blur commit — so the per-field choreography never
+// spreads into the page's call sites.
 
 export interface ExclusionRuleInput {
   pattern: string;

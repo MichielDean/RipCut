@@ -50,10 +50,10 @@ concurrency:
   group: pipeline-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# shared steps: resolve which tree to check out (the bumped tag on release
-# pushes; the plain tree on PRs and non-release pushes)
 # Caller job names ("build + sign", "e2e") are the first half of the required
 # check contexts — do not rename them without updating the main ruleset.
+# The version job's tag output resolves which tree each stage checks out:
+# the bumped tag on release pushes, the plain tree otherwise.
 jobs:
   version:
     # conventional commits since the last tag decide the next version;

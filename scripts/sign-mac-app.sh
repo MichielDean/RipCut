@@ -13,11 +13,9 @@ SRC_EXE="$HOME/ripcut/src-tauri/target/release/ripcut"
 
 log() { printf '%s\n' "$*"; }
 
-# 1. keychain
 [ -f "$KC" ] || security create-keychain -p "$KC_PASSWORD" ripcut-dev.keychain
 security unlock-keychain -p "$KC_PASSWORD" "$KC"
 security set-keychain-settings -t 3600 -u ripcut-dev.keychain
-# make it part of the default search path exactly once
 security list-keychains -d user | grep -q ripcut-dev.keychain &&
   security list-keychains -d user \
     -s "$KC" $(security list-keychains -d user | grep -v ripcut-dev | tr -d '"' | tr '\n' ' ')
@@ -51,7 +49,6 @@ CNF
   rm -rf "$WORK"
 fi
 
-# 3. bundle
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$SRC_EXE" "$APP/Contents/MacOS/RipCut"
@@ -68,13 +65,13 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-# 4. sign with the stable identity (trust settings are NOT required here;
+# trust settings are NOT required here;
 # an unlocked keychain is enough, which keeps this fully non-interactive)
 security unlock-keychain -p "$KC_PASSWORD" "$KC"
 codesign --force --sign "$CERT_NAME" --keychain "$KC" "$APP" 2>&1 | head -2
 codesign -dv "$APP" 2>&1 | grep -iE "Authority|Identifier" | head -2
 
-# 5. launch through the GUI session (open, not a direct spawn)
+# launch through the GUI session (open, not a direct spawn)
 open "$APP"
 sleep 5
 pgrep -x RipCut >/dev/null && log "RipCut running from $APP" || log "RipCut NOT running"

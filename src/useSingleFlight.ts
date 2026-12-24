@@ -1,11 +1,8 @@
 import { useCallback, useRef, useState } from "react";
 
-// One shared in-flight guard: a long-running control (a toggle, an update
-// check) that must ignore a second activation while one is in flight. Two
-// racing chains would clobber each other's status and re-apply against
-// half-settled state, so the second call is a no-op and the in-flight flag
-// drives any disabled/hint UI. Every control using this hook shares one
-// protocol instead of re-writing the guard per button.
+// One shared in-flight guard: two racing chains would clobber each other's
+// status and re-apply against half-settled state, so the second call is a
+// no-op and the in-flight flag drives any disabled/hint UI.
 export function useSingleFlight(): [
   boolean,
   (work: () => Promise<void>) => Promise<void>,
