@@ -32,7 +32,10 @@ on:
 
 jobs:
   build:
-    name: build + sign (${{ inputs.name }})
+    # the child name is only the OS label; the pipeline's caller jobs
+    # carry "build + sign", so required contexts read
+    # "build + sign / linux|macos|windows"
+    name: ${{ inputs.name }}
     timeout-minutes: 40
     runs-on: ${{ inputs.os }}
     steps:

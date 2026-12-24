@@ -26,10 +26,10 @@
 # existing auto-update-branches.yml. build and e2e are called once per
 # OS from this file (six caller jobs) so each OS's e2e starts as soon
 # as its own build completes instead of waiting for the slowest build.
-# The caller job name ("build", "test", "e2e") is the first half of the
-# required check contexts ("build / build + sign (linux)",
-# "test / rust tests", "e2e / linux", ...) — do not rename them without
-# updating the main ruleset's required_status_checks. e2e stays
+# The caller job name ("build + sign", "test", "e2e") is the first half of
+# the required check contexts ("build + sign / linux", "test / rust tests",
+# "e2e / linux", ...) — do not rename them without updating the main
+# ruleset's required_status_checks. e2e stays
 # its own file because the promote gate must depend on it as caller jobs.
 name: pipeline
 
@@ -181,7 +181,7 @@ jobs:
     secrets: inherit
 
   build-linux:
-    name: build
+    name: build + sign
     needs: [version, classify]
     # releases and tag pushes build; PRs and manual dispatches build for
     # the required checks (docs-only PRs skip via the heavy input);
@@ -197,7 +197,7 @@ jobs:
     secrets: inherit
 
   build-macos:
-    name: build
+    name: build + sign
     needs: [version, classify]
     if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
     uses: ./.github/workflows/build.yml
@@ -210,7 +210,7 @@ jobs:
     secrets: inherit
 
   build-windows:
-    name: build
+    name: build + sign
     needs: [version, classify]
     if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
     uses: ./.github/workflows/build.yml
