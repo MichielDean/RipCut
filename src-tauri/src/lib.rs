@@ -380,6 +380,14 @@ fn configure_state(app: &tauri::App, settings: &settings::Settings) {
         save_dir: Some(settings::clipping_dir()),
         images_dir,
     });
+    // The dictation store attaches beside the clipboard stores; shots
+    // mode never persists (a memory-only slot, like the stores above).
+    app.state::<crate::dictation::DictationState>()
+        .init_store(if shots_mode {
+            None
+        } else {
+            settings::dictations_path(&app_handle)
+        });
 }
 
 /// Moves hook/daemon key events into the router in a worker thread; a panic

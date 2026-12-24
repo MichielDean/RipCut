@@ -10,6 +10,7 @@
 pub mod capture;
 pub mod gate;
 pub mod resample;
+pub mod store;
 pub mod transport;
 pub mod wav;
 
@@ -18,6 +19,7 @@ use std::time::Instant;
 use tauri::State;
 
 use crate::dictation::capture::{Discard, Generation, Recording};
+use crate::dictation::store::DictationStore;
 use crate::dictation::transport::{DictationTransport, HttpTransport};
 use crate::dictation::wav::{PCM16_SAMPLE_RATE, encode_wav_pcm16};
 
@@ -27,6 +29,9 @@ pub const ENDPOINT_ENV: &str = "RIPCUT_DICTATION_ENDPOINT";
 pub struct DictationState {
     generations: Generation,
     recording: std::sync::Mutex<Option<Recording>>,
+    /// The persisted dictation store (last-dictation slot, ticket #195).
+    /// `None` keeps the slot in memory only — shots mode never persists.
+    store: std::sync::Mutex<Option<DictationStore>>,
 }
 
 impl Default for DictationState {
@@ -34,6 +39,29 @@ impl Default for DictationState {
         Self {
             generations: Generation::default(),
             recording: std::sync::Mutex::new(None),
+            store: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl DictationState {
+    /// Attaches the persisted store (its file location comes from the
+    /// app-data dir at setup).
+    pub fn init_store(&self, path: Option<std::path::PathBuf>) {
+        *self.store.lock().expect("dictation state poisoned") =
+            Some(DictationStore::new(path.unwrap_or_else(|| {
+                std::path::PathBuf::from("dictations.json")
+            })));
+    }
+
+    /// Records a take as the last-dictation slot; memory-only when no
+    /// store was attached (shots mode).
+    fn record_slot(&self, text: &str, now_ms: u64) {
+        let mut store = self.store.lock().expect("dictation state poisoned");
+        if let Some(store) = store.as_mut() {
+            store.record(text.to_owned(), None, None, now_ms);
+        } else {
+            log::info!("dictation slot kept in memory only (no store attached)");
         }
     }
 }
@@ -113,12 +141,33 @@ pub fn dictate_start(state: State<'_, DictationState>) -> Result<(), String> {
     state.start_take().map(|_| ())
 }
 
-/// Dev/invoke trigger #2: stop capture, upload, return the transcript.
+/// Dev/invoke trigger #2: stop capture, upload, and deliver the polished
+/// transcript into the focused app (ticket #195): the take becomes the
+/// last-dictation slot, then the dictation paste plan runs. A silently
+/// discarded take records nothing and delivers nothing.
 #[tauri::command]
-pub async fn dictate_stop(state: State<'_, DictationState>) -> Result<Option<String>, String> {
+pub async fn dictate_stop(
+    app: tauri::AppHandle<tauri::Wry>,
+    state: State<'_, DictationState>,
+) -> Result<Option<String>, String> {
     let endpoint = endpoint_from_env()?;
     let transport = HttpTransport::new(&endpoint).map_err(|e| e.to_string())?;
-    state.stop_take(&transport).await
+    let text = state.stop_take(&transport).await?;
+    match text {
+        Some(text) => {
+            state.record_slot(&text, now_ms());
+            crate::paste::run_dictation_delivery(&app, text.clone());
+            Ok(Some(text))
+        }
+        None => Ok(None),
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn transcribe_prepared(

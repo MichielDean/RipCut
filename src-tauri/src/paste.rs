@@ -35,12 +35,29 @@ impl pasteplan::PlanEffects for TauriPlanEffects<'_> {
         );
     }
 
-    fn write(&mut self, item: &HistoryItem) -> pasteplan::WriteOutcome {
+    fn write(
+        &mut self,
+        item: &HistoryItem,
+        mode: pasteplan::WriteMode,
+        suppress_capture: bool,
+    ) -> pasteplan::WriteOutcome {
         crate::diag::app_log(
             self.app,
-            &format!("bridge: pasting item {:?}", item.content),
+            &format!(
+                "bridge: pasting item {:?} ({}, capture {})",
+                item.content,
+                match mode {
+                    pasteplan::WriteMode::Recorded => "recorded",
+                    pasteplan::WriteMode::Concealed => "concealed",
+                },
+                if suppress_capture {
+                    "suppressed"
+                } else {
+                    "recorded"
+                }
+            ),
         );
-        let outcome = write_selected_item(self.app, item);
+        let outcome = write_selected_item(self.app, item, mode, suppress_capture);
         log::info!("paste write outcome: {outcome:?}");
         outcome
     }
@@ -54,6 +71,15 @@ impl pasteplan::PlanEffects for TauriPlanEffects<'_> {
         state.promote_pasted();
         log::debug!("promoted pasted clip to top");
         crate::diag::app_log(self.app, "bridge: paste plan step: promote");
+    }
+
+    fn hide_dictation(&mut self) {
+        // the pill is the dictation surface (window label "dictation");
+        // absent until the pill slice lands, its absence is a no-op
+        crate::diag::app_log(self.app, "bridge: paste plan step: hide dictation surface");
+        if let Some(window) = self.app.get_webview_window("dictation") {
+            let _ = window.hide();
+        }
     }
 }
 
@@ -75,6 +101,24 @@ pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<History
     // The one emit rule: these mutations publish their own snapshot.
     state.clear_search();
     crate::executor::emit_view(app, &state);
+}
+
+/// The dictation plan's production entry (spec #193, ticket #195):
+/// delivers a polished transcript into the focused app. No bezel state to
+/// clear and no view emit — the only store-affecting path here is the
+/// recorded write, whose own capture publishes its snapshot; the
+/// dictation store records through its own module.
+pub(crate) fn run_dictation_delivery(
+    app: &tauri::AppHandle<tauri::Wry>,
+    text: String,
+) -> PasteVerdict {
+    let conceal = !app
+        .state::<crate::settings::SettingsCell>()
+        .with(|s| s.dictation_keep_in_history);
+    let plan = pasteplan::PastePlan::dictation_plan(text, conceal);
+    let verdict = pasteplan::run(plan, &mut TauriPlanEffects { app });
+    report_verdict(app, &verdict);
+    verdict
 }
 
 /// Verdict reporting, per platform: on linux the status chip is the same
@@ -127,12 +171,17 @@ fn status_cell(app: &tauri::AppHandle<tauri::Wry>) -> crate::platform::StatusCel
     s.deref().clone()
 }
 
-/// Writes the selection to the clipboard (text or image), marks it as
-/// pasted by this app so the clipboard watcher skips it, and reports the
-/// write's outcome to the plan.
+/// Writes the selection to the clipboard (text or image) and reports the
+/// write's outcome to the plan. `suppress_capture` decides the self-paste
+/// mark (this app's capture poller skipping the write): bezel pastes and
+/// concealed dictation writes suppress; a recorded dictation write with
+/// keep-in-history on stays unmarked so the poller ingests it (decision
+/// #183) — that recording is exactly the "plain recorded write".
 fn write_selected_item(
     app: &tauri::AppHandle<tauri::Wry>,
     item: &HistoryItem,
+    mode: pasteplan::WriteMode,
+    suppress_capture: bool,
 ) -> pasteplan::WriteOutcome {
     use pasteplan::WriteOutcome;
     use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -152,16 +201,23 @@ fn write_selected_item(
                         .ok()
                         .ok_or_else(|| "plain fallback failed".into())
                 }),
-                None => match app.clipboard().write_text(item.content.clone()) {
-                    Ok(()) => Ok(()),
-                    Err(e) => Err(e.to_string()),
+                None => match mode {
+                    pasteplan::WriteMode::Recorded => {
+                        match app.clipboard().write_text(item.content.clone()) {
+                            Ok(()) => Ok(()),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    }
+                    pasteplan::WriteMode::Concealed => write_concealed_text(&item.content),
                 },
             };
             // the self-paste marker names content that actually landed:
             // mark after the write is verified, never on a failure
             match result {
                 Ok(()) => {
-                    state.mark_self_paste(&item.content);
+                    if suppress_capture {
+                        state.mark_self_paste(&item.content);
+                    }
                     WriteOutcome::Ok
                 }
                 Err(e) => {
@@ -186,7 +242,9 @@ fn write_selected_item(
             let clipboard_image = tauri::image::Image::new_owned(decoded.into_raw(), width, height);
             match app.clipboard().write_image(&clipboard_image) {
                 Ok(()) => {
-                    state.mark_self_paste(&item.content);
+                    if suppress_capture {
+                        state.mark_self_paste(&item.content);
+                    }
                     WriteOutcome::Ok
                 }
                 Err(e) => {
@@ -206,6 +264,46 @@ fn write_rich_clipboard(text: &str, html: &str) -> Result<(), String> {
     arboard::Clipboard::new()
         .and_then(|mut clipboard| clipboard.set_html(html, Some(text)))
         .map_err(|e| e.to_string())
+}
+
+/// Writes plain text with the clipboard-history-manager skip markers set
+/// (decision #183): macOS sets `org.nspasteboard.ConcealedType`
+/// (arboard's exclude_from_history), Windows sets the exclude-from-history formats
+/// (arboard's exclude_from_history; the same write excludes cloud sync
+/// and monitoring, which is the right posture for speech). Off Linux
+/// arboard carries no conceal support, so the write lands plain — the
+/// platform's external history managers have no portable skip convention,
+/// and this app's own capture poller still skips through the self-paste
+/// mark.
+fn write_concealed_text(text: &str) -> Result<(), String> {
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|e| format!("concealed clipboard open: {e}"))?;
+    #[cfg(target_os = "macos")]
+    {
+        use arboard::SetExtApple;
+        clipboard
+            .set()
+            .exclude_from_history()
+            .text(text.to_owned())
+            .map_err(|e| format!("concealed write: {e}"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use arboard::SetExtWindows;
+        clipboard
+            .set()
+            .exclude_from_monitoring()
+            .exclude_from_cloud()
+            .exclude_from_history()
+            .text(text.to_owned())
+            .map_err(|e| format!("concealed write: {e}"))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        clipboard
+            .set_text(text.to_owned())
+            .map_err(|e| format!("plain write (concealment unavailable on this platform): {e}"))
+    }
 }
 
 /// The paste injection, per platform; `true` means the target app
