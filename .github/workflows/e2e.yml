@@ -56,8 +56,10 @@ jobs:
       - name: run full-chain e2e (windows)
         if: inputs.heavy != 'false' && (runner.os == 'Windows')
         # windows always runs the full chain (the driver has no mode split)
-        shell: pwsh
-        run: scripts/e2e/e2e-windows.ps1
+        shell: bash
+        run: |
+          chmod +x src-tauri/target/release/ripcut.exe src-tauri/target/release/mirror-target.exe src-tauri/target/release/hookdaemon.exe 2>/dev/null || true
+          node scripts/e2e/harness/run.mjs windows
       - name: run full-chain e2e (macos)
         # mac core keeps the synthetic-input-verifiable scenarios; the
         # keyboard-stepping scenarios are dispatch-only (the tap cannot
