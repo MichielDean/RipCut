@@ -168,9 +168,19 @@ export default function SettingsPage() {
     });
 
   useEffect(() => {
+    // The listen-like cancelled flag mirrors the sibling mount effects: a
+    // promise resolving after unmount must not touch a disposed component
+    // (React shrugs today; the pattern keeps every effect on this page
+    // uniform).
+    let cancelled = false;
     invoke<string>(commands.appVersion)
-      .then(setAppVersion)
+      .then((v) => {
+        if (!cancelled) setAppVersion(v);
+      })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const checkUpdate = () =>

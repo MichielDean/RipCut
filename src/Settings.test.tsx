@@ -45,6 +45,18 @@ describe("Settings page", () => {
     expect(screen.getByText("RipCut v1.10.2")).toBeInTheDocument();
   });
 
+  it("omits the version label when the version call fails", async () => {
+    mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") return Promise.resolve(savedSettings);
+      if (cmd === "update_settings") return Promise.resolve(savedSettings);
+      if (cmd === "app_version") return Promise.reject(new Error("nope"));
+      return Promise.resolve(undefined);
+    });
+    render(<SettingsPage />);
+    await waitFor(() => expect(screen.getByText("Ctrl+Shift+V")).toBeInTheDocument());
+    expect(screen.queryByText(/RipCut v/)).not.toBeInTheDocument();
+  });
+
   it("shows a failure message when settings cannot load", async () => {
     mockedInvoke.mockReset().mockRejectedValue(new Error("nope"));
     render(<SettingsPage />);
