@@ -598,6 +598,13 @@ pub fn get_settings(settings: tauri::State<SettingsCell>) -> Settings {
     settings.snapshot()
 }
 
+/// The running app's version (display only): the settings page renders it
+/// beside the update controls and, via lib.rs, the tray menu.
+#[tauri::command]
+pub fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 /// Update one field and persist: validate, persist, publish the live value,
 /// then run the owned effect (hotkeys re-register; limits push). A failure
 /// anywhere before the effect leaves the live value untouched.
