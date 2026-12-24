@@ -5,16 +5,22 @@ description: Author, modify, or debug the e2e harness in scripts/e2e (adapters, 
 
 # e2e Harness
 
-## Gates (mandatory, before every commit touching scripts/e2e/**)
+## Gates (mandatory, before every commit touching scripts/e2e/** or mirror-target/**)
 
 ```sh
 npx --no-install eslint --max-warnings 0 scripts/e2e
 node scripts/e2e/harness/check-links.mjs
+cd mirror-target
+cargo check --target x86_64-pc-windows-msvc
+cargo check --target x86_64-apple-darwin
+cargo check --target x86_64-unknown-linux-gnu
 ```
 
-Both must exit clean. The wiring check catches adapter↔scenario contract
-breaks; eslint's no-undef catches never-imported calls. Run them the same
-moment any cross-file change lands — not after a push.
+All must exit clean. The wiring check catches adapter↔scenario contract
+breaks; eslint's no-undef catches never-imported calls; the per-target
+cargo checks compile every cfg'd branch before push (a runner slot is
+40 minutes and should never be used to discover a type error). Run them
+the same moment any cross-file change lands — not after a push.
 
 ## Contracts
 
