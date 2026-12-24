@@ -113,11 +113,14 @@ jobs:
       - name: build mirror-target (e2e-only)
         if: inputs.heavy != 'false'
         working-directory: mirror-target
+        shell: bash
         run: |
           cargo build --release
           # flat artifact contract: everything the e2e jobs consume lives in
-          # src-tauri/target/release
-          cp -f target/release/mirror-target ../src-tauri/target/release/mirror-target
+          # src-tauri/target/release (on windows the binary is mirror-target.exe)
+          for bin in target/release/mirror-target*; do
+            cp -f "$bin" ../src-tauri/target/release/
+          done
       - uses: actions/upload-artifact@v7
         if: inputs.heavy != 'false'
         with:

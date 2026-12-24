@@ -133,11 +133,12 @@ const chord = (inner) => ['chord', ...inner, 'release'];
 // block in focusTarget instead of a rigid readiness step ────────────────
 async function startTarget() {
   const bin = dns.env.E2E_TARGET_BIN || path.join(repoRoot, 'src-tauri/target/release/mirror-target');
-  if (!fs.existsSync(bin)) {
+  const resolved = [bin, `${bin}.exe`].find((p) => fs.existsSync(p));
+  if (!resolved) {
     throw new Error(`mirror-target binary missing: ${bin} (build.yml compiles it beside ripcut)`);
   }
   targetBufferPath = path.join(WORK, 'target-buffer.txt');
-  const child = spawn(bin, [], {
+  const child = spawn(resolved, [], {
     cwd: WORK,
     env: { ...dns.env, E2E_TARGET_OUT: targetBufferPath, E2E_TARGET_FRONTMOST: 'keep' },
     stdio: ['ignore', 'ignore', fs.openSync(path.join(OUT, 'logs', 'target.log'), 'a')],
@@ -410,13 +411,14 @@ export async function run(ctx) {
   await startTarget();
   writeSettings(5, true);
   await startApp();
-  ctx.accessibilityDiag = accessibilityDiag();
+  ctx.os = api; // ctx.os carried the OS name in; the adapter owns the live surface
+  ctx.accessibilityDiag = await accessibilityDiag();
   const { runMac } = await import('../../scenarios.mjs');
   return runMac(ctx);
 }
 
-function accessibilityDiag() {
-  const trust = runCmd(APP, ['--trusted'], { must: false });
+async function accessibilityDiag() {
+  const trust = await runCmd(APP, ['--trusted'], { must: false });
   if (trust !== 'trusted=1') {
     console.error(`e2e: note: ${APP} reports ${trust || 'none'} (unsigned app on this image); continuing — hotkeys use RegisterEventHotKey, keystrokes flow via the runner's grants`);
   }
