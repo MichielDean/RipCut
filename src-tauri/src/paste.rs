@@ -11,72 +11,66 @@
 //! the paste-bridge thread in lib.rs); per-platform injection details for
 //! Windows and Linux live in paste_win.rs and platform.rs respectively.
 
-use crate::pasteplan::{self, PasteVerdict, Step};
+use crate::pasteplan::{self, PasteVerdict};
 use crate::state::HistoryItem;
 use tauri::Manager;
+
+/// The production effects adapter: the real window, clipboard, store and
+/// diagnostics behind the plan runner's trait.
+struct TauriPlanEffects<'a> {
+    app: &'a tauri::AppHandle<tauri::Wry>,
+}
+
+impl pasteplan::PlanEffects for TauriPlanEffects<'_> {
+    fn hide(&mut self, verdict: &PasteVerdict) {
+        crate::diag::app_log(self.app, "bridge: paste plan step: hide");
+        // hide first so focus returns to the app the user came from
+        hide_main_window(
+            self.app,
+            if verdict == &PasteVerdict::NoSelection {
+                "bridge-hide-none"
+            } else {
+                "bridge-hide"
+            },
+        );
+    }
+
+    fn write(&mut self, item: &HistoryItem) -> pasteplan::WriteOutcome {
+        crate::diag::app_log(
+            self.app,
+            &format!("bridge: pasting item {:?}", item.content),
+        );
+        let outcome = write_selected_item(self.app, item);
+        log::info!("paste write outcome: {outcome:?}");
+        outcome
+    }
+
+    fn inject(&mut self) -> bool {
+        inject_paste(self.app)
+    }
+
+    fn promote(&mut self) {
+        let state = self.app.state::<crate::AppState>();
+        state.promote_pasted();
+        log::debug!("promoted pasted clip to top");
+        crate::diag::app_log(self.app, "bridge: paste plan step: promote");
+    }
+}
 
 /// Executes the plan for the given selection (or the no-selection branch
 /// when `None`), and publishes the verdict's one consequence: clear the
 /// search and emit the view — the one emit rule. Must run off the main
 /// thread on macOS except where hopped explicitly below.
 pub(crate) fn run_paste(app: &tauri::AppHandle<tauri::Wry>, item: Option<HistoryItem>) {
+    if item.is_none() {
+        log::warn!("paste bridge: nothing selected");
+    }
     let state = app.state::<crate::AppState>();
     let move_to_top = app
         .state::<crate::settings::SettingsCell>()
         .with(|s| s.move_pasted_to_top);
     let plan = pasteplan::PastePlan::plan(item, move_to_top);
-    let mut verdict = if plan.steps().iter().any(|s| matches!(s, Step::Write { .. })) {
-        // a write step is pending: the verdict is provisional until the
-        // write and inject steps report
-        PasteVerdict::Pasted
-    } else {
-        log::warn!("paste bridge: nothing selected");
-        PasteVerdict::NoSelection
-    };
-    let mut remaining = plan.steps().to_vec();
-    while let Some((step, rest)) = remaining.split_first() {
-        remaining = match step {
-            // hide first so focus returns to the app the user came from
-            Step::Hide => {
-                crate::diag::app_log(app, "bridge: paste plan step: hide");
-                hide_main_window(
-                    app,
-                    if verdict == PasteVerdict::NoSelection {
-                        "bridge-hide-none"
-                    } else {
-                        "bridge-hide"
-                    },
-                );
-                rest.to_vec()
-            }
-            // the write reports its outcome; the plan itself aborts
-            // (to the search clear only) on any unverified write
-            Step::Write { item } => {
-                crate::diag::app_log(app, &format!("bridge: pasting item {:?}", item.content));
-                let outcome = write_selected_item(app, item);
-                log::info!("paste write outcome: {outcome:?}");
-                let (rest, new_verdict) = pasteplan::after_write(&plan, outcome);
-                verdict = new_verdict;
-                rest
-            }
-            // the inject reports its own outcome: on failure the promote
-            // step is dropped ("promote on Pasted only")
-            Step::Inject => {
-                let injected = inject_paste(app);
-                let (rest, new_verdict) = pasteplan::after_inject(&plan, injected);
-                verdict = new_verdict;
-                rest
-            }
-            Step::Promote => {
-                state.promote_pasted();
-                log::debug!("promoted pasted clip to top");
-                crate::diag::app_log(app, "bridge: paste plan step: promote");
-                rest.to_vec()
-            }
-            // the search clear and the view emit run once, after the plan
-            Step::ClearSearch => rest.to_vec(),
-        };
-    }
+    let verdict = pasteplan::run(plan, &mut TauriPlanEffects { app });
     report_verdict(app, &verdict);
     // The one emit rule: these mutations publish their own snapshot.
     state.clear_search();
