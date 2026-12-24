@@ -20,7 +20,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { pollUntil } from './harness/lib/poll.mjs';
+import { pollUntil, sleep } from './harness/lib/poll.mjs';
 import { makeMinimalRedPng } from './harness/lib/red-png.mjs';
 
 const uid = () => crypto.randomBytes(4).toString('hex');
@@ -543,6 +543,12 @@ async function selfPasteGuardBeats(ctx, beats) {
     : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}`);
   await beats.esc();
   return ok;
+}
+
+// mac walk tolerance: a single Right tap may dispatch twice (documented
+// injection exception), so the readback is ends-with against item 2
+async function pollReadbackGte(ctx, expected, timeoutMs) {
+  return pollUntil(() => (ctx.os.readTarget() || '').endsWith(expected), { timeoutMs, intervalMs: 250 });
 }
 
 // ── readback matchers (per-OS profile data) ───────────────────────────

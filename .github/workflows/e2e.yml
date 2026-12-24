@@ -45,9 +45,12 @@ jobs:
           sudo apt-get update -qq -o Acquire::Retries=10
           sudo apt-get install -y -qq -o Acquire::Retries=10 xvfb xclip xdotool openbox imagemagick dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1
           chmod +x src-tauri/target/release/ripcut src-tauri/target/release/mirror-target
-      - name: harness wiring check
+      - name: harness lint + wiring check
         if: inputs.heavy != 'false'
-        run: node scripts/e2e/harness/check-links.mjs
+        run: |
+          npm install --no-audit --no-fund --silent
+          npx --no-install eslint scripts/e2e
+          node scripts/e2e/harness/check-links.mjs
       - name: run full-chain e2e (linux)
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         # linux always runs the full chain (the driver has no mode split)

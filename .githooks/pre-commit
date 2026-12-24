@@ -39,8 +39,9 @@ fi
 # e2e harness wiring check when any harness .mjs (or the flow module it
 # binds to) changed — the adapter↔scenario contract breaks this catches
 # would otherwise surface as a failing CI slot.
-mjs_changed=$(printf '%s\n' "$changed" | grep -E '^scripts/e2e/.*\.mjs$' || true)
+mjs_changed=$(printf '%s\n' "$changed" | grep -E '^scripts/e2e/.*\.(mjs)$|^eslint\.config\.mjs$' || true)
 if [ -n "$mjs_changed" ]; then
+    npx --no-install eslint scripts/e2e
     node scripts/e2e/harness/check-links.mjs
 fi
 
