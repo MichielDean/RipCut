@@ -276,13 +276,22 @@ async function startXvfb() {
   }
   console.error(`e2e: linux adapter: display=${DISPLAY} sock-exists=${fs.existsSync(sock)} e2e_display_env=${dns.env.E2E_DISPLAY}`);
   const xvfbStderr = fs.openSync(path.join(OUT, 'logs', 'xvfb.log'), 'a');
-  const xvfb = spawn('/usr/bin/Xvfb', [DISPLAY, '-screen', '0', '1280x800x24'], {
-    stdio: ['ignore', 'ignore', xvfbStderr],
-    detached: true,
-  });
-  xvfb.on('exit', (code, sig) => {
-    console.error(`e2e: xvfb exited: code=${code} sig=${sig}`);
-  });
+  // detach through shell+setsid: Xvfb must live independent of node's
+  // child reaping (node SIGTERMed a detached-unref'd child mid-run in CI
+  // and locally; strace e2e9 attributed the kill to the node pid itself)
+  const xvfb = spawn('/bin/sh', [
+    '-c',
+    `exec setsid /usr/bin/Xvfb ${DISPLAY} -screen 0 1280x800x24 2>>${path.join(OUT, 'logs', 'xvfb.log')}`,
+  ], { stdio: 'ignore', detached: true });
+  console.error(`e2e: linux adapter: xvfb wrapper pid ${xvfb.pid} (real server pid in /proc)`);
+  const realPid = () => {
+    try {
+      return parseInt(fs.readFileSync(`/proc/${xvfb.pid}/task/${xvfb.pid}/children`, 'utf8').trim().split(' ')[0], 10);
+    } catch {
+      return null;
+    }
+  };
+
   xvfb.on('error', (e) => {
     console.error(`e2e: xvfb spawn error: ${e}`);
   });
@@ -290,7 +299,7 @@ async function startXvfb() {
   dns.on('exit', () => {
     try {
       if (XVFB_PID !== null) {
-        process.kill(XVFB_PID);
+        process.kill(XVFB_PID); console.error(`e2e: KILL-XVFB from cleanup`); console.error(`e2e: KILL-XVFB from exit hook`);
       }
     } catch {}
     try {
@@ -304,8 +313,9 @@ async function startXvfb() {
     const probe = xdotool(['getdisplaygeometry'], { loud: true });
     return probe.ok && probe.stdout.length > 0;
   }, { timeoutMs: 15_000, intervalMs: 250 });
+  XVFB_PID = xvfb.pid === null || xvfb.pid === undefined ? null : realPid();
   if (up) {
-    console.error(`e2e: linux adapter: xvfb up (pid ${xvfb.pid})`);
+    console.error(`e2e: linux adapter: xvfb up (wrapper ${xvfb.pid}, server ${XVFB_PID})`);
   }
   if (!up) {
     throw new Error('Xvfb did not come up');
