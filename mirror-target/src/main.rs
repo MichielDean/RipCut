@@ -46,6 +46,24 @@ fn activate_app() {
 #[cfg(not(target_os = "macos"))]
 fn activate_app() {}
 
+// macOS: gate on the app's own isActive (swift-keeper parity: the tao
+// Focused event never settles on runner images, and set_focus inside a
+// perpetual !focused loop would hammer activateIgnoringOtherApps every
+// 300ms and drown the app's bezel show); other platforms: tao focus.
+#[cfg(target_os = "macos")]
+fn should_reassert(target_focused: bool) -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    match MainThreadMarker::new() {
+        Some(mtm) => !NSApplication::sharedApplication(mtm).isActive(),
+        None => !target_focused,
+    }
+}
+#[cfg(not(target_os = "macos"))]
+fn should_reassert(target_focused: bool) -> bool {
+    !target_focused
+}
+
 struct Target {
     text: String,
     selected: bool,
@@ -141,7 +159,7 @@ fn main() {
     event_loop.run(move |event, _, control_flow| match event {
         Event::NewEvents(StartCause::ResumeTimeReached { .. })
         | Event::NewEvents(StartCause::Init) => {
-            if target.keep_front && !target.focused {
+            if target.keep_front && should_reassert(target.focused) {
                 window.set_focus();
                 activate_app();
             }
