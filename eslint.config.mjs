@@ -2,7 +2,7 @@
 // build has its own tooling outside this file's scope.
 export default [
   {
-    files: ['scripts/e2e/**/*.mjs'],
+    files: ['scripts/e2e/**/*.mjs', 'scripts/e2e/**/*.js'],
     languageOptions: {
       sourceType: 'module',
       parserOptions: { ecmaVersion: 'latest', sourceType: 'module' },

@@ -49,7 +49,7 @@ jobs:
         if: inputs.heavy != 'false'
         run: |
           npm install --no-audit --no-fund --silent
-          npx --no-install eslint scripts/e2e
+          npx --no-install eslint --max-warnings 0 scripts/e2e
           node scripts/e2e/harness/check-links.mjs
       - name: run full-chain e2e (linux)
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
