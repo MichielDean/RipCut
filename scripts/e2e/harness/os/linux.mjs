@@ -391,6 +391,7 @@ export async function run(ctx) {
     await startTarget();
     await startApp();
     ctx.os = api;
+    ctx.os.store = ctx.store; // late-bound store (api snapshots at load)
     // late-bound: api was built at module load, before the Store existed —
     // ctx owns the live one (linux runs it under the sandboxed XDG dirs)
     ctx.os.store = ctx.store;

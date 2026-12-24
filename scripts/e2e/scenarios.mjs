@@ -570,6 +570,7 @@ export async function runMac(ctx) {
   // go through the System Events accessibility channel (runner taps see
   // no synthetic CGEvents), the chord beats route through the registered
   // hotkey like core did.
+  ctx.os.store = ctx.store; // late-bound: api snapshots store at module load
   const beats = ctx.os.seChord;
   ctx.record('accessibility-trust', 'pass', `${ctx.accessibilityDiag}`);
 
