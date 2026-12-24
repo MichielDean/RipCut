@@ -565,7 +565,7 @@ function compareReadback(ctx, actual, expected) {
 }
 
 // ── mac orchestration ────────────────────────────────────────────────
-async function runMac(ctx) {
+export async function runMac(ctx) {
   // single tier: every OS runs the complete chain. The mac stepping beats
   // go through the System Events accessibility channel (runner taps see
   // no synthetic CGEvents), the chord beats route through the registered
