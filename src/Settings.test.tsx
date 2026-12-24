@@ -18,6 +18,7 @@ const savedSettings = {
 const loadDefaults = () => {
   mockedInvoke.mockReset().mockImplementation((cmd: string) => {
     if (cmd === "get_settings") return Promise.resolve(savedSettings);
+    if (cmd === "app_version") return Promise.resolve("1.10.2");
     if (cmd === "update_settings") return Promise.resolve(savedSettings);
     if (cmd === "check_update") return Promise.resolve(null);
     if (cmd === "get_autostart") return Promise.resolve(false);
@@ -37,6 +38,11 @@ describe("Settings page", () => {
   it("loads saved settings into the controls", async () => {
     await renderLoaded();
     expect(screen.getByText("Ctrl+Shift+V")).toBeInTheDocument();
+  });
+
+  it("shows the running app version beside the update control", async () => {
+    await renderLoaded();
+    expect(screen.getByText("RipCut v1.10.2")).toBeInTheDocument();
   });
 
   it("shows a failure message when settings cannot load", async () => {
