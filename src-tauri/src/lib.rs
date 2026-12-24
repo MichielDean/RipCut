@@ -32,6 +32,7 @@ mod events;
 mod exclusions;
 mod executor;
 mod geometry;
+mod hotkey_registry;
 #[cfg(target_os = "linux")]
 #[path = "keyhook_linux.rs"]
 mod keyhook;
@@ -62,7 +63,6 @@ use std::sync::{Arc, Mutex};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::{Emitter, Manager};
-use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 #[cfg(target_os = "macos")]
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -218,7 +218,7 @@ fn setup_app(
     spawn_paste_bridge(app, &paste_tx);
 
     // Global shortcuts: main chord (show/cycle), walk-back, walk-forward
-    let register_errors = register_global_shortcuts(app, &settings, status_cell)?;
+    let register_errors = hotkey_registry::install(app, &settings, status_cell)?;
     if register_errors.is_empty() {
         #[cfg(target_os = "linux")]
         if platform::linux::session_is_wayland() {
@@ -412,106 +412,6 @@ fn spawn_paste_bridge(
             crate::paste::run_paste(&app_handle, state.selected_item());
         }
     });
-}
-
-/// Installs the global-shortcut plugin and registers the given shortcuts,
-/// returning one error entry per registration failure.
-fn register_shortcut_plugin(
-    app: &tauri::App,
-    shortcuts: &[PluginShortcut],
-) -> tauri::Result<Vec<String>> {
-    app.handle().plugin(
-        tauri_plugin_global_shortcut::Builder::new()
-            .with_handler(move |app, fired, event| {
-                log::debug!("shortcut handler fired: {fired:?} {event:?}");
-                if event.state() != tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                    return;
-                }
-                shortcut_to_router(app, fired);
-            })
-            .build(),
-    )?;
-    let mut errors = Vec::new();
-    for shortcut in shortcuts {
-        if let Err(e) = app.global_shortcut().register(*shortcut) {
-            errors.push(format!("{shortcut:?}: {e}"));
-        }
-    }
-    Ok(errors)
-}
-
-fn parse_role_shortcuts(settings: &settings::Settings) -> Vec<PluginShortcut> {
-    // Only roles with an OS registration are parsed (see
-    // Role::os_registered): on Windows the walk roles stay unregistered so
-    // other apps keep Ctrl+Shift+Arrow while the bezel is closed.
-    keyrouter::Role::ALL
-        .iter()
-        .filter(|role| role.os_registered())
-        .filter_map(|role| settings::parse_hotkey(settings.hotkey_desc(*role)))
-        .collect()
-}
-
-/// Runs the paste injection with the app's global shortcuts unavailable.
-///
-/// The injected Ctrl+V supplies the hotkey's own key (V), so when the chord
-/// modifiers are still held (a user pasting by Enter before releasing the
-/// chord, or the e2e self-paste-guard scenario) the OS hotkey fires on our
-/// own injection: the bezel re-opens and re-arms, and the injected Ctrl-up
-/// then falls through as a chord release into a second paste — measured at
-/// one paste per ~112 ms (run 50243132653 bridge log). Unregistering the
-/// hotkeys for the injection window and re-registering them right after
-/// closes that loop.
-#[cfg(target_os = "windows")]
-pub(crate) fn suppress_hotkeys_during_injection<T>(
-    app: &tauri::AppHandle<tauri::Wry>,
-    run: impl FnOnce() -> T,
-) -> T {
-    use GlobalShortcutExt;
-    let removed = app.global_shortcut().unregister_all().is_ok();
-    let result = run();
-    if removed {
-        let shortcuts = app
-            .state::<settings::SettingsCell>()
-            .with(parse_role_shortcuts);
-        if let Err(e) = app.global_shortcut().register_multiple(shortcuts) {
-            log::error!("hotkeys unavailable after paste injection (re-register failed): {e}");
-        }
-    }
-    result
-}
-
-fn register_global_shortcuts(
-    app: &tauri::App,
-    settings: &settings::Settings,
-    status_cell: platform::StatusCell,
-) -> tauri::Result<Vec<String>> {
-    let _ = &status_cell;
-    let shortcuts: Vec<PluginShortcut> = parse_role_shortcuts(settings);
-
-    // Wayland session: the X11 hotkey path cannot be trusted
-    // (grabs land on the XWayland server and fight the
-    // compositor) — the portal owns the hotkeys instead.
-    // Written as two sibling cfg blocks (not if/else on a
-    // cfg'd condition): stripping the linux branch under
-    // cfg must leave the non-linux branch as the sole value
-    // of this block.
-    #[cfg(target_os = "linux")]
-    if platform::linux::session_is_wayland() {
-        log::info!(
-            "wayland session: skipping X11 hotkey registration, using the portal GlobalShortcuts fallback"
-        );
-        platform::spawn_portal_fallback(app.handle().clone(), settings, status_cell.clone());
-        return Ok(Vec::new());
-    }
-
-    // Windows: the daemon LL-hook stream dispatches every key, acting
-    // while the bezel is open and passing everything through while it is
-    // closed. The global-shortcut plugin now provides only the bezel's
-    // opener (the main chord): walk roles stay unregistered so other apps
-    // keep Ctrl+Shift+Arrow. The handler still skips while the bezel is
-    // visible so each key is dispatched exactly once (daemon owns the
-    // visible state; the plugin owns opening it from the closed state).
-    register_shortcut_plugin(app, &shortcuts)
 }
 
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
@@ -924,7 +824,7 @@ pub fn run() {
     let shortcut_policy = keyrouter::ShortcutPolicy::SkipWhenVisible;
     #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     let shortcut_policy = keyrouter::ShortcutPolicy::Always;
-    let router = RouterCell(Mutex::new(keyrouter::Core::new(true, shortcut_policy)));
+    let router = RouterCell(Mutex::new(keyrouter::Core::new(shortcut_policy)));
 
     tauri::Builder::default()
         .manage(router)
@@ -1078,7 +978,7 @@ mod tests {
     #[test]
     fn role_shortcuts_parse_in_declared_order() {
         let s = settings_with("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
-        let parsed = parse_role_shortcuts(&s);
+        let parsed = hotkey_registry::shortcuts_for(&s.hotkey_set());
         assert_eq!(parsed.len(), 3);
         let mods_v = Modifiers::CONTROL | Modifiers::ALT;
         let mods_lr = Modifiers::CONTROL | Modifiers::SHIFT;
@@ -1095,7 +995,7 @@ mod tests {
     #[test]
     fn unparseable_hotkey_drops_its_role_and_keeps_the_rest() {
         let s = settings_with("Ctrl+Alt+V", "not-a-hotkey", "Ctrl+Shift+Right");
-        let parsed = parse_role_shortcuts(&s);
+        let parsed = hotkey_registry::shortcuts_for(&s.hotkey_set());
         assert_eq!(parsed.len(), 2);
         let mods_lr = Modifiers::CONTROL | Modifiers::SHIFT;
         assert_eq!(
@@ -1107,14 +1007,14 @@ mod tests {
         );
     }
 
-    // Windows registers only the main chord (see parse_role_shortcuts):
+    // Windows registers only the main chord (see Role::os_registered):
     // the walk roles would be OS-level grabs that eat Ctrl+Shift+Arrow
     // system-wide for chords the router discards while the bezel is closed.
     #[cfg(target_os = "windows")]
     #[test]
     fn windows_registers_only_the_main_chord() {
         let s = settings_with("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
-        let parsed = parse_role_shortcuts(&s);
+        let parsed = hotkey_registry::shortcuts_for(&s.hotkey_set());
         assert_eq!(
             role_keys(&parsed),
             vec![(Code::KeyV, Modifiers::CONTROL | Modifiers::ALT)]

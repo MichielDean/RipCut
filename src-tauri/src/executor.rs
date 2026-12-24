@@ -63,30 +63,38 @@ pub(crate) fn dispatch_key(app: &AppHandle<tauri::Wry>, event: KeyEvent) {
     };
     let bezel_visible = bezel_visible(app);
     let searching = bezel_visible && app.state::<AppState>().view().searching;
+    // The run-time settings facts ride the input: one snapshot read, so a
+    // rebinding is in effect for the very next dispatch, with no
+    // refresh-before-consult choreography the callers must keep straight.
+    let facts = router_facts(app);
     run_locked(app, |core| {
-        // The chord uses-ctrl fact is a run-time settings value; refresh it
-        // before the ctrl-up event that would consult it.
-        if matches!(code, keyrouter::Key::Modifier(keyrouter::Modifier::Ctrl)) && !is_press {
-            let uses_ctrl = app
-                .state::<crate::settings::SettingsCell>()
-                .with(chord_uses_ctrl);
-            core.set_chord_uses_ctrl(uses_ctrl);
-        }
-        // The cancel-key fact is the same kind of run-time value; refresh
-        // before the Esc/Space press that would consult it.
-        if matches!(code, keyrouter::Key::Esc | keyrouter::Key::Space) {
-            let is_space = app
-                .state::<crate::settings::SettingsCell>()
-                .with(|s| s.cancel_is_space());
-            core.set_cancel_is_space(is_space);
-        }
         core.key(keyrouter::KeyInput {
             code,
             is_press,
             bezel_visible,
             searching,
+            chord_uses_ctrl: facts.chord_uses_ctrl,
+            cancel_is_space: facts.cancel_is_space,
         })
     });
+}
+
+/// The run-time settings facts the router core consumes per dispatch:
+/// whether the configured chord is ctrl-flavoured, and whether the cancel
+/// gesture is space. Snapshotted once per dispatch, exactly like the
+/// window facts — the settings module's "observed on the next read" rule
+/// (see GLOSSARY.md: Settings) applied at the dispatch seam.
+struct RouterFacts {
+    chord_uses_ctrl: bool,
+    cancel_is_space: bool,
+}
+
+fn router_facts(app: &AppHandle<tauri::Wry>) -> RouterFacts {
+    app.state::<crate::settings::SettingsCell>()
+        .with(|s| RouterFacts {
+            chord_uses_ctrl: chord_uses_ctrl(s),
+            cancel_is_space: s.cancel_is_space(),
+        })
 }
 
 /// Whether the configured chord is a ctrl-flavoured chord: the ctrl keyup
@@ -495,20 +503,18 @@ pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
     };
     let bezel_visible = true;
     let searching = app.state::<AppState>().view().searching;
+    // One snapshot, same as the hook path. The chord fact is inert here
+    // (the webview never delivers modifier keys) but reading it costs
+    // nothing; the cancel fact is the live settings value the core needs.
+    let facts = router_facts(&app);
     run_locked(&app, |core| {
-        // Same run-time fact the hook path refreshes; the webview path
-        // consults it whenever the pressed key can cancel.
-        if matches!(code, keyrouter::Key::Esc | keyrouter::Key::Space) {
-            let is_space = app
-                .state::<crate::settings::SettingsCell>()
-                .with(|s| s.cancel_is_space());
-            core.set_cancel_is_space(is_space);
-        }
         core.key(keyrouter::KeyInput {
             code,
             is_press: true,
             bezel_visible,
             searching,
+            chord_uses_ctrl: facts.chord_uses_ctrl,
+            cancel_is_space: facts.cancel_is_space,
         })
     });
 }
