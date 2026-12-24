@@ -10,14 +10,16 @@
 pub mod capture;
 pub mod gate;
 pub mod resample;
+pub mod store;
 pub mod transport;
 pub mod wav;
 
 use std::time::Instant;
 
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::dictation::capture::{Discard, Generation, Recording};
+use crate::dictation::store::DictationStore;
 use crate::dictation::transport::{DictationTransport, HttpTransport};
 use crate::dictation::wav::{PCM16_SAMPLE_RATE, encode_wav_pcm16};
 
@@ -27,6 +29,9 @@ pub const ENDPOINT_ENV: &str = "RIPCUT_DICTATION_ENDPOINT";
 pub struct DictationState {
     generations: Generation,
     recording: std::sync::Mutex<Option<Recording>>,
+    /// The persisted dictation store (last-dictation slot, ticket #195).
+    /// `None` keeps the slot in memory only — shots mode never persists.
+    store: std::sync::Mutex<Option<DictationStore>>,
 }
 
 impl Default for DictationState {
@@ -34,6 +39,31 @@ impl Default for DictationState {
         Self {
             generations: Generation::default(),
             recording: std::sync::Mutex::new(None),
+            store: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl DictationState {
+    /// Attaches the persisted store, or keeps the slot memory-only when
+    /// the caller resolved no path (shots mode, or a data-dir resolution
+    /// failure the caller already surfaced). Never writes to a guessed
+    /// relative path: no path means no disk writes.
+    pub fn init_store(&self, path: Option<std::path::PathBuf>) {
+        if let Some(path) = path {
+            *self.store.lock().expect("dictation state poisoned") = Some(DictationStore::new(path));
+        }
+    }
+
+    /// Records a take as the last-dictation slot; memory-only when no
+    /// store was attached (shots mode, or a data-dir resolution failure
+    /// the setup layer already surfaced).
+    fn record_slot(&self, text: &str, now_ms: u64) {
+        let mut store = self.store.lock().expect("dictation state poisoned");
+        if let Some(store) = store.as_mut() {
+            store.record(text.to_owned(), None, None, now_ms);
+        } else {
+            log::info!("dictation slot kept in memory only (no store attached)");
         }
     }
 }
@@ -113,12 +143,105 @@ pub fn dictate_start(state: State<'_, DictationState>) -> Result<(), String> {
     state.start_take().map(|_| ())
 }
 
-/// Dev/invoke trigger #2: stop capture, upload, return the transcript.
+/// Dev/invoke trigger #2: stop capture, upload, and deliver the polished
+/// transcript into the focused app (ticket #195): the take becomes the
+/// last-dictation slot, then the dictation paste plan runs. A silently
+/// discarded take records nothing and delivers nothing.
 #[tauri::command]
-pub async fn dictate_stop(state: State<'_, DictationState>) -> Result<Option<String>, String> {
+pub async fn dictate_stop(
+    app: tauri::AppHandle<tauri::Wry>,
+    state: State<'_, DictationState>,
+) -> Result<Option<String>, String> {
     let endpoint = endpoint_from_env()?;
     let transport = HttpTransport::new(&endpoint).map_err(|e| e.to_string())?;
-    state.stop_take(&transport).await
+    let text = state.stop_take(&transport).await?;
+    match text {
+        Some(text) => {
+            state.record_slot(&text, now_ms());
+            // delivery is fully synchronous and long (clipboard open +
+            // the platform inject paths block, macOS up to a 4 s focus
+            // handoff): run it on its own thread like the paste bridge,
+            // never across an await or on a runtime worker
+            let delivery = app.clone();
+            let delivered_text = text.clone();
+            std::thread::spawn(move || {
+                crate::paste::run_dictation_delivery(&delivery, delivered_text);
+            })
+            .join()
+            .map_err(|e| format!("dictation delivery thread failed: {e:?}"))?;
+            Ok(Some(text))
+        }
+        None => Ok(None),
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// ——— dev trigger #3 (e2e / ticket #195): `--dictate-dev <wav>` ———
+///
+/// Runs the file the way `dictate_stop` delivers a live take minus the
+/// capture leg (capture and upload are already platform-verified by the
+/// T1 probes): the wav goes through the real transport, the transcript
+/// becomes the last-dictation slot, and the dictation paste plan
+/// delivers it into whatever holds focus at the beat. `--dictate-delay
+/// <ms>` lets a driver (scripts/e2e) focus the paste target first.
+pub fn dev_wav_arg() -> Option<std::path::PathBuf> {
+    let args: Vec<String> = std::env::args().collect();
+    let idx = args.iter().position(|a| a == "--dictate-dev")?;
+    match args.get(idx + 1) {
+        Some(path) if !path.starts_with("--") => Some(std::path::PathBuf::from(path)),
+        _ => {
+            log::error!("--dictate-dev requires a wav file path argument");
+            None
+        }
+    }
+}
+
+pub fn dev_delay_ms() -> u64 {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter()
+        .position(|a| a == "--dictate-delay")
+        .and_then(|idx| args.get(idx + 1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5000)
+}
+
+/// The dev-wav run itself: upload → slot → delivery. Runs on its own
+/// thread (the delivery is blocking, never a runtime worker).
+pub fn run_dev_wav(
+    app: &tauri::AppHandle<tauri::Wry>,
+    wav_path: &std::path::Path,
+    delay_ms: u64,
+) -> Result<(), String> {
+    let endpoint = match endpoint_from_env() {
+        Ok(endpoint) => endpoint,
+        Err(e) => {
+            log::error!("dev dictate: {e}");
+            return Err(e);
+        }
+    };
+    let wav = std::fs::read(wav_path).map_err(|e| format!("dev dictate read {wav_path:?}: {e}"))?;
+    let state: State<'_, DictationState> = app.state();
+    let delivery_start = Instant::now();
+    if delay_ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+    }
+    let transport = HttpTransport::new(&endpoint).map_err(|e| e.to_string())?;
+    let text =
+        tauri::async_runtime::block_on(transport.transcribe(wav)).map_err(|e| e.to_string())?;
+    log::info!(
+        "dictation upload: {} µs",
+        delivery_start.elapsed().as_micros()
+    );
+    state.record_slot(&text, now_ms());
+    crate::paste::run_dictation_delivery(app, text.clone());
+    log::info!("dev dictate delivered: {text:?}");
+    Ok(())
 }
 
 fn transcribe_prepared(

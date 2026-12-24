@@ -85,6 +85,11 @@ pub struct Settings {
     pub start_minimized: bool,
     /// After a paste, move the used clip to the top of its store (bezel-manager convention).
     pub move_pasted_to_top: bool,
+    /// Dictation keeps its takes in (this app's) clipboard history:
+    /// off by default (decision #183). When off, a dictation write is
+    /// concealed from clipboard-history managers and suppressed from the
+    /// capture poller; when on, the write is plain and recorded.
+    pub dictation_keep_in_history: bool,
     /// Password/exclusion rules: skip capture on a content-regex match
     /// (optionally process-scoped), an excluded source process, or a
     /// do-not-monitor marker convention. Default: the major password
@@ -164,6 +169,7 @@ impl Default for Settings {
             hotkey_next: "Ctrl+Shift+Right".to_string(),
             start_minimized: true,
             move_pasted_to_top: true,
+            dictation_keep_in_history: false,
             exclusions: crate::exclusions::default_rules(),
             window_size: None,
         }
@@ -182,6 +188,15 @@ pub fn stores_path(app: &tauri::AppHandle) -> Option<PathBuf> {
         .app_data_dir()
         .ok()
         .map(|dir| dir.join("stores.json"))
+}
+
+/// Where the dictation store (last-dictation slot, later the full panel
+/// history) lives: same data dir posture as `stores.json`.
+pub fn dictations_path(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("dictations.json"))
 }
 
 /// Where captured clipboard images (PNG) live.
@@ -1096,6 +1111,7 @@ mod tests {
             cancel_key: "space".into(),
             start_minimized: true,
             move_pasted_to_top: true,
+            dictation_keep_in_history: true,
             exclusions: vec![ExclusionRule::scoped("secret-[0-9]+", Some("Vault"))],
             window_size: Some(WindowSize {
                 width: 700,
@@ -1111,6 +1127,7 @@ mod tests {
         assert_eq!(loaded.exclusions.len(), 1);
         assert_eq!(loaded.exclusions[0].pattern, "secret-[0-9]+");
         assert_eq!(loaded.exclusions[0].process.as_deref(), Some("Vault"));
+        assert!(loaded.dictation_keep_in_history);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1121,6 +1138,8 @@ mod tests {
         assert_eq!(loaded.hotkey, "Ctrl+Shift+V");
         assert!(!loaded.start_minimized);
         assert!(!loaded.move_pasted_to_top);
+        // the dictation flag defaults off on a file that predates it
+        assert!(!loaded.dictation_keep_in_history);
     }
 
     #[test]

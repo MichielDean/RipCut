@@ -9,6 +9,21 @@
 
 use crate::state::HistoryItem;
 
+/// Whether a clipboard write should be concealed from clipboard-history
+/// managers. The dictation plan conceals by default (decision #183: keep
+/// dictation out of history unless keep-in-history is on); the bezel plan
+/// always records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMode {
+    /// A recorded write: external clipboard-history managers treat the
+    /// content as new clipboard data.
+    Recorded,
+    /// A concealed write: external history managers skip it (macOS
+    /// `org.nspasteboard.ConcealedType`, Windows exclude-from-history
+    /// formats).
+    Concealed,
+}
+
 /// The closed outcome of one paste plan (GLOSSARY: paste verdict). Each
 /// verdict carries its one consequence; an un-Pasted verdict never injects
 /// a paste and never promotes an entry.
@@ -33,12 +48,24 @@ pub enum PasteVerdict {
 pub enum Step {
     /// Hide the bezel window first so focus returns to the paste address.
     Hide,
-    /// Write the selected entry to the clipboard.
-    Write { item: HistoryItem },
+    /// Write the selected entry to the clipboard. `suppress_capture`
+    /// marks the write as self-produced so this app's capture poller
+    /// skips it (bezel pastes and concealed dictation writes); unsuppressed
+    /// recorded writes are ingested as new clipboard history — exactly
+    /// what keep-in-history dictation asks for (decision #183).
+    Write {
+        item: HistoryItem,
+        mode: WriteMode,
+        suppress_capture: bool,
+    },
     /// Inject the paste into the app that holds focus.
     Inject,
     /// Move the pasted entry to the top of its store.
     Promote,
+    /// Hide the dictation surface (the pill window) after delivery: the
+    /// dictation plan's hide runs last, whereas the bezel plan hides
+    /// first so focus returns to the paste address.
+    HideDictation,
     /// Exit search mode and reset the query.
     ClearSearch,
 }
@@ -67,7 +94,11 @@ impl PastePlan {
             PasteVerdict::NoSelection
         };
         if let Some(item) = selected {
-            steps.push(Step::Write { item: item.clone() });
+            steps.push(Step::Write {
+                item: item.clone(),
+                mode: WriteMode::Recorded,
+                suppress_capture: true,
+            });
             steps.push(Step::Inject);
             if move_to_top {
                 steps.push(Step::Promote);
@@ -75,6 +106,36 @@ impl PastePlan {
         }
         steps.push(Step::ClearSearch);
         Self { steps, verdict }
+    }
+
+    /// The dictation plan (decision #183): no hide before the write — the
+    /// delivery happens after transcription completes, so the dictation
+    /// surface stays visible through the whole transcription by simply
+    /// never interrupting focus; the surface's hide step is the plan's
+    /// last step, not its first. The write is concealed from clipboard
+    /// history managers (and the poller suppressed) by default; the
+    /// keep-in-history setting flips both off — a plain recorded write the
+    /// poller ingests. There is no bezel selection or promote step — the
+    /// last-dictation slot (the dictation store's head) records the take.
+    pub fn dictation_plan(text: String, conceal: bool) -> Self {
+        let mode = if conceal {
+            WriteMode::Concealed
+        } else {
+            WriteMode::Recorded
+        };
+        let steps = vec![
+            Step::Write {
+                item: HistoryItem::text(text),
+                mode,
+                suppress_capture: conceal,
+            },
+            Step::Inject,
+            Step::HideDictation,
+        ];
+        Self {
+            steps,
+            verdict: PasteVerdict::Pasted,
+        }
     }
 
     /// The plan's steps, in execution order.
@@ -169,12 +230,22 @@ pub trait PlanEffects {
     /// the adapter can keep its per-verdict diagnostics.
     fn hide(&mut self, verdict: &PasteVerdict);
     /// Writes the entry to the clipboard; the plan aborts to the search
-    /// clear on any unverified write.
-    fn write(&mut self, item: &HistoryItem) -> WriteOutcome;
+    /// clear on any unverified write. The mode selects the recorded vs.
+    /// concealed write shape (dictation conceals by default).
+    fn write(
+        &mut self,
+        item: &HistoryItem,
+        mode: WriteMode,
+        suppress_capture: bool,
+    ) -> WriteOutcome;
     /// Injects the paste into the app that holds focus.
     fn inject(&mut self) -> bool;
     /// Moves the pasted entry to the top of its store.
     fn promote(&mut self);
+    /// Hides the dictation surface (the pill window) after delivery.
+    /// A no-op default keeps impls that have no dictation surface
+    /// (tests, adapters without the pill yet) honest without churn.
+    fn hide_dictation(&mut self) {}
 }
 
 /// Executes the plan's steps against the effects layer. The join — the
@@ -191,8 +262,12 @@ pub fn run(plan: PastePlan, effects: &mut impl PlanEffects) -> PasteVerdict {
                 effects.hide(&plan.verdict());
                 rest.to_vec()
             }
-            Step::Write { item } => {
-                plan.after_write(effects.write(item));
+            Step::Write {
+                item,
+                mode,
+                suppress_capture,
+            } => {
+                plan.after_write(effects.write(item, *mode, *suppress_capture));
                 plan.steps.clone()
             }
             Step::Inject => {
@@ -202,6 +277,10 @@ pub fn run(plan: PastePlan, effects: &mut impl PlanEffects) -> PasteVerdict {
             }
             Step::Promote => {
                 effects.promote();
+                rest.to_vec()
+            }
+            Step::HideDictation => {
+                effects.hide_dictation();
                 rest.to_vec()
             }
             // the search clear and the view emit run once, after the plan
@@ -285,7 +364,11 @@ mod tests {
             plan.steps(),
             &[
                 Step::Hide,
-                Step::Write { item: item.clone() },
+                Step::Write {
+                    item: item.clone(),
+                    mode: WriteMode::Recorded,
+                    suppress_capture: true,
+                },
                 Step::Inject,
                 Step::ClearSearch,
             ]
@@ -300,7 +383,11 @@ mod tests {
             plan.steps(),
             &[
                 Step::Hide,
-                Step::Write { item: item.clone() },
+                Step::Write {
+                    item: item.clone(),
+                    mode: WriteMode::Recorded,
+                    suppress_capture: true,
+                },
                 Step::Inject,
                 Step::Promote,
                 Step::ClearSearch,
@@ -383,13 +470,21 @@ mod tests {
             self.calls.push("hide");
             self.hides.push(*verdict);
         }
-        fn write(&mut self, _item: &HistoryItem) -> WriteOutcome {
+        fn write(
+            &mut self,
+            _item: &HistoryItem,
+            _mode: WriteMode,
+            _suppress_capture: bool,
+        ) -> WriteOutcome {
             self.calls.push("write");
             self.write_outcome.clone()
         }
         fn inject(&mut self) -> bool {
             self.calls.push("inject");
             self.injected
+        }
+        fn hide_dictation(&mut self) {
+            self.calls.push("hide-dictation");
         }
         fn promote(&mut self) {
             self.calls.push("promote");
@@ -474,6 +569,81 @@ mod tests {
             vec![PasteVerdict::NoSelection],
             "the hide rider distinguishes the no-selection branch"
         );
+    }
+
+    // ——— the dictation plan (decision #183): delivery, not bezel paste ———
+
+    #[test]
+    fn the_dictation_plan_hides_after_not_before() {
+        let plan = PastePlan::dictation_plan("typed".into(), true);
+        assert_eq!(
+            plan.steps(),
+            &[
+                Step::Write {
+                    item: HistoryItem::text("typed".into()),
+                    mode: WriteMode::Concealed,
+                    suppress_capture: true,
+                },
+                Step::Inject,
+                Step::HideDictation,
+            ],
+            "no leading hide: the dictation surface never interrupts focus; \
+             its hide is the delivery's last step"
+        );
+    }
+
+    #[test]
+    fn the_dictation_plan_runs_write_inject_then_hides_the_surface() {
+        let plan = PastePlan::dictation_plan("typed".into(), true);
+        let mut effects = RecordingEffects::ok_write();
+        let verdict = run(plan, &mut effects);
+        assert_eq!(verdict, PasteVerdict::Pasted);
+        assert_eq!(
+            effects.calls,
+            vec!["write", "inject", "hide-dictation"],
+            "the surface stays visible through the write and inject"
+        );
+    }
+
+    #[test]
+    fn keep_in_history_flips_both_the_concealment_and_the_poller_suppression_off() {
+        let plan = PastePlan::dictation_plan("typed".into(), false);
+        assert_eq!(
+            plan.steps(),
+            &[
+                Step::Write {
+                    item: HistoryItem::text("typed".into()),
+                    mode: WriteMode::Recorded,
+                    suppress_capture: false,
+                },
+                Step::Inject,
+                Step::HideDictation,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_dictation_write_never_injects_and_never_hides() {
+        let plan = PastePlan::dictation_plan("typed".into(), true);
+        let mut effects = RecordingEffects::ok_write();
+        effects.write_outcome = WriteOutcome::Failed;
+        let verdict = run(plan, &mut effects);
+        assert_eq!(verdict, PasteVerdict::WriteFailed);
+        assert_eq!(
+            effects.calls,
+            vec!["write"],
+            "the inject never fires against unverified content; the surface stays up"
+        );
+    }
+
+    #[test]
+    fn a_failed_dictation_inject_keeps_the_abort_shape() {
+        let plan = PastePlan::dictation_plan("typed".into(), true);
+        let mut effects = RecordingEffects::ok_write();
+        effects.injected = false;
+        let verdict = run(plan, &mut effects);
+        assert_eq!(verdict, PasteVerdict::PasteBackUnavailable);
+        assert_eq!(effects.calls, vec!["write", "inject"]);
     }
 
     #[test]

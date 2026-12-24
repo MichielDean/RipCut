@@ -214,6 +214,19 @@ fn setup_app(
 
     configure_state(app, &settings);
 
+    // Dev e2e trigger (#195): --dictate-dev <wav> runs a take through the
+    // real upload → slot → delivery chain into whatever holds focus when
+    // the delay elapses; the driver focuses the target first.
+    if let Some(wav_path) = dictation::dev_wav_arg() {
+        let app_handle = app.handle().clone();
+        let delay = dictation::dev_delay_ms();
+        std::thread::spawn(move || {
+            if let Err(e) = dictation::run_dev_wav(&app_handle, &wav_path, delay) {
+                log::error!("dev dictate failed: {e}");
+            }
+        });
+    }
+
     // Daemon/hook key stream -> the key router.
     spawn_key_router(app_handle.clone(), event_rx);
 
@@ -380,6 +393,25 @@ fn configure_state(app: &tauri::App, settings: &settings::Settings) {
         save_dir: Some(settings::clipping_dir()),
         images_dir,
     });
+    // The dictation store attaches beside the clipboard stores; shots
+    // mode never persists (a memory-only slot, like the stores above).
+    // A data-dir resolution failure keeps the slot memory-only too and
+    // surfaces the failure — nothing writes to a guessed path.
+    let dictation_store = if shots_mode {
+        None
+    } else {
+        match settings::dictations_path(&app_handle) {
+            Some(path) => Some(path),
+            None => {
+                log::error!(
+                    "dictation store path unavailable; the last-dictation slot stays memory-only"
+                );
+                None
+            }
+        }
+    };
+    app.state::<crate::dictation::DictationState>()
+        .init_store(dictation_store);
 }
 
 /// Moves hook/daemon key events into the router in a worker thread; a panic

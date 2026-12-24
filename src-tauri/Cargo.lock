@@ -3737,6 +3737,7 @@ dependencies = [
  "tauri-plugin-global-shortcut",
  "tauri-plugin-log",
  "tauri-plugin-updater",
+ "tempfile",
  "tokio",
  "uuid",
  "windows 0.101.0",
