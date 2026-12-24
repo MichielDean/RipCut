@@ -27,7 +27,9 @@ Scenarios run in a fixed order (same on every OS):
 
 CI runs one driver per runner (`pipeline.yml` job `e2e`, matrix
 ubuntu/windows/macos; windows and linux each run their complete chain,
-macos the core gate by default), uploads `e2e-<os>` with
+macos the core gate by default) — all three now run the shared node
+harness (`scripts/e2e/harness/run.mjs <os>`) with the compiled
+mirror-target binary from the build artifact — uploads `e2e-<os>` with
 `e2e-result.json` plus screenshots, and the `report` job renders a
 per-scenario table in the run summary.
 
@@ -36,12 +38,13 @@ per-scenario table in the run summary.
 ```sh
 npm ci && npm run build
 cd src-tauri && cargo build --locked
-cd ..
-E2E_DISPLAY=:70 scripts/e2e/e2e-linux.sh          # outputs to ./e2e-out
+cd mirror-target && cargo build --release && cd ..
+cp mirror-target/target/release/mirror-target src-tauri/target/release/
+E2E_DISPLAY=:70 node scripts/e2e/harness/run.mjs linux   # outputs to ./e2e-out
 ```
 
-Needs: xvfb, openbox, xdotool, xclip, imagemagick, python3-tk,
-dbus-run-session (dbus-x11). The driver creates its own Xvfb display
+Needs: xvfb, openbox, xdotool, xclip, imagemagick, dbus-run-session
+(dbus-x11) and node. The harness creates its own Xvfb display
 (overridable with `E2E_DISPLAY`, and it refuses a display already owned
 by another session) and sandboxes all app data under
 `e2e-out/work/xdg` via `XDG_DATA_HOME` / `XDG_CONFIG_HOME`, so a dev
@@ -67,8 +70,8 @@ recipe (see the run summary for the CI-confirmed status per OS).
 - `--trusted` is verified right after provisioning; the suite aborts
   with a clear lowercase message if trust did not take, instead of
   letting keyboard events vanish silently.
-- The paste target is TextEdit; readback uses AppleScript
-  (`text of document 1`), which is TextEdit's own state, not an app API.
+- The paste target is the compiled mirror-target binary's focused text
+  window; the paste readback is its disk mirror, never an app API.
 
 ## Windows notes
 
@@ -77,12 +80,12 @@ recipe (see the run summary for the CI-confirmed status per OS).
   releases. Releasing Ctrl (with the hotkey carrying Ctrl) is what
   triggers the paste — that is the app's real release-to-paste flow.
 - The bezel never takes focus on Windows; the daemon LL-hook stream owns
-  bezel keys, and the app captures the foreground (Notepad) when the
-  bezel opens and restores it for the paste.
+  bezel keys, and the app captures the foreground (the mirror target)
+  when the bezel opens and restores it for the paste.
 - One known side effect: keystrokes sent during the hold also land in
-  the focused Notepad (scratch content). Readbacks therefore use
-  select-all+copy of Notepad's full buffer and assert with exact
-  equality or `EndsWith`, and use one scratch Notepad only.
+  the focused mirror window (scratch content). Readbacks therefore use
+  select-all+copy of the mirror's full buffer and assert with exact
+  equality or `EndsWith`, and use one scratch target only.
 - The image scenario uses `Clipboard.SetImage` (STA); the app persists
   the captured PNG under `images/`.
 
@@ -92,10 +95,10 @@ recipe (see the run summary for the CI-confirmed status per OS).
   takes no focus (like Windows). The driver holds Ctrl+Shift through open +
   walk and the chord release (Ctrl up first) IS the paste — the app's real
   release-to-paste flow. Search/digit taps chord-held cross the same stream.
-- A Tk window acts as the paste target; select-all and copy go through
-  its own key bindings (`python3-tk`). Keystrokes sent during the hold also
-  land in the focused Tk window (scratch) — readbacks assert ends-with, as
-  on Windows.
+- The mirror target acts as the paste target (F2 clears its buffer;
+  select-all and copy go through its own bindings). Keystrokes sent
+  during the hold also land in the focused mirror window (scratch) —
+  readbacks assert ends-with, as on Windows.
 - If the X server lacks the RECORD extension, the app degrades to a
   QueryKeymap modifier watcher (release-to-paste only) and the focused-bezel
   webview model returns; the e2e suite needs a RECORD-capable server.
@@ -105,7 +108,7 @@ recipe (see the run summary for the CI-confirmed status per OS).
 ## macOS paste target
 
 The paste target is `mirror-target`, one compiled Rust binary
-(`mirror-target/` crate) shared by all three OS drivers and carried in
+(`mirror-target/` crate) shared by all three OS adapters and carried in
 the e2e build artifact — never in a release installer. The buffer mirror
 to `E2E_TARGET_OUT` on every change plus a 300ms tick is the shared
 contract; the mac run keeps the frontmost keeper
@@ -138,24 +141,10 @@ cold-starts in about a second.
   assertion accepts items[1..2] and the detail field records the actual
   step result.
 
-## mac: CI-only release dispatch helper
-
-On macOS the chord-release CGEventTap never hears synthetic keyboard
-events (verified on GitHub runners and on the previous SSH test
-machines), so `e2e-mac.sh` launches the app with `--e2e-watch-release`
-and fires a paste by touching `<config_dir>/e2e-release`; the app then
-runs the exact handler a physical chord release triggers. Everything
-else stays real input: chord press, selection via the registered
-prev/next hotkeys, real clipboard, real pasteboard, real TextEdit
-readback. If the app's own paste simulation (enigo, accessibility
-gated) never lands in the foreground app on a runner, the driver sends
-the final Cmd+V itself and the manifest records the scenario honestly,
-so a fallback use is visible in the e2e table.
-
 ## Modes
 
-- windows and linux: both drivers always run the complete chain (all
-  eight scenarios) — neither has a core/full split.
+- windows and linux: always run the complete chain — neither has a
+  core/full split.
 - `E2E_MODE=core` (default for macos in CI): the five scenarios synthetic
   input verifiably drives on virtualized runners — capture, bezel-open
   (via the registered hotkey), dedupe/cap, image capture.
