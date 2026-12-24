@@ -64,8 +64,9 @@ jobs:
       - uses: actions/checkout@v7
         if: inputs.heavy != 'false'
         with:
-          fetch-depth: 0
-          fetch-tags: true
+          # vitest needs no history or tags; a shallow clone shaves
+          # startup seconds
+          fetch-depth: 1
       - uses: actions/setup-node@v7
         if: inputs.heavy != 'false'
         with:
