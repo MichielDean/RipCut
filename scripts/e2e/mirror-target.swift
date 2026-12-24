@@ -27,7 +27,9 @@ final class MirrorTarget: NSObject, NSApplicationDelegate, NSTextViewDelegate {
     func mirror() {
         let body = (text.string as NSString).substring(to: text.string.count)
         try? body.data(using: .utf8)?.write(to: URL(fileURLWithPath: outPath))
-    }    func textDidChange(_ notification: Notification) { mirror() }
+    }
+
+    func textDidChange(_ notification: Notification) { mirror() }
 
     func applicationDidFinishLaunching(_ note: Notification) {
         let frame = NSRect(x: 100, y: 120, width: 420, height: 220)
