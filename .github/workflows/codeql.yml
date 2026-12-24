@@ -28,9 +28,35 @@ jobs:
   classify:
     uses: ./.github/workflows/classify.yml
 
+  matrix:
+    # build the language matrix per event: the rust leg (~9 min) runs for
+    # pushes to main and the weekly schedule; pull-request analysis keeps
+    # the three fast legs only — rust findings still surface on main as
+    # merged content is scanned (pushes re-scan main on every merge).
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      lang: ${{ steps.set.outputs.lang }}
+    steps:
+      - id: set
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          lang=$(EVENT="$EVENT" python3 - <<'EOF'
+          import json, os
+          langs = [{"language": "actions", "build": ""},
+                   {"language": "javascript-typescript", "build": ""},
+                   {"language": "python", "build": ""}]
+          if os.environ["EVENT"] in ("push", "schedule"):
+              langs.append({"language": "rust", "build": "cd src-tauri && cargo generate-lockfile"})
+          print(json.dumps(langs))
+          EOF
+          )
+          echo "lang=${lang// /}" >> "$GITHUB_OUTPUT"
+
   analyze:
     name: analyze
-    needs: [classify]
+    needs: [classify, matrix]
     # docs-only PRs skip (heavy != 'false' passes through as '' / 'true' elsewhere)
     if: >-
       ${{ github.event_name != 'pull_request' || needs.classify.outputs.heavy != 'false' }}
@@ -38,15 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - language: actions
-            build: ''
-          - language: javascript-typescript
-            build: ''
-          - language: python
-            build: ''
-          - language: rust
-            build: cd src-tauri && cargo generate-lockfile
+        include: ${{ fromJson(needs.matrix.outputs.lang) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
