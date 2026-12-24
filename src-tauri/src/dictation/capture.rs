@@ -204,14 +204,18 @@ fn build_stream<T: SizedSample + Copy + 'static>(
                     .expect("capture feed poisoned")
                     .on_mono(&mono);
             },
-            move |_: cpal::Error| {
-                // stream-level failures (device loss, persistent overrun)
-                // mark the take failed without poisoning the mutex
+            move |err: cpal::Error| {
+                // stream-level failures mark the take failed without
+                // poisoning the mutex; a benign overrun (routine buffer
+                // xrun) records nothing — the next buffer keeps flowing
+                if err.kind() == cpal::ErrorKind::Xrun {
+                    return;
+                }
                 err_feed
                     .lock()
                     .expect("capture feed poisoned")
                     .failed
-                    .get_or_insert_with(|| "capture stream error".to_string());
+                    .get_or_insert_with(|| format!("capture stream error: {err}"));
             },
             None,
         )
