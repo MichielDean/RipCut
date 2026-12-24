@@ -37,6 +37,21 @@ kCGEventFlagMaskCommand = 0x00100000
 kCGEventFlagMaskCommandDevice = 0x000008
 kCGEventFlagMaskShift = 0x00020000
 
+# 64-bit correctness: without restype/argtypes ctypes assumes int (32-bit)
+# return values; on recent macOS 27.x runner images the truncated event
+# pointer made CFRelease segfault on every call, so every `fast` beat
+# failed. Pin the real signatures from CGEvent/CGEventSource headers.
+CF.CFRelease.restype = ctypes.c_void_p
+CF.CFRelease.argtypes = [ctypes.c_void_p]
+AS.CGEventSourceCreate.restype = ctypes.c_void_p
+AS.CGEventSourceCreate.argtypes = [ctypes.c_uint32]
+AS.CGEventCreateKeyboardEvent.restype = ctypes.c_void_p
+AS.CGEventCreateKeyboardEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_bool]
+AS.CGEventSetFlags.restype = ctypes.c_void_p
+AS.CGEventSetFlags.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+AS.CGEventPost.restype = ctypes.c_void_p
+AS.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+
 KEYCODES = {
     "esc": 53,
     "tab": 48,

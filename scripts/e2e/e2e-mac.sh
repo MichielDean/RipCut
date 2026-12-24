@@ -23,7 +23,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 OUT="${E2E_OUT:-$REPO_ROOT/e2e-out}"
 WORK="$OUT/work"
-TARGET_PY="$WORK/target.py"
 os_name="macos"
 mkdir -p "$WORK"
 
@@ -328,80 +327,95 @@ tap_arrows() { # tap RIGHT (step back to older) n times: hardware-equivalent CGE
 
 tap_enter() { fast tap enter; }
 
-# ── paste target (real foreground app: a Tk window that mirrors its own
-#    buffer to disk — TextEdit ignores AppleEvents on CI runners
-#    (AppleEvent timed out -1712), so the target is observable by design
-#    and paste delivery is a process-targeted real keystroke) ──────────
-write_target_script() { return 0; }
+# ── paste target (real foreground app: an AppKit window that mirrors its
+#    own buffer to disk — compiled fresh from mirror-target.swift; the
+#    Tk target is gone because its cold start blocked runner images for
+#    the full 240s deadline, which was the mac e2e's entire overhead.
+#    TextEdit ignores AppleEvents on CI runners (AppleEvent timed out
+#    -1712), so the target is observable by design and paste delivery is
+#    a process-targeted real keystroke) ──────────────────────────────────
+# compiled binary; its process name "mirror-target" feeds the "irror-t"
+# System Events selectors below
+TARGET_BIN="$WORK/mirror-target"
+TARGET_READY="$WORK/target-ready"
+TARGET_FAILED="$WORK/target-failed"
 
-start_target() {
-  # pick an interpreter with tkinter (Apple CLT python strips tkinter;
-  # brew installs need the python-tk keg)
-  local PYX=""
-  local cand
-  for cand in python3 python3.13 python3.12 python3.11 /usr/bin/python3; do
-    command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import tkinter" 2>/dev/null && { PYX="$cand"; break; }
-  done
-  if [[ -z "$PYX" ]]; then
-    command -v brew >/dev/null 2>&1 || { echo "e2e-mac: no tkinter interpreter and no brew"; return 1; }
-    brew install --quiet python-tk >/dev/null 2>&1 || brew install --quiet python@3.13 python-tk@3.13 >/dev/null 2>&1
-    for cand in python3 python3.13; do
-      command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import tkinter" 2>/dev/null && { PYX="$cand"; break; }
-    done
-  fi
-  if [[ -z "$PYX" ]]; then
-    echo "e2e-mac: no interpreter with tkinter found (checked python3/.13/.12/.11/usr and brew)"
-    return 1
-  fi
-  export E2E_TARGET_OUT="$WORK/tkbuffer.txt"
-  # macOS runners: Terminal re-activates itself every few hundred ms; the
-  # target keeps its own frontmost so the app's paste-address snapshot
-  # reads its true user-model target (hands off to the bezel while open)
-  export E2E_TARGET_FRONTMOST="keep"
-  "$PYX" "$REPO_ROOT/scripts/e2e/mirror-target.py" >>"$WORK/target.log" 2>&1 &
-  PY_TARGET_PID=$!
-  # primary readiness signal is the target's own startup mirror: the script
-  # writes its buffer file before entering mainloop, no System Events needed.
-  # Cold Tk startup on runner images can take near a minute, so the deadline
-  # is generous; a dead interpreter fails fast via the process-state check.
-  local buffer="$E2E_TARGET_OUT"
-  local waited=0
-  while (( waited < 240 )); do
-    if wait_for 40 [[ -s "$buffer" ]]; then break; fi
-    waited=$((waited + 40))
-    if ! kill -0 "$PY_TARGET_PID" 2>/dev/null; then
-      echo "e2e-mac: mirror target process exited (interpreter: $PYX, pid: $PY_TARGET_PID)"
-      tail -30 "$WORK/target.log" >&2
-      return 1
+# spawn_target_bg: compile + launch the mirror target in a background
+# subshell and signal readiness through $TARGET_READY / $TARGET_FAILED.
+# Callers keep working (capture, dedupe, image need no paste target) and
+# block only in wait_target_ready.
+spawn_target_bg() {
+  rm -f "$TARGET_READY" "$TARGET_FAILED"
+  (
+    if [[ ! -x "$TARGET_BIN" ]]; then
+      if ! command -v swiftc >/dev/null 2>&1; then
+        echo "e2e-mac: swiftc missing; cannot build the mirror target (xcode-select --install)" >&2
+        touch "$TARGET_FAILED"
+        exit 1
+      fi
+      if ! swiftc -O "$REPO_ROOT/scripts/e2e/mirror-target.swift" -o "$TARGET_BIN" 2>>"$WORK/target.log"; then
+        echo "e2e-mac: mirror target build failed (see $WORK/target.log)" >&2
+        touch "$TARGET_FAILED"
+        exit 1
+      fi
     fi
-    echo "e2e-mac: waiting for RipCutTarget buffer (${waited}s elapsed, pid $PY_TARGET_PID alive)" >&2
-  done
-  if [[ ! -s "$buffer" ]]; then
-    echo "e2e-mac: RipCutTarget never mirrored its initial buffer (interpreter: $PYX, pid: $PY_TARGET_PID)"
-    ps -p "$PY_TARGET_PID" -o pid,stat,etime,command 2>/dev/null | head -3 >&2
-    tail -30 "$WORK/target.log" >&2
-    return 1
-  fi
-  # the window-existence check rides on System Events, whose accessibility
-  # grant comes live on its own clock on runner images — poll it with a
-  # generous deadline and keep going on buffer readiness when it stays
-  # unavailable
-  local ok="" i
-  for i in {1..120}; do
-    ok="$(osascript -e 'tell application "System Events" to exists (windows of (every process whose name contains "ython") whose name is "RipCutTarget")' 2>>"$WORK/target.log")" || ok=""
-    [[ "$ok" == "true" ]] && break
-    sleep 0.5
-  done
-  if [[ "$ok" == "true" ]]; then
-    echo "e2e-mac: RipCutTarget window confirmed via system events" >&2
-  else
-    echo "e2e-mac: warn: RipCutTarget window unconfirmed via system events (interpreter: $PYX, pid: $PY_TARGET_PID); continuing on buffer readiness" 2>>"$WORK/target.log"
-    tail -5 "$WORK/target.log" >&2 || true
-  fi
-  focus_target
+    export E2E_TARGET_OUT="$WORK/tkbuffer.txt"
+    # macOS runners: Terminal re-activates itself every few hundred ms; the
+    # target keeps its own frontmost so the app's paste-address snapshot
+    # reads its true user-model target (hands off to the bezel while open)
+    export E2E_TARGET_FRONTMOST="keep"
+    "$TARGET_BIN" >>"$WORK/target.log" 2>&1 &
+    echo $! > "$WORK/target-pid"
+    echo "$(date +%H:%M:%S) e2e-mac: mirror target spawned (pid $(cat "$WORK/target-pid"))" >> "$WORK/target.log"
+    # readiness observable: the binary mirrors its startup buffer before
+    # window creation, so a non-empty buffer means the target is live
+    # independent of runner WindowServer cold-start time
+    # note: "[" (test builtin) must be used here, not the [[ reserved word:
+    # wait_for runs the predicate via "$@", and an expanded [[ is "command
+    # not found" — a latent bug that made every caller burn its full timeout
+    if wait_for 120 [ -s "$E2E_TARGET_OUT" ] && kill -0 "$(cat "$WORK/target-pid")" 2>/dev/null; then
+      touch "$TARGET_READY"
+      echo "$(date +%H:%M:%S) e2e-mac: mirror target ready" >> "$WORK/target.log"
+    else
+      touch "$TARGET_FAILED"
+    fi
+  ) &
+  BG_TARGET_PID=$!
 }
 
+wait_target_ready() { # wait_target_ready [timeout=300]: compile+launch live here, so the cap covers a cold swiftc run
+  local default=300
+  local timeout="${1:-$default}"
+  local deadline=$((SECONDS + timeout))
+  while (( SECONDS < deadline )); do
+    [[ -f "$TARGET_READY" ]] && return 0
+    if [[ -f "$TARGET_FAILED" ]]; then
+      echo "e2e-mac: mirror target failed to become ready (see $WORK/target.log)" >&2
+      cp -f "$WORK/target.log" "$OUT/logs/target.log" 2>/dev/null || true
+      tail -30 "$WORK/target.log" >&2 || true
+      return 1
+    fi
+    sleep 0.5
+  done
+  echo "e2e-mac: mirror target never became ready (see $WORK/target.log)" >&2
+  cp -f "$WORK/target.log" "$OUT/logs/target.log" 2>/dev/null || true
+  tail -30 "$WORK/target.log" >&2 || true
+  return 1
+}
+
+kill_target() {
+  [[ -f "$WORK/target-pid" ]] && kill "$(cat "$WORK/target-pid")" >/dev/null 2>&1
+  pkill -f "$TARGET_BIN" >/dev/null 2>&1
+}
+
+# focus_target: the target is only settled when System Events names it
+# frontmost.
+
 focus_target() {
+  # readiness first: compile + launch live in the background subshell, so
+  # the first paste-address scenario absorbs the cold compile instead of a
+  # rigid setup step
+  wait_target_ready 300 || return 1
   # verify-and-retry, matching provision_tcc's retry discipline: a silent
   # `set frontmost` failure pastes into the wrong app, and the grant comes
   # live on its own clock, so this poll runs a generous deadline and
@@ -410,9 +424,9 @@ focus_target() {
   local fn="" i
   sudo -v || { echo "e2e-mac: warn: sudo unavailable; focus re-grants skipped" >&2; }
   for i in {1..120}; do
-    osascript -e 'tell application "System Events" to set frontmost of (first process whose name contains "ython") to true' >/dev/null 2>&1 || true
+    osascript -e 'tell application "System Events" to set frontmost of (first process whose name contains "irror-t") to true' >/dev/null 2>&1 || true
     fn="$(osascript -e 'tell application "System Events" to get name of first application process whose frontmost is true' 2>/dev/null || true)"
-    [[ "$fn" == *"ython"* ]] && return 0
+    [[ "$fn" == *"irror-t"* ]] && return 0
     # a denied (empty) read means tccd lost the grant again: re-grant on a
     # slow cadence so each restart gets its settle time before the next one
     if [[ -z "$fn" ]] && (( i % 10 == 0 )); then
@@ -431,7 +445,6 @@ reset_target() {
   wait_target_text "" 3 || echo "e2e-mac: warn: target buffer not empty after reset: '$(readback_target)'"
 }
 readback_target() { cat "$WORK/tkbuffer.txt" 2>/dev/null || true; }
-
 # require_target: the paste address for the next chord must hold frontmost
 # now -- a chord fired while the runner shell re-stole focus pastes into
 # the wrong app (that is correct app behavior; the run must fail loudly)
@@ -474,10 +487,11 @@ APP_PID=""
 cleanup() {
   ae -e 'key up command' >/dev/null 2>&1
   ae -e 'key up shift' >/dev/null 2>&1
+  cp -f "$WORK/target.log" "$OUT/logs/target.log" 2>/dev/null || true
   [[ -n "${APP_PID:-}" ]] && kill "$APP_PID" >/dev/null 2>&1
-  [[ -n "${PY_TARGET_PID:-}" ]] && kill "$PY_TARGET_PID" >/dev/null 2>&1
+  kill_target
+  [[ -n "${BG_TARGET_PID:-}" ]] && kill "$BG_TARGET_PID" >/dev/null 2>&1
   pkill -f "$APP" >/dev/null 2>&1
-  pkill -f "$TARGET_PY" >/dev/null 2>&1
 }
 trap cleanup EXIT
 
@@ -825,10 +839,12 @@ if [[ "$TRUST" != "trusted=1" ]]; then
 fi
 record "accessibility-trust" pass "TCC rows inserted and verified in db; app AXIsProcessTrusted=${TRUST:-none} (informational)"
 
-# paste target up and focused before the app launches
-pkill -f "$TARGET_PY" 2>/dev/null || true
-start_target || { echo "e2e-mac: FAIL paste-target setup"; record "paste-target" fail "Tk target never came up (see target.log)"; write_manifest; exit 1; }
-reset_target || { echo "e2e-mac: FAIL target reset (focus)"; record "paste-target" fail "target never held frontmost at startup"; write_manifest; exit 1; }
+# paste target compiles + launches in the background here: the compile and
+# AppKit cold start overlap TCC settle and app startup; target-touching
+# scenarios block in focus_target/require_target (readiness + frontmost),
+# never in a rigid setup step
+pkill -f "$TARGET_BIN" 2>/dev/null || true
+spawn_target_bg
 
 write_settings 5 true
 start_app
