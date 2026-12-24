@@ -9,6 +9,10 @@ on:
         description: "'false' on a docs-only PR: the job's steps skip so it completes as a fast success with its required check name"
         type: string
         default: ''
+      week:
+        description: shared ISO week stamp for the apt cache keys (from pipeline's version job)
+        type: string
+        default: ''
 
 jobs:
   test:
@@ -27,6 +31,19 @@ jobs:
         if: inputs.heavy != 'false'
         with:
           workspaces: src-tauri
+          # keep the cache budget warm: only main/tag pushes save targets
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+      - name: cache apt packages
+        # rolling week key computed once by pipeline's version job; keyed
+        # with the build jobs' dev set so both stages share it
+        if: inputs.heavy != 'false'
+        uses: actions/cache@v4
+        with:
+          path: |
+            /var/lib/apt/lists
+            /var/cache/apt/archives
+          key: apt-linux-dev-${{ inputs.week }}
+          restore-keys: apt-linux-dev-
       - name: install linux deps
         if: inputs.heavy != 'false'
         run: |
