@@ -59,8 +59,8 @@ final class MirrorTarget: NSObject, NSApplicationDelegate, NSTextViewDelegate {
             // macOS runners re-activate Terminal every few hundred ms;
             // re-assert frontmost whenever neither the target nor RipCut
             // (bezel) holds focus — best-effort, like the Tk keeper.
-            let keeper = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in
-                guard let self, NSApp.isActive == false else { return }
+            let keeper = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { _ in
+                guard NSApp.isActive == false else { return }
                 let front = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
                 if !(front.contains("RipCut") || front.contains("irror")) {
                     NSApp.activate(ignoringOtherApps: true)

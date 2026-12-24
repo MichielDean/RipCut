@@ -370,7 +370,10 @@ spawn_target_bg() {
     # readiness observable: the binary mirrors its startup buffer before
     # window creation, so a non-empty buffer means the target is live
     # independent of runner WindowServer cold-start time
-    if wait_for 120 [[ -s "$E2E_TARGET_OUT" ]] && kill -0 "$(cat "$WORK/target-pid")" 2>/dev/null; then
+    # note: "[" (test builtin) must be used here, not the [[ reserved word:
+    # wait_for runs the predicate via "$@", and an expanded [[ is "command
+    # not found" — a latent bug that made every caller burn its full timeout
+    if wait_for 120 [ -s "$E2E_TARGET_OUT" ] && kill -0 "$(cat "$WORK/target-pid")" 2>/dev/null; then
       touch "$TARGET_READY"
       echo "$(date +%H:%M:%S) e2e-mac: mirror target ready" >> "$WORK/target.log"
     else
