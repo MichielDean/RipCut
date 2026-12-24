@@ -374,6 +374,177 @@ export async function selfPasteGuard(ctx) {
   return ok;
 }
 
+// ── mac System-Events-beats flow (single tier, full chain) ──────────────
+// cancel: bezel open (chord), the bound cancel key (Escape) inside the
+// hold, chord released — nothing may paste; bezel closes itself
+async function cancelBeats(ctx, beats) {
+  const { requireTarget, resetTarget, readTarget, bezelVisibleNow, waitBezelGone, shot } = ctx.os;
+  if (!(await requireTarget()) || !(await resetTarget())) {
+    ctx.record('cancel-paste', 'fail', 'target never held frontmost; paste address unverifiable');
+    return false;
+  }
+  await beats.open();
+  await ctx.os.waitBezelVisible(8000);
+  await shot('bezel-open.png');
+  const before = readTarget();
+  await beats.esc();
+  await beats.release();
+  let pasted = false;
+  await pollUntil(() => {
+    pasted = readTarget() !== before;
+    return pasted;
+  }, { timeoutMs: 6000, intervalMs: 250 });
+  const ok = !pasted;
+  ctx.record('cancel-paste', ok ? 'pass' : 'fail', ok
+    ? 'the bound cancel key disarmed the paste; chord release pasted nothing'
+    : `the chord release pasted after the cancel key: '${readTarget().slice(0, 60)}'`, ['bezel-open.png']);
+  await beats.esc();
+  await waitBezelGone();
+  return ok;
+}
+
+// walk: chord-held Right step via System Events (chord-dressed to the
+// router through the focused bezel), the beat's Enter pastes; the trailing
+// release is a no-op after the disarm
+async function walkBeats(ctx, beats) {
+  const { requireTarget, resetTarget, readTarget, store, shot, waitBezelGone } = ctx.os;
+  if (!(await requireTarget()) || !(await resetTarget())) {
+    ctx.record('walk-prev-paste', 'fail', 'target never held frontmost; paste address unverifiable');
+    return false;
+  }
+  const expected = store.textAt(1);
+  if (expected === null) {
+    ctx.record('walk-prev-paste', 'fail', 'store lacks a second text item to step to');
+    return false;
+  }
+  await beats.open();
+  await ctx.os.waitBezelVisible(8000);
+  await shot('bezel-open.png');
+  await beats.stepRight();
+  await sleep(600);
+  await beats.enter();
+  await sleep(600);
+  await beats.release();
+  const ok = await pollReadbackGte(ctx, expected, 12_000);
+  const got = readTarget();
+  ctx.record('walk-prev-paste', ok ? 'pass' : 'fail', ok
+    ? `stepped back once, pasted item 2: ${expected}` : `readback '${got.slice(0, 80)}', expected item 2 '${expected}'`, ['bezel-open.png']);
+  await beats.esc();
+  await waitBezelGone();
+  return ok;
+}
+
+// search: chord-dressed Tab toggles the search (disarms), SAFE release,
+// bare query keystrokes into the focused field, Enter pastes the match
+async function searchBeats(ctx, beats) {
+  const { requireTarget, resetTarget, readTarget, store, shot, waitBezelGone } = ctx.os;
+  if (!(await requireTarget()) || !(await resetTarget())) {
+    ctx.record('search-paste', 'fail', 'target never held frontmost; paste address unverifiable');
+    return false;
+  }
+  const query = 'ab';
+  const expected = [...store.history()]
+    .reverse()
+    .find((item) => typeof item === 'string' && item.toLowerCase().split('ab').length - 1 === 1 && item.toLowerCase().includes('aabb'));
+  if (!expected) {
+    ctx.record('search-paste', 'fail', 'no unambiguous "ab"-seeded item in the store');
+    return false;
+  }
+  await beats.open();
+  await ctx.os.waitBezelVisible(8000);
+  await beats.tab();
+  await sleep(500);
+  await beats.release();
+  await sleep(400);
+  await shot('bezel-search.png');
+  await beats.type(query);
+  await beats.enter();
+  const ok = await pollUntil(() => (readTarget() || '').endsWith(expected), { timeoutMs: 10_000, intervalMs: 250 });
+  ctx.record('search-paste', ok ? 'pass' : 'fail', ok
+    ? `query filtered and pasted '${expected}'` : `readback '${readTarget().slice(0, 80)}', expected the filtered match '${expected}'`, ['bezel-search.png']);
+  await beats.esc();
+  await waitBezelGone();
+  return ok;
+}
+
+// paste-back round trip: chord, one Right, Enter pastes the selection and
+// writes the clipboard; assert target *and* pasteboard content
+async function roundTripBeats(ctx, beats) {
+  const { requireTarget, resetTarget, clipWrite, clipRead, readTarget, waitBezelVisible, waitBezelGone } = ctx.os;
+  if (!(await requireTarget()) || !(await resetTarget())) {
+    ctx.record('paste-back-roundtrip', 'fail', 'target never held frontmost; paste address unverifiable');
+    return false;
+  }
+  const preTrip = `e2e-pre-trip-${uid()}`;
+  clipWrite(preTrip);
+  await pollUntil(() => ctx.store.frontText() === preTrip, { timeoutMs: 15_000, intervalMs: 250 });
+  const expected = ctx.store.textAt(1);
+  if (expected === null) {
+    ctx.record('paste-back-roundtrip', 'fail', 'store lacks a text item at position 2');
+    return false;
+  }
+  await beats.open();
+  await waitBezelVisible();
+  await beats.stepRight();
+  await beats.enter();
+  await readbackMatches(ctx, expected, 12_000);
+  const got = readTarget();
+  const clip = String(await clipRead());
+  const ok = got === expected && clip === expected;
+  ctx.record('paste-back-roundtrip', ok ? 'pass' : 'fail', ok
+    ? `bezel item '${expected}' written to the pasteboard and pasted into the target`
+    : `pasteboard '${clip.slice(0, 60)}' / target '${got.slice(0, 60)}', wanted '${expected}'`);
+  await beats.esc();
+  await waitBezelGone();
+  return ok;
+}
+
+// self-paste guard (phase 2: move_pasted_to_top off, digit 3 flow)
+async function selfPasteGuardBeats(ctx, beats) {
+  const { writeSettings, killApp, startApp, clipWrite, clipRead, requireTarget, resetTarget, readTarget, waitBezelVisible, waitBezelGone } = ctx.os;
+  const { store } = ctx;
+  await killApp();
+  writeSettings(8, false);
+  const reset = 'e2e-phase2-reset';
+  clipWrite(reset);
+  await startApp();
+  if (!(await pollUntil(() => store.frontText() === reset, { timeoutMs: 15_000, intervalMs: 250 }))) {
+    ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
+    return false;
+  }
+  for (const c of ['a', 'b', 'c', 'd']) {
+    const text = `e2e-selfp-${c}`;
+    clipWrite(text);
+    await pollUntil(() => store.frontText() === text, { timeoutMs: 20_000, intervalMs: 250 });
+  }
+  const expected = store.textAt(2);
+  if (!(await requireTarget()) || !(await resetTarget())) {
+    ctx.record('self-paste-guard', 'fail', 'target never held frontmost; paste address unverifiable');
+    return false;
+  }
+  await beats.open();
+  await waitBezelVisible();
+  await beats.stepRight();
+  await sleep(500);
+  await beats.stepRight();
+  await sleep(500);
+  await beats.enter();
+  await sleep(400);
+  await beats.release();
+  await waitBezelGone();
+  await pollUntil(() => store.frontText() !== 'e2e-selfp-d', { timeoutMs: 2500, intervalMs: 200 }).catch(() => {});
+  const clip = String(await clipRead());
+  const front = store.frontText();
+  const dup = store.occurrencesOf(expected ?? '\u0000');
+  const got = readTarget();
+  const ok = clip === expected && got.endsWith(expected) && front === 'e2e-selfp-d' && dup === 1 && store.length() === 5;
+  ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
+    ? `pasted into the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)`
+    : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}`);
+  await beats.esc();
+  return ok;
+}
+
 // ── readback matchers (per-OS profile data) ───────────────────────────
 const profileWant = (ctx) => ctx.profile ?? { readbackMatcher: 'endsWith' };
 
@@ -394,38 +565,27 @@ function compareReadback(ctx, actual, expected) {
 }
 
 // ── mac orchestration ────────────────────────────────────────────────
-export async function runMac(ctx) {
-  const api = ctx.os;
-  // late-bound: the adapter's api object was built at module load, before
-  // it had the Store instance — ctx owns the live one
-  ctx.os.store = ctx.store;
-  const mode = dns.env.E2E_MODE || 'core';
-  // core: the scenarios synthetic input verifiably drives on virtualized
-  // runners; the four keyboard-stepping scenarios need event delivery the
-  // runners do not provide (CGEventTaps see no synthetic events on macOS
-  // 27.x runner images — six instrumented runs) and run only in full mode
-  const want = (s) => mode === 'full' || ['captureText', 'bezelOpen', 'dedupeCap', 'imageCapture', 'uiRenders', 'duplicateLaunch'].includes(s);
-  const order = [
-    'captureText',
-    'uiRenders',
-    'cancelPaste',
-    'duplicateLaunch',
-    'bezelOpen',
-    'walk',
-    'searchPaste',
-    'roundTrip',
-    'dedupeCap',
-    'imageCapture',
-    'selfPasteGuard',
-  ];
-
+async function runMac(ctx) {
+  // single tier: every OS runs the complete chain. The mac stepping beats
+  // go through the System Events accessibility channel (runner taps see
+  // no synthetic CGEvents), the chord beats route through the registered
+  // hotkey like core did.
+  const beats = ctx.os.seChord;
   ctx.record('accessibility-trust', 'pass', `${ctx.accessibilityDiag}`);
-  for (const name of order) {
-    if (want(name)) {
-      await scenarios[name](ctx);
-    }
-  }
-  api.copyTapLog();
+
+  // capture seeds; the stepping flow then reuses the shared scenarios
+  await captureText(ctx);
+  await uiRenders(ctx);
+  await duplicateLaunch(ctx);
+  await bezelOpen(ctx);
+  await cancelBeats(ctx, beats);
+  await walkBeats(ctx, beats);
+  await searchBeats(ctx, beats);
+  await roundTripBeats(ctx, beats);
+  await dedupeCap(ctx);
+  await imageCapture(ctx);
+  await selfPasteGuardBeats(ctx, beats);
+  ctx.os.copyTapLog();
   return 0;
 }
 

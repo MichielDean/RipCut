@@ -95,10 +95,16 @@ async function startTarget() {
   const bufferPath = path.join(WORK, 'target-buffer.txt');
   // GTK's window creation needs a session bus even on bare Xvfb (the
   // portal handshake hangs without one) — same wrapper the app gets
+  // the target's GTK portal handshake and the app's share
+  // $XDG_RUNTIME_DIR; two dbus sessions publishing portals into one
+  // user runtime froze the app's event loop ~1s after start (CI + local)
+  // — give the target its own runtime dir
+  const targetRtdir = path.join(WORK, 'rtdir-target');
+  fs.mkdirSync(targetRtdir, { recursive: true, mode: 0o700 });
   const child = spawn('/bin/sh', [
     '-c',
-    `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
-  ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath } });
+    `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
+  ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, XDG_RUNTIME_DIR: targetRtdir } });
   child.unref();
   // the binary mirrors its startup buffer before window creation; on X11
   // readiness is the MAPPED WINDOW (windowactivate needs it)

@@ -118,6 +118,15 @@ async function provisionTcc(app) {
   }
 }
 
+// ── System Events channel (accessibility beats): CI runners' CGEventTaps
+// receive no synthetic events, but System Events keystrokes deliver to the
+// focused app — the same channel the app's own paste delivery uses
+const SE_CODES = { esc: 53, tab: 48, enter: 36, left: 123, right: 124, space: 49, backspace: 51, delete: 117, '0': 29, '1': 18, '2': 19, '3': 20 };
+
+const seKey = (expression) => osascript(`tell application "System Events" to ${expression}`);
+const seTap = (key, mods = '') => seKey(`key code ${SE_CODES[key]}${mods ? ` using {${mods}}` : ''}`);
+const seType = (text) => seKey(`keystroke "${text.replaceAll('"', '\\"')}"`);
+
 // ── key injection: one cgevent.py invocation posts a whole beat sequence
 async function fast(beats) {
   // PATH python (the former driver's resolution): the runner's brew
@@ -438,9 +447,25 @@ async function accessibilityDiag() {
   return `TCC rows inserted and verified in db; app AXIsProcessTrusted=${trust || 'none'} (informational)`;
 }
 
+const seChord = {
+  // the chord-dressed bezel key beats for the full chain: the bezel owns
+  // focus on macOS, so System Events keystrokes reach its handlers
+  open: async () => fast(['chord', 'tap', 'v']),
+  stepRight: async () => { await seKey('key down command'); await seTap('right', 'command down'); await seKey('key up command'); },
+  enter: async () => seTap('enter'),
+  tab: async () => seTap('tab', 'command down'),
+  digit: async (d) => seTap(String(d), 'command down'),
+  space: async () => seTap('space'),
+  type: (text) => seType(text),
+  esc: async () => seTap('esc'),
+  release: async () => fast(['release']),
+  clear: async () => fast(['chord', 'tap', 'a', 'pause', '0.4', 'release', 'tap', 'backspace']),
+};
+
 const api = {
   fast,
   chord,
+  seChord,
   ripgrepCount,
   startTarget,
   requireTarget,
@@ -454,6 +479,7 @@ const api = {
   clipRead,
   clipWritePng,
   bezelVisible,
+  bezelVisibleNow: bezelVisible,
   waitBezelVisible,
   waitBezelGone,
   lastViewLine,
