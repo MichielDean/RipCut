@@ -173,8 +173,10 @@ async function roundTrip(ctx) {
   await closeChord(); // release-to-paste
   await pollUntil(() => compareEndsWith(readTarget(), expected), { timeoutMs: 15_000, intervalMs: 250 });
   const got = readTarget();
-  const clip = String(await clipRead());
-  const ok = compareEndsWith(got, expected) && clip === expected;
+  // the clipboard write lands before the target delivery: poll until the
+  // pasteboard round-trips the expected text (or the deadline decides)
+  const clip = await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 10_000, intervalMs: 400 }).then((r) => (r ? expected : clipRead()));
+  const ok = compareEndsWith(got, expected) && String(clip) === expected;
   ctx.record('paste-back-roundtrip', ok ? 'pass' : 'fail', ok
     ? `bezel item '${expected}' written to the clipboard (buffer held pre-trip text before) and read back out of the mirror buffer`
     : `clipboard '${(clip || '').slice(0, 60)}' / mirror '${got.slice(0, 60)}', wanted '${expected}'`);
@@ -227,7 +229,7 @@ async function imageCapture(ctx) {
   const png = makeMinimalRedPng(path.join(ctx.workDir, 'cap-red.png'));
   const wrote = await clipWritePng(png);
   if (!wrote) {
-    ctx.record('image-capture', 'fail', 'clipboard image write failed');
+    ctx.record('image-capture', 'fail', 'clipboard image write failed after 4 STA attempts');
     return false;
   }
   const ok = await pollUntil(() => {
