@@ -77,12 +77,6 @@ jobs:
       - name: install frontend deps
         if: inputs.heavy != 'false'
         run: npm ci
-      - name: add both mac rust targets (universal2)
-        if: inputs.heavy != 'false' && runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - name: build frontend
-        if: inputs.heavy != 'false'
-        run: npm run build
       - name: stamp the version (release runs stamp from the tag; other builds use the tree)
         if: inputs.heavy != 'false'
         shell: bash
@@ -96,42 +90,24 @@ jobs:
           fi
           [[ -n "$VER" ]] || { echo "no version to stamp"; exit 1; }
           printf '{"version": "%s"}\n' "$VER" > src-tauri/version-override.json
-      - name: build + sign release bundles (mac — universal)
-        if: inputs.heavy != 'false' && runner.os == 'macOS'
-        working-directory: src-tauri
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          # tauri's universal2 flow lipos only the main app binary, so the
-          # secondary hookdaemon binary is absent when the bundler expects
-          # to copy it from target/universal-apple-darwin/release. Build it
-          # for both slices first and lipo it there ourselves.
-          mkdir -p target/universal-apple-darwin/release
-          cargo build --release --target aarch64-apple-darwin --bin hookdaemon
-          cargo build --release --target x86_64-apple-darwin --bin hookdaemon
-          lipo -create -output target/universal-apple-darwin/release/hookdaemon \
-            target/aarch64-apple-darwin/release/hookdaemon \
-            target/x86_64-apple-darwin/release/hookdaemon
-          npm run tauri -- build --target universal-apple-darwin --bundles ${{ inputs.bundles }} --config "$(cat version-override.json)"
-      - name: build + sign release bundles (windows/linux)
-        if: inputs.heavy != 'false' && runner.os != 'macOS'
+      # Apple-silicon only (aarch64-apple-darwin = the runner's own target, so
+      # no rustup target add): the Intel slice doubled every mac build and was
+      # retired deliberately — the last Intel-compatible macOS loses security
+      # support well before anyone would want this update.
+      - name: build + sign release bundles
+        if: inputs.heavy != 'false'
         working-directory: src-tauri
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npm run tauri -- build --bundles ${{ inputs.bundles }} --config "$(cat version-override.json)"
-      - name: surface universal bins at the standard path
-        if: inputs.heavy != 'false' && runner.os == 'macOS'
-        run: cp src-tauri/target/universal-apple-darwin/release/ripcut src-tauri/target/universal-apple-darwin/release/hookdaemon src-tauri/target/release/
       - uses: actions/upload-artifact@v7
         if: inputs.heavy != 'false'
         with:
           name: bin-${{ inputs.name }}
           # keep this artifact flat (only release/ paths): the e2e jobs
           # download it into src-tauri/target/release and expect the bins
-          # directly there; extra universal-apple-darwin paths would
-          # reparent the zip's common ancestor and nest the download
+          # directly there
           path: |
             src-tauri/target/release/ripcut*
             src-tauri/target/release/hookdaemon*
@@ -141,10 +117,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p stage
-          for root in src-tauri/target/release/bundle src-tauri/target/universal-apple-darwin/release/bundle; do
-            [[ -d "$root" ]] || continue
-            find "$root" -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.msi" -o -name "*.exe" -o -name "*.sig" \) -exec cp {} stage/ \;
-          done
+          find src-tauri/target/release/bundle -type f \( -name "*.deb" -o -name "*.AppImage" -o -name "*.dmg" -o -name "*.app.tar.gz" -o -name "*.msi" -o -name "*.exe" -o -name "*.sig" \) -exec cp {} stage/ \;
           ls -la stage/
       - name: sccache stats
         if: inputs.heavy != 'false'
