@@ -91,14 +91,14 @@ async function exerciseAllInvokes() {
   await userEvent.click(screen.getByText(sampleSettings().hotkey));
   // commit one field of every commit-point type so each FieldPatch tag
   // round-trips the backend contract at least once
-  await userEvent.click(screen.getByLabelText(/Move pasted item to top/i)); // checkbox → onChange
+  await userEvent.click(screen.getByLabelText(/Move pasted item to top/i));
   await userEvent.selectOptions(
     screen.getByRole("combobox"),
     screen.getByRole("option", { name: "Space" }),
-  ); // select → onChange
+  );
   fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "300" } });
-  fireEvent.blur(screen.getByRole("spinbutton")); // number → onBlur
-  fireEvent.blur(screen.getByRole("textbox")); // exclusions textarea → onBlur
+  fireEvent.blur(screen.getByRole("spinbutton"));
+  fireEvent.blur(screen.getByRole("textbox"));
   await userEvent.click(screen.getByText("Check for updates"));
 
   cleanup();

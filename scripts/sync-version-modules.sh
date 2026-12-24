@@ -8,8 +8,8 @@
 #
 # Required env: PUSH_TOKEN (the owner's admin PAT — the only actor whose
 # ruleset bypass applies on a user-owned repository; the release-sync App's
-# bypass does not hold for required status checks there, measured 2026-12-22),
-# VERSION, TAG.
+# bypass fails with "required status checks are expected" there), VERSION,
+# TAG.
 # GITHUB_REPOSITORY comes from Actions; REPOSITORY overrides it for local
 # runs.
 set -euo pipefail
@@ -69,9 +69,8 @@ git config user.email "noreply@users.noreply.github.com"
 git commit -m "chore: sync version modules to $TAG [skip release-tag]" --no-verify
 
 if ! git push "$REMOTE" HEAD:main 2>push-err.log; then
-  # a rejected push means ACTIONS_PUSH_TOKEN lost admin rights (the only
-  # actor whose ruleset bypass applies on a user-owned repo): fail loudly
-  # at the release so the identity gets repaired before the next release
+  # a rejected push means ACTIONS_PUSH_TOKEN lost admin rights; fail so
+  # the identity gets repaired before the next release
   cat push-err.log
   exit 1
 fi

@@ -535,8 +535,7 @@ function Seed-AndWaitFront([string]$text) {
   # clipboard-set -> store propagation has a runner-side environmental race
   # (WinForms clipboard contention can drop the write entirely), so re-seed
   # the clipboard between polls; each retry reports what actually sat in the
-  # clipboard and the store so failures stay diagnosable.
-  # The verdict stays the same: the text must reach the store front.
+  # clipboard and the store so failures stay diagnosable
   for ($attempt = 1; $attempt -le 3; $attempt++) {
     Set-ClipText $text
     if (Wait-FrontText $text 40) {

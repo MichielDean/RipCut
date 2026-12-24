@@ -2,35 +2,24 @@
 # here and this file owns triggers, version calculus, and job ordering:
 #   - push to main: the version job computes the next version from
 #     conventional commits (feat/fix/breaking only), pushes the vX tag on
-#     main, and syncs the version modules. When it tags, the same run
-#     proceeds to build, e2e, and the approval-gated promote — no
-#     separate tag-hop through a second workflow dispatch.
-#   - push of a vX tag: the version job takes the pushed tag; the run
-#     builds from it (manual backfills).
-#   - PRs: test, build + e2e run on the PR tree across all three OSes, so
-#     the ruleset's required checks report real results on every PR.
-#     Exception: docs-only PRs — every commit typed docs: and every
-#     changed file a document (.md/.mdx/.txt/.rst/.adoc) or a screenshot
-#     asset (screenshots/, README content only) — skip test,
-#     build, and e2e (build parents skip, e2e cascades to skipped); a
-#     skipped required check satisfies the ruleset, verified on the first
-#     docs-only PR (fallback: add an always-runs stub check to the
-#     ruleset). The classifier logic lives in exactly one place: the
-#     reusable classify.yml, consumed only by this pipeline now that
-#     codeql.yml runs on main pushes and schedules only.
-#     plain non-release
-#     main pushes (and version-sync commits) run nothing downstream of
-#     the version job except update-branches.
+#     main, and syncs the version modules; when it tags, the same run
+#     proceeds to build, e2e, and the approval-gated promote.
+#   - push of a vX tag: the version job takes the pushed tag (manual
+#     backfills).
+#   - PRs: test, build + e2e run on the PR tree across all three OSes so
+#     the ruleset's required checks report real results. docs-only PRs
+#     (docs: commits, .md/.txt/.rst/.adoc files, screenshots/) skip test,
+#     build, and e2e; a skipped required check satisfies the ruleset.
+#     Classification lives in the reusable classify.yml, called only by
+#     this pipeline.
 # Stage logic lives in reusable workflows next to this file: test.yml,
-# build.yml, e2e.yml, release.yml (promote + feed verify), and the
-# existing auto-update-branches.yml. build and e2e are called once per
-# OS from this file (six caller jobs) so each OS's e2e starts as soon
-# as its own build completes instead of waiting for the slowest build.
-# The caller job name ("build + sign", "test", "e2e") is the first half of
-# the required check contexts ("build + sign / linux", "test / rust tests",
-# "e2e / linux", ...) — do not rename them without updating the main
-# ruleset's required_status_checks. e2e stays
-# its own file because the promote gate must depend on it as caller jobs.
+# build.yml, e2e.yml, release.yml (promote + feed verify), and
+# auto-update-branches.yml. build and e2e are called once per OS so each
+# OS's e2e starts as soon as its own build completes.
+# The caller job names are the first half of the required check contexts
+# ("build + sign / linux", "test / rust tests", "e2e / linux", ...) —
+# do not rename them without updating the main ruleset's
+# required_status_checks.
 name: pipeline
 
 on:
@@ -38,12 +27,9 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
-  # weekly warm-up keeps the rust-cache entries alive: GitHub Actions
-  # caches expire after 7 days without access, and a quiet stretch would
-  # otherwise put every next PR back on a full dependency rebuild. The
-  # scheduled run executes test + build + e2e only: the version job (and
-  # with it the release promote gate) requires a push event, so a
-  # schedule run can never mint a tag or promote artifacts.
+  # weekly warm-up keeps the rust-cache entries alive (they expire after 7
+  # quiet days); a schedule run can never mint a tag or promote — the
+  # version job requires a push event, so it executes test + build + e2e only
   schedule:
     - cron: '0 6 * * 1'
   workflow_dispatch:
@@ -64,20 +50,18 @@ concurrency:
   group: pipeline-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
-# shared steps: resolve which tree to check out (the bumped tag on release
-# pushes; the plain tree on PRs and non-release pushes)
+# Caller job names ("build + sign", "e2e") are the first half of the required
+# check contexts — do not rename them without updating the main ruleset.
+# The version job's tag output resolves which tree each stage checks out:
+# the bumped tag on release pushes, the plain tree otherwise.
 jobs:
   version:
-    # version calculus: conventional commits since the last tag decide the
-    # next version; docs/test/chore/ci/refactor-only pushes get no tag. the
-    # tag output drives every downstream stage (empty = no release).
-    #
-    # retry-continuity: when a release run failed after pushing its tag
-    # (e.g. the sync push was rejected) and the version job re-runs, the
-    # tag already points at HEAD, so the tag action finds no commits since
-    # it and returns an empty version — which would silently skip the
-    # whole release. the existing-tag step detects that case and re-releases
-    # the existing tag as-is instead.
+    # conventional commits since the last tag decide the next version;
+    # docs/test/chore/ci/refactor-only pushes get no tag; the tag output
+    # drives every downstream stage (empty = no release). retry continuity:
+    # a rerun after a failed post-tag step re-releases the existing tag —
+    # the tag action then sees no new commits and would return an empty
+    # version, silently skipping the whole release.
     name: version calculus + tag
     timeout-minutes: 5
     runs-on: ubuntu-latest
@@ -128,9 +112,8 @@ jobs:
           # push when a change in those types should ship.
           default_bump: false
       - name: no-bump push — nothing to release
-        # log-only step so a skipped release reads as an expected outcome;
-        # runs after the version calculus so the gate sees its real output;
-        # a sync-commit push exits at taggate and reaches neither this nor rc
+        # log-only step, after the version calculus, so the gate sees its
+        # real output and a skipped release reads as an expected outcome
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           steps.taggate.outputs.skip != 'true' &&
@@ -139,9 +122,8 @@ jobs:
         run: |
           echo "no feat/fix/breaking commits since the last tag; no release"
       - name: keep the version modules in sync with the tag
-        # the version modules sync to main right after the tag push, so
-        # the tagged tree stays the build source; the sync commit's
-        # subject is read by taggate on the next main push
+        # sync main right after the tag push so the tagged tree stays the
+        # build source; the sync commit's subject is read by taggate next
         if: >-
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           steps.taggate.outputs.skip != 'true' &&
@@ -151,30 +133,24 @@ jobs:
           VERSION: ${{ steps.existing.outputs.version || steps.rc.outputs.new_version }}
           TAG: ${{ steps.existing.outputs.tag || steps.rc.outputs.new_tag }}
         run: |
-          # push identity: the owner's non-expiring classic PAT. The
-          # ripcut-release-sync App is bypass-listed on the main ruleset
-          # but a ruleset bypass for an installed App does not apply on
-          # user-owned repositories (push rejected with "required status
-          # checks are expected"; admin role bypass verified working
-          # 2026-12-22) — so the App is no longer minted here.
+          # an owner PAT, not the App: a ruleset bypass for an installed
+          # App does not apply on user-owned repositories (rejection:
+          # "required status checks are expected").
           export PUSH_TOKEN="${ACTIONS_PUSH_TOKEN}"
           [[ -n "$PUSH_TOKEN" ]] || { echo "no push token available"; exit 1; }
           scripts/sync-version-modules.sh
 
   classify:
     # docs-only classification: heavy=false lets the heavy stages skip on
-    # a docs-only PR. called as a sibling of version so classification
-    # never blocks or waits on release calculus; the logic lives in the
-    # reusable classify.yml, which codeql.yml no longer calls (its
-    # analysis runs on main pushes and schedules only).
+    # a docs-only PR. called as a sibling of version so it never waits on
+    # release calculus; logic lives in the reusable classify.yml.
     uses: ./.github/workflows/classify.yml
 
   test:
     name: test
     needs: [version, classify]
-    # always called (the required contexts "test / rust tests" and
-    # "test / frontend tests" are in the main ruleset); the workflows
-    # themselves skip their jobs on a docs-only PR via the heavy input
+    # always called: the ruleset requires the "test / ..." check contexts; the
+    # reusable workflows skip their jobs on the heavy input
     uses: ./.github/workflows/test.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
@@ -183,9 +159,8 @@ jobs:
   build-linux:
     name: build + sign
     needs: [version, classify]
-    # releases and tag pushes build; PRs and manual dispatches build for
-    # the required checks (docs-only PRs skip via the heavy input);
-    # non-release / version-sync main pushes skip the caller job
+    # builds on PRs (required checks; docs-only skip via heavy) and releases;
+    # version-sync main pushes skip
     if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
     uses: ./.github/workflows/build.yml
     with:
@@ -223,8 +198,7 @@ jobs:
     secrets: inherit
 
   e2e-linux:
-    # starts as soon as the linux build lands, not when all builds finish
-    # (docs-only PRs: reuse-parent skip inside the reusable workflows)
+    # starts when the linux build lands, not when all builds finish
     name: e2e
     needs: [build-linux, classify]
     uses: ./.github/workflows/e2e.yml
@@ -269,20 +243,12 @@ jobs:
     secrets: inherit
 
   update-branches:
-    # final stage: as soon as the version job has landed main's final
-    # content (the tag's sync commit), rebase open PR branches that are
-    # behind onto the new main (see the reusable auto-update-branches
-    # workflow). depends only on the version job: the rebasing needs final
-    # main content, not the builds — waiting on e2e would leave PR branches
-    # stale for the whole release chain (verified 2026-12-23). runs for
-    # every push to main — including the release-sync version commit — and
-    # for release runs; plain PR runs skip it. the !cancelled() guard keeps
-    # it running even when the release stages above fail or are cancelled.
-    # every push to main, release or version-sync: both need it (the sync
-    # push's own run must produce the "update outdated PR branches" check
-    # for the main ruleset's expected-checks bypass). tag-push runs and PR
-    # runs skip it: a tag run's release run already covers its tagging, and
-    # a queued duplicate is a harmless redundant re-scan, not a cancel.
+    # final stage: rebase behind, conflict-free PR branches onto freshly
+    # synced main — it needs only the version job (rebasing needs final main
+    # content; waiting on e2e would leave PR branches stale for the whole
+    # release chain). Runs on every main push under !cancelled(), producing
+    # the check the main ruleset's expected-checks bypass expects; tag-push
+    # and PR runs skip it (a release run already covers its tagging).
     name: update outdated PR branches
     needs: [version]
     if: >-

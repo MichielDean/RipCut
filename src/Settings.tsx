@@ -22,14 +22,12 @@ export type {
 export { FIELD_PATCH_TAGS } from "./settingsFields";
 
 
-// The three hotkey rows differ only in label and settings field.
 const HOTKEY_ROWS: Array<[string, "hotkey" | "hotkey_prev" | "hotkey_next"]> = [
   ["Paste hotkey", "hotkey"],
   ["Walk-back hotkey", "hotkey_prev"],
   ["Walk-forward hotkey", "hotkey_next"],
 ];
 
-// The two toggle rows differ only in settings field and label.
 const CHECK_ROWS: Array<["start_minimized" | "move_pasted_to_top", string]> = [
   ["start_minimized", "Start minimized (bezel hidden; tray icon only)"],
   ["move_pasted_to_top", "Move pasted item to top of history"],
@@ -55,12 +53,9 @@ export function textToExclusions(text: string): ExclusionRuleInput[] {
     .map((line) => {
       // The scope delimiter requires whitespace on BOTH sides of the pipe:
       // `pattern | process`, with the pattern optional (`| 1Password`
-      // scopes every capture). A bare pipe inside the regex is never a
-      // delimiter (`ssh|scp` is alternation; `foo| 1Password` is the
-      // alternation `foo| 1Password`, not a scope). Known limit, pinned by
-      // test: a spaced alternation such as `foo | bar` is ambiguous with
-      // the scope syntax and parses as scoped — escape it by using
-      // `foo|bar` or anchoring the second branch.
+      // scopes every capture). A pipe without surrounding whitespace is
+      // regex alternation; a spaced alternation (`foo | bar`) is ambiguous
+      // and parses as scoped — escape it as `foo|bar` (pinned by test).
       const scoped = line.match(/^(.*\S)\s+\|\s+(\S+)$/);
       if (scoped) {
         return { pattern: scoped[1].trim(), process: scoped[2] };
@@ -119,8 +114,8 @@ export default function SettingsPage() {
     };
   }, []);
   // last committed history depth: the blur commit protocol (commitNumber)
-  // restores this when the field is left unusable, rather than committing
-  // a value that would silently wipe history
+  // restores this in an unusable field, rather than committing a value that
+  // would silently wipe history
   const historyCommitted = useRef(100);
 
   useEffect(() => {
@@ -169,9 +164,7 @@ export default function SettingsPage() {
 
   useEffect(() => {
     // The listen-like cancelled flag mirrors the sibling mount effects: a
-    // promise resolving after unmount must not touch a disposed component
-    // (React shrugs today; the pattern keeps every effect on this page
-    // uniform).
+    // promise resolving after unmount must not touch a disposed component.
     let cancelled = false;
     invoke<string>(commands.appVersion)
       .then((v) => {
@@ -207,14 +200,11 @@ export default function SettingsPage() {
       }
     });
 
-  // One field applies when its value is complete: the change is all-or-
-  // nothing on the backend (validate, effect, persist, publish), and the
-  // error surfaces in the status line while the visible value snaps back
-  // by re-fetching — nothing went live, so the UI must not keep it. The
-  // exclusions text the user is editing survives snap-back so they can
-  // fix the flagged pattern against the last-applied rules. How the applied
-  // value folds into the draft is the registry's rule (settingsFields.ts),
-  // not this page's.
+  // The backend patch is all-or-nothing, so a failed apply must leave the UI
+  // holding nothing that never went live: mergeApplied re-fetches the value
+  // back, while the exclusions text survives so the user can fix the flagged
+  // pattern against the last-applied rules. How the applied value folds into
+  // the draft is the registry's rule (settingsFields.ts), not this page's.
   const applyField = async (field: FieldPatchTag, value: FieldValue) => {
     try {
       const updated = await invoke<SettingsSnapshot>(commands.updateSettings, {
@@ -266,13 +256,11 @@ export default function SettingsPage() {
         History depth
         <input
           type="number"
-          // The input value falls back to empty while the field is cleared
-          // mid-edit (a NaN draft). The draft keeps the last committed
-          // value while the user edits: a controlled guard that rejects
+          // The input falls back to empty while the field is cleared
+          // mid-edit (a NaN draft): a controlled guard that rejects
           // out-of-range keystrokes deadlocks typing (the React restore
-          // collapses the selection). The blur protocol in
-          // commitNumber decides what commits; the backend is the sole
-          // range authority.
+          // collapses the selection). commitNumber decides what commits;
+          // the backend is the sole range authority.
           value={draft.history_limit || ""}
           onChange={(e) => {
             const n = Number(e.target.value);
