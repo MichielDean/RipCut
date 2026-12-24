@@ -39,7 +39,12 @@ fn activate_app() {
     if let Some(mtm) = MainThreadMarker::new() {
         let app = NSApplication::sharedApplication(mtm);
         if !app.isActive() {
-            app.activate();
+            // deprecated but the only form that takes focus from a CI
+            // runner session: zero-arg activate() is silently ignored for
+            // background apps, and without the app being active its
+            // windows never receive keyboard delivery (three CI runs)
+            #[allow(deprecated)]
+            app.activateIgnoringOtherApps(true);
         }
     }
 }
