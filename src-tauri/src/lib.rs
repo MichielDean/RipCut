@@ -598,7 +598,7 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
     // field like any other (see the window geometry section of GLOSSARY.md).
     if let Some(window) = app.get_webview_window("settings") {
         hide_on_close(&window);
-        attach_window_geometry(app, &window);
+        geometry::attach_real(&app.handle().clone(), &window);
     }
 
     #[cfg(target_os = "macos")]
@@ -657,112 +657,6 @@ fn disable_bezel_keyboard_focus(window: &tauri::WebviewWindow<tauri::Wry>) {
 }
 #[cfg(not(target_os = "linux"))]
 fn disable_bezel_keyboard_focus(_window: &tauri::WebviewWindow<tauri::Wry>) {}
-
-/// How long after the last resize event the settled size applies to the
-/// settings store. A drag bursts hundreds of events; one burst is one write.
-const WINDOW_SIZE_SETTLE_MS: u64 = 500;
-
-/// The settings window's remembered size, as one settings field.
-///
-/// Restore runs at the window's build: the stored size (already clamped on
-/// its last apply) goes back on before the user ever sees the window. A
-/// legacy below-min value is healed by one clamped apply, so the file
-/// rewrites valid instead of surfacing the bad size forever.
-///
-/// Persist runs live: the window's resize events feed a worker that keeps
-/// only the settled size (a quiet WINDOW_SIZE_SETTLE_MS) and applies it as
-/// one `FieldPatch::WindowSize` — the size is a settings value like any
-/// other, written as the user sizes the window. The restore's own resize
-/// echoes past a guard: a settled size equal to the live value applies
-/// nothing, since there is nothing new to commit.
-fn attach_window_geometry(app: &tauri::App, window: &tauri::WebviewWindow<tauri::Wry>) {
-    let cell: tauri::State<settings::SettingsCell> = app.state();
-    let stored = cell.with(|s| s.window_size);
-    let stored_text = format!("{stored:?}");
-
-    // Restore (and self-heal a legacy below-min value in the same step):
-    // the clamped size is exactly what the seam validates, so a value the
-    // file carries below the minimum is applied once and rewritten valid.
-    if let Some(healed) = geometry::restore(stored, |(w, h)| {
-        let result = window
-            .set_size(tauri::LogicalSize::new(w as f64, h as f64))
-            .map_err(|_| ());
-        if result.is_err() {
-            // surface instead of silently reopening at the config default
-            // forever: warn and leave the stored value for the next
-            // launch's retry (the heal commit below still applies)
-            log::warn!("failed to restore settings window size {stored_text}");
-        }
-        result
-    }) {
-        let path = settings::settings_path(app.handle());
-        let mut effects = settings::NoEffects;
-        let _ = settings::apply(
-            &cell,
-            &app.state::<settings::RulesCell>(),
-            path.as_ref(),
-            settings::FieldPatch::WindowSize(healed),
-            &mut effects,
-        );
-    }
-
-    // Settle-apply: the resize burst feeds a channel; a worker keeps the
-    // latest physical size and applies it converted to logical pixels once
-    // the burst has been quiet for WINDOW_SIZE_SETTLE_MS.
-    let (tx, rx) = std::sync::mpsc::channel::<(u32, u32)>();
-    let win_for_worker = window.clone();
-    std::thread::spawn(move || {
-        let mut latest = match rx.recv() {
-            Ok(size) => size,
-            Err(_) => return,
-        };
-        loop {
-            match rx.recv_timeout(std::time::Duration::from_millis(WINDOW_SIZE_SETTLE_MS)) {
-                Ok(size) => latest = size,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    apply_window_size(&win_for_worker, latest);
-                    match rx.recv() {
-                        Ok(size) => latest = size,
-                        Err(_) => return,
-                    }
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-        }
-    });
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::Resized(size) = event {
-            let _ = tx.send((size.width, size.height));
-        }
-    });
-}
-
-/// One settled resize burst: convert to logical pixels and apply, unless
-/// the live value already equals it (the restore's own echo arrives here
-/// too, and committing an unchanged value is nothing worth a write).
-fn apply_window_size(window: &tauri::WebviewWindow<tauri::Wry>, physical: (u32, u32)) {
-    let app = window.app_handle();
-    let cell: tauri::State<settings::SettingsCell> = app.state();
-    let scale = match window.scale_factor() {
-        Ok(scale) => scale,
-        Err(_) => return,
-    };
-    let Some(size) = geometry::settled(cell.with(|s| s.window_size), scale, physical) else {
-        return;
-    };
-    let path = settings::settings_path(app);
-    let mut effects = settings::NoEffects;
-    if let Err(error) = settings::apply(
-        &cell,
-        &app.state::<settings::RulesCell>(),
-        path.as_ref(),
-        settings::FieldPatch::WindowSize(size),
-        &mut effects,
-    ) {
-        // a persist failure surfaces in the log; the next drag retries it
-        log::warn!("applying window size {:?}: {}", size, error);
-    }
-}
 
 pub fn run() {
     install_panic_logging(); // Accessibility helper: report trust for THIS binary and exit.
