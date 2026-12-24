@@ -1,5 +1,5 @@
-# Reusable: rust tests + selftest (ubuntu job) and frontend tests
-# (parallel ubuntu job). Called by pipeline.yml.
+# Reusable: the "test" caller split into two parallel ubuntu jobs —
+# rust tests + selftest, and frontend tests. Called by pipeline.yml.
 name: test (reusable)
 
 on:
@@ -12,7 +12,7 @@ on:
 
 jobs:
   test:
-    name: rust tests + selftest
+    name: rust tests
     timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
@@ -54,9 +54,9 @@ jobs:
   frontend:
     # split from the old combined test job: npm ci + vitest run in their
     # own ubuntu job, started at the same time as the rust job. the
-    # check context "rust tests + selftest / frontend tests" is in the
-    # main ruleset alongside the original context (unchanged), so no
-    # required check disappears.
+    # check context "test / frontend tests" is in the
+    # main ruleset alongside "test / rust tests", so no required check
+    # disappears.
     name: frontend tests
     timeout-minutes: 10
     runs-on: ubuntu-latest
