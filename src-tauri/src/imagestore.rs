@@ -108,7 +108,7 @@ impl ImageCache {
 
     /// Delete candidate files that the referenced set (file names, from both
     /// stores) does not name. A `None` referenced set deletes every candidate.
-    pub fn release<I>(&self, candidates: I, referenced: Option<&HashSet<String>>)
+    fn release<I>(&self, candidates: I, referenced: Option<&HashSet<String>>)
     where
         I: IntoIterator,
         I::Item: AsRef<str>,
@@ -127,7 +127,7 @@ impl ImageCache {
 
     /// Sweep the cache directory: PNG (and leftover `.part`) files that no
     /// store references (referenced file names) are removed.
-    pub fn prune(&self, referenced: &HashSet<String>) {
+    fn prune(&self, referenced: &HashSet<String>) {
         let Some(dir) = self.dir_of() else {
             return;
         };
@@ -182,6 +182,10 @@ impl crate::state::AppState {
         })
     }
 
+    /// The GC face the mutation step calls (commit_mutation, once per
+    /// mutation): the evicted files are deleted against the live reference
+    /// set. The reference walk, the release decision and the file deletion
+    /// stay inside this module.
     pub(crate) fn delete_unreferenced_images(&self, candidates: Vec<String>) {
         if candidates.is_empty() {
             return;
@@ -192,10 +196,10 @@ impl crate::state::AppState {
 
     /// The image files both stores name: the reference set the cache GCs against.
     fn referenced_image_files(&self) -> HashSet<String> {
-        crate::state::lock(&self.history)
+        crate::sync::lock(&self.history)
             .items
             .iter()
-            .chain(crate::state::lock(&self.favorites).items.iter())
+            .chain(crate::sync::lock(&self.favorites).items.iter())
             .filter_map(|i| match &i.kind {
                 ItemKind::Image { file, .. } => Some(file.clone()),
                 ItemKind::Text => None,
@@ -203,10 +207,14 @@ impl crate::state::AppState {
             .collect()
     }
 
-    /// At startup, remove PNG (and leftover `.part`) files that no store
-    /// references — e.g. images whose entries were lost, or interrupted
-    /// captures. Content-hash addressing means a file is deleted only when
-    /// neither history nor favorites references it.
+    /// The GC face the store-load path calls (once per load): orphaned
+    /// cache files — entries lost, or interrupted captures — are removed.
+    /// Content-hash addressing means a file is deleted only when neither
+    /// history nor favorites references it; the loaded reference set is
+    /// what the sweep sees. The load path only reaches this face after
+    /// reading from a real store — an unavailable (shots-mode) handle
+    /// skips the sweep so an empty reference set never deletes cached
+    /// files their still-referenced entries keep alive.
     pub(crate) fn prune_images(&self) {
         let referenced = self.referenced_image_files();
         self.images.prune(&referenced);

@@ -698,7 +698,7 @@ mod tests {
     fn excluded_process_skips_image_capture() {
         let dir = testutil::temp_dir("exclimg");
         let state = state();
-        state.configure(crate::state::testutil::images(&dir));
+        state.open(crate::state::testutil::images(&dir));
         let rules = rules_with(crate::exclusions::default_rules());
         let mut watcher =
             Watcher::new(MockClip::text(vec![Err("image only".into())]).with_process("KeePassXC"));
@@ -829,7 +829,7 @@ mod tests {
     fn image_capture_path_is_unchanged_by_html_reads() {
         let dir = testutil::temp_dir("html");
         let state = state();
-        state.configure(crate::state::testutil::images(&dir));
+        state.open(crate::state::testutil::images(&dir));
         let mut watcher =
             Watcher::new(MockClip::text(vec![Err("image only".into())]).with_raw(None));
         watcher
@@ -892,7 +892,7 @@ mod tests {
     fn image_capture_then_push_writes_the_png_into_history() {
         let dir = testutil::temp_dir("imghist");
         let state = state();
-        state.configure(crate::state::testutil::images(&dir));
+        state.open(crate::state::testutil::images(&dir));
         let mut watcher =
             Watcher::new(MockClip::text(vec![Err("image only".into())]).with_raw(None));
         watcher

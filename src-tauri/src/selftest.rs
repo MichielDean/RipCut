@@ -166,7 +166,7 @@ pub fn run_selftest() -> i32 {
         let _ = std::fs::remove_dir_all(&save_dir);
         std::fs::create_dir_all(&save_dir).unwrap();
         let flow = AppState::with_limits(50);
-        flow.configure(crate::state::AppStatePaths {
+        flow.open(crate::state::AppStatePaths {
             save_dir: Some(save_dir.clone()),
             ..Default::default()
         });
@@ -341,7 +341,7 @@ pub fn run_selftest() -> i32 {
         let key = crate::storefile::FakeKey::derived_from("ripcut-selftest");
 
         let store_state = AppState::with_limits(50);
-        store_state.configure(crate::state::AppStatePaths {
+        store_state.open(crate::state::AppStatePaths {
             store_file: Some(crate::storefile::StoreFile::new(
                 path.clone(),
                 crate::storefile::FakeKey::with(key),
@@ -362,14 +362,13 @@ pub fn run_selftest() -> i32 {
         );
 
         let restored = AppState::with_limits(50);
-        restored.configure(crate::state::AppStatePaths {
+        restored.open(crate::state::AppStatePaths {
             store_file: Some(crate::storefile::StoreFile::new(
                 path.clone(),
                 crate::storefile::FakeKey::with(key),
             )),
             ..Default::default()
         });
-        restored.load_persisted();
         check!(
             "encrypted store restores after restart",
             restored
@@ -389,14 +388,13 @@ pub fn run_selftest() -> i32 {
         // corrupted store: fresh start with a notice, previous bytes kept
         std::fs::write(&path, r#"{"v":1,"enc":"aes-256-gcm","data":"AAAA"}"#).unwrap();
         let corrupt_state = AppState::with_limits(50);
-        corrupt_state.configure(crate::state::AppStatePaths {
+        corrupt_state.open(crate::state::AppStatePaths {
             store_file: Some(crate::storefile::StoreFile::new(
                 path.clone(),
                 crate::storefile::FakeKey::with(key),
             )),
             ..Default::default()
         });
-        corrupt_state.load_persisted();
         check!(
             "corrupted store starts fresh with a notice",
             corrupt_state

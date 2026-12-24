@@ -29,7 +29,7 @@ where
 {
     let actions = {
         let router = app.state::<crate::RouterCell>();
-        let mut core = crate::state::lock(&router.0);
+        let mut core = crate::sync::lock(&router.0);
         route(&mut core)
     };
     // Execute with the core lock released: the executor touches the window
@@ -159,9 +159,9 @@ fn hide_main_window(app: &tauri::AppHandle<tauri::Wry>) {
 /// (ADR 0001) holds regardless of origin: chord release, webview Enter,
 /// or the e2e release dispatch.
 pub(crate) fn request_paste(app: &tauri::AppHandle<tauri::Wry>) {
-    crate::state::lock(&app.state::<crate::RouterCell>().0).disarm();
+    crate::sync::lock(&app.state::<crate::RouterCell>().0).disarm();
     let paste_tx = app.state::<crate::PasteTx>().0.clone();
-    let tx = crate::state::lock(&paste_tx).clone();
+    let tx = crate::sync::lock(&paste_tx).clone();
     match tx {
         Some(tx) => {
             let _ = tx.send(());
@@ -341,7 +341,7 @@ mod save_composed_tests {
         let dir = testutil::temp_dir("execsave");
         for (with_shift, remaining) in [(true, 1usize), (false, 2usize)] {
             let s = AppState::with_limits(5);
-            s.configure(testutil::save(&dir));
+            s.open(testutil::save(&dir));
             assert!(s.push_history("kept".into()));
             assert!(s.push_history("saved body".into()));
             let path = save_composed(&s, with_shift);
