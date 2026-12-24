@@ -97,6 +97,7 @@ export default function SettingsPage() {
   // update-status, and `active` holds this page's button off while a
   // tray-started check or install is running so the two can't double-run.
   const [trayUpdateRunning, setTrayUpdateRunning] = useState(false);
+  const [appVersion, setAppVersion] = useState("");
   useEffect(() => {
     // The listen() promise can resolve after unmount, so its off-handle
     // would land in a disposed array; a cancelled flag invokes it the
@@ -165,6 +166,12 @@ export default function SettingsPage() {
         setStatus(`launch-at-login change failed: ${String(error)}`);
       }
     });
+
+  useEffect(() => {
+    invoke<string>(commands.appVersion)
+      .then(setAppVersion)
+      .catch(() => {});
+  }, []);
 
   const checkUpdate = () =>
     runUpdate(async () => {
@@ -341,7 +348,10 @@ export default function SettingsPage() {
 
       </div>
       <div className="actions">
-        <button disabled={updateInFlight || trayUpdateRunning} onClick={checkUpdate}>Check for updates</button>
+        <div className="actions-row">
+          {appVersion && <span className="version">RipCut v{appVersion}</span>}
+          <button disabled={updateInFlight || trayUpdateRunning} onClick={checkUpdate}>Check for updates</button>
+        </div>
         {updateStatus && <div className="status">{updateStatus}</div>}
         {status && <div className="status">{status}</div>}
       </div>

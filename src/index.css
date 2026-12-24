@@ -385,6 +385,17 @@ body.win {
   gap: 12px;
 }
 
+.settings .actions-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.settings .actions .version {
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
 .settings .actions button {
   background: var(--accent-strong);
   color: var(--panel);
