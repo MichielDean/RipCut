@@ -448,13 +448,15 @@ async function accessibilityDiag() {
 }
 
 const seChord = {
-  // the chord-dressed bezel key beats for the full chain: the bezel owns
-  // focus on macOS, so System Events keystrokes reach its handlers
+  // the chord opens via the registered hotkey (cgevent); bezel keys then
+  // arrive bare through System Events — the router's walk/step keys are
+  // BARE key presses when the bezel holds focus (command-dressed keys
+  // hit Command+Right etc., which is not the route)
   open: async () => fast(['chord', 'tap', 'v']),
-  stepRight: async () => { await seKey('key down command'); await seTap('right', 'command down'); await seKey('key up command'); },
+  stepRight: async () => seTap('right'),
   enter: async () => seTap('enter'),
   tab: async () => seTap('tab', 'command down'),
-  digit: async (d) => seTap(String(d), 'command down'),
+  digit: async (d) => seTap(String(d)),
   space: async () => seTap('space'),
   type: (text) => seType(text),
   esc: async () => seTap('esc'),

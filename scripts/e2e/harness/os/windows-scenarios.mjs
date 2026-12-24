@@ -227,9 +227,9 @@ async function dedupeCap(ctx) {
 async function imageCapture(ctx) {
   const { clipWritePng, store } = ctx.os;
   const png = makeMinimalRedPng(path.join(ctx.workDir, 'cap-red.png'));
-  const wrote = await clipWritePng(png);
-  if (!wrote) {
-    ctx.record('image-capture', 'fail', 'clipboard image write failed after 4 STA attempts');
+  const err = await clipWritePng(png);
+  if (err) {
+    ctx.record('image-capture', 'fail', `clipboard image write failed after 4 STA attempts: ${err}`);
     return false;
   }
   const ok = await pollUntil(() => {

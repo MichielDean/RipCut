@@ -109,7 +109,7 @@ const clipWrite = async (text) => {
 
 const clipWritePng = async (pngPath) => {
   const r = await beatSend(`clipimg ${pngPath}`);
-  return r.ok;
+  return r.ok ? '' : r.error;
 };
 
 const clipRead = async () => {
