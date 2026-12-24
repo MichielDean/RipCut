@@ -2,17 +2,10 @@
 //! right now". Registration policy lives here — the os_registered filter,
 //! the one make-the-OS-match implementation, suspension, and the
 //! Wayland-portal and Windows injection-window platform facts — behind a
-//! three-operation interface: match, suspend, resume.
-//!
-//! One owner, one implementation: lib.rs's startup call, the
-//! settings-patch effect, the recording suspend/resume, and the paste
-//! injection window all reach the OS through the same
-//! make-the-OS-match path, so a registration-policy change is made once
-//! and observed everywhere.
-//!
-//! The OS-facing surface is the [`ShortcutAdapter`] seam: the Tauri
-//! adapter in production, an in-memory adapter in tests, so registration
-//! ordering and failure handling are testable without a running app.
+//! three-operation interface: match, suspend, resume. The OS-facing
+//! surface is the [`ShortcutAdapter`] seam: the Tauri adapter in
+//! production, an in-memory adapter in tests, so registration ordering
+//! and failure handling are testable without a running app.
 
 use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::Shortcut as PluginShortcut;
@@ -21,9 +14,7 @@ use crate::keyrouter;
 use crate::platform;
 use crate::settings::{self, HotkeySet, SettingsCell};
 
-// ————————————————————————————————————————————————————————————
 // The OS seam: what "make the OS match" needs, nothing more.
-// ————————————————————————————————————————————————————————————
 
 /// The OS-facing shortcuts surface: one unregister and one register. The
 /// Tauri adapter satisfies it in production; tests record calls through
@@ -64,9 +55,7 @@ impl ShortcutAdapter for TauriShortcuts<'_> {
     }
 }
 
-// ————————————————————————————————————————————————————————————
 // The interface: match / suspend / resume.
-// ————————————————————————————————————————————————————————————
 
 /// Which shortcuts the OS should hold: only roles with an OS registration
 /// (see Role::os_registered — on Windows the walk roles stay unregistered
@@ -227,10 +216,9 @@ pub fn install(
 /// The injected Ctrl+V supplies the hotkey's own key (V), so when the
 /// chord modifiers are still held (a user pasting by Enter before
 /// releasing the chord, or the e2e self-paste-guard scenario) the OS
-/// hotkey fires on our own injection: the bezel re-opens and re-arms,
-/// and the injected Ctrl-up then falls through as a chord release into a
-/// second paste — measured at one paste per ~112 ms (run 50243132653
-/// bridge log). The window suspends through the same `suspend` the
+/// hotkey fires on our own injection: the bezel re-opens and re-arms, and
+/// the injected Ctrl-up then falls through as a chord release into a
+/// second paste. The window suspends through the same `suspend` the
 /// settings UI uses and resumes leniently, so a bad description in the
 /// live settings degrades to "one chord missing" instead of repeating
 /// the strict failure after every paste.

@@ -1,7 +1,7 @@
 // The field-commit registry's own tests: the per-field merge rules and the
-// number field's blur commit protocol live here instead of inside the page
-// component, so the #116 bug class (a cleared depth field committing 0 and
-// clamping to 1 server-side) is a table assertion, not a render test.
+// number field's blur commit protocol live here as table assertions —
+// the bug class they pin is a cleared depth field committing 0 and
+// clamping to 1 server-side.
 import { describe, expect, it } from "vitest";
 import { commitNumber, mergeApplied } from "./settingsFields";
 
@@ -57,8 +57,8 @@ describe("commitNumber", () => {
   });
 
   it("a cleared field restores the committed value and sends nothing", () => {
-    // the backend-side clamp 0→1 would silently wipe history (#116); the
-    // restore never reaches the backend, so there is nothing to clamp
+    // the backend-side clamp 0→1 would silently wipe history; the restore
+    // never reaches the backend, so there is nothing to clamp
     expect(commitNumber("", 100)).toEqual({ draft: 100, value: null });
     expect(commitNumber("   ", 100)).toEqual({ draft: 100, value: null });
   });
@@ -70,7 +70,7 @@ describe("commitNumber", () => {
 
   it("out-of-range numbers commit: the backend is the range authority", () => {
     // 1 and 5000 are the backend's call to accept, clamp, or reject —
-    // the UI clamping to its own second range is what #116 made lethal
+    // a second UI-side range is what makes the cleared-field bug lethal
     expect(commitNumber("5000", 100)).toEqual({ draft: 5000, value: 5000 });
     expect(commitNumber("1", 100)).toEqual({ draft: 1, value: 1 });
   });

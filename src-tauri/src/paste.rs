@@ -215,9 +215,8 @@ fn inject_paste(app: &tauri::AppHandle<tauri::Wry>) -> bool {
     #[cfg(target_os = "macos")]
     {
         use std::sync::mpsc;
-        // who holds keyboard focus at paste time — the artifact
-        // must answer this without guessing (run 50133346494:
-        // paste Ok yet readback empty)
+        // who holds keyboard focus at paste time — the paste
+        // must be addressed without guessing
         let pre_focus = crate::capture::frontmost_process();
         crate::diag::app_log(app, &format!("bridge: focus before paste: {:?}", pre_focus));
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
@@ -266,14 +265,11 @@ fn inject_paste(app: &tauri::AppHandle<tauri::Wry>) -> bool {
 #[cfg(target_os = "macos")]
 fn simulate_paste() -> Result<(), String> {
     // The paste goes to whatever app the window server hands
-    // focus to after the app hides itself -- no remembered snapshot: on CI
+    // focus to after the app hides itself — no remembered snapshot: on CI
     // runners an invisible session re-activates itself every few hundred
-    // ms, and racing a snapshot against it flips the paste address
-    // non-deterministically (four e2e artifacts). Let the handoff settle;
-    // deliver into the app that ACTUALLY holds focus.
+    // ms, so racing a snapshot against it flips the paste address.
     // window.hide() only orders the window out; macOS keeps the app
-    // active (frontmost sat on ripcut through whole pastes in the
-    // artifacts), so hide the whole application.
+    // active, so hide the whole application.
     unsafe {
         use objc2::MainThreadMarker;
         // the paste hop is already on the main thread (paste.rs bridge)
@@ -282,8 +278,7 @@ fn simulate_paste() -> Result<(), String> {
     }
     // Deterministic focus handoff: wait (bounded) until this process is
     // no longer the frontmost application, then send Cmd+V into the app
-    // that holds focus -- targeted, exactly like the proven osascript
-    // dispatch. Each cycle consults the pure handoff decision in
+    // that holds focus. Each cycle consults the pure handoff decision in
     // pasteplan (still-frontmost waits, a settled holder names the
     // paste address, a blip the mirror re-asserts keeps waiting).
     use objc2_app_kit::NSWorkspace;

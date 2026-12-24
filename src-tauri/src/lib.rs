@@ -688,9 +688,8 @@ pub fn run() {
     // Single instance: one app process owns clipboard duty and the
     // chords. A second launch exits immediately with a diagnostic line
     // in the shared debug log instead of double-capturing and fighting
-    // over the global shortcuts — the exact symptom the live box showed
-    // when two instances raced after an update. The shots/e2e runners
-    // start instances sequentially, so the guard never starves them.
+    // over the global shortcuts. The shots/e2e runners start instances
+    // sequentially, so the guard never starves them.
     acquire_instance_guard();
     // Keyboard hook installs before Tauri machinery. Daemon mode (default):
     // a helper process owns the WH_KEYBOARD_LL hook and streams events to

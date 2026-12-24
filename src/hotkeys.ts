@@ -1,8 +1,4 @@
-/**
- * Keyboard-event → hotkey-string mapping used by the press-to-record
- * control. Extracted as pure functions so recording behavior is unit
- * testable without a DOM.
- */
+// Pure keyboard-event → hotkey-string mapping for the press-to-record control.
 
 /** Modifier flags in the canonical combo order RipCut displays. */
 export function stagedModifiers(event: KeyboardEvent): string[] {

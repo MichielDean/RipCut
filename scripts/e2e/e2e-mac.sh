@@ -121,7 +121,6 @@ tcc_grant() { # tcc_grant <db-path> <service> <client> [indirect-bundle]
 # ax probe: a System Events round-trip only succeeds once the
 # kTCCServiceAccessibility grant for /usr/bin/osascript is live in tccd;
 # a fresh insert can take tens of seconds to take effect on runner images
-# (seen in CI: every osascript returned -25211 for ~50s after the insert)
 ax_ready() { osascript -e 'tell application "System Events" to get name of first application process' >/dev/null 2>&1; }
 
 provision_tcc() {
@@ -136,7 +135,7 @@ provision_tcc() {
   tcc_grant "$userdb" kTCCServiceAppleEvents /usr/bin/osascript "com.apple.textedit"
   # the app's own paste speak: osascript (run by the app) -> System Events
   # -> keystroke into the target process; without this row the paste falls
-  # back to raw CGEvents, which verified dead in the e2e artifacts
+  # back to raw CGEvents, which do not deliver
   tcc_grant "$userdb" kTCCServiceAppleEvents "$APP" "com.apple.systemevents"
   # The macOS pasteboard privacy gate ("Paste from Other Apps"): best-effort
   # grant; if the service name differs on newer images, capture will fail
@@ -384,9 +383,9 @@ start_target() {
     return 1
   fi
   # the window-existence check rides on System Events, whose accessibility
-  # grant comes live on its own clock on runner images (CI log: every
-  # osascript returned -25211 for ~50s) — poll it with a generous deadline
-  # and keep going on buffer readiness when it stays unavailable
+  # grant comes live on its own clock on runner images — poll it with a
+  # generous deadline and keep going on buffer readiness when it stays
+  # unavailable
   local ok="" i
   for i in {1..120}; do
     ok="$(osascript -e 'tell application "System Events" to exists (windows of (every process whose name contains "ython") whose name is "RipCutTarget")' 2>>"$WORK/target.log")" || ok=""
@@ -403,15 +402,11 @@ start_target() {
 }
 
 focus_target() {
-  # verify-and-retry: a silent `set frontmost` failure pasted a full
-  # scenario into the wrong app (run 50168347711: focus after paste was
-  # "Terminal"). The target is only settled when System Events names it
-  # frontmost.
-  # The accessibility grant goes live on its own clock (CI run
-  # 50895642508: the window-existence poll confirmed the target a second
-  # before the frontmost reads still returned empty), so this poll runs
-  # a generous deadline and re-grants when reads come back denied,
-  # matching provision_tcc's retry discipline.
+  # verify-and-retry, matching provision_tcc's retry discipline: a silent
+  # `set frontmost` failure pastes into the wrong app, and the grant comes
+  # live on its own clock, so this poll runs a generous deadline and
+  # re-grants when reads come back denied. The target is only settled when
+  # System Events names it frontmost.
   local fn="" i
   sudo -v || { echo "e2e-mac: warn: sudo unavailable; focus re-grants skipped" >&2; }
   for i in {1..120}; do
@@ -649,9 +644,6 @@ scenario_round_trip() {
   # settle the capture before opening the bezel: a fresh capture event near
   # the chord is the one difference from the passing walk scenario
   wait_front_text "e2e-pre-trip-$TS" 15 || true
-  # the capture is confirmed by the wait above — no settle-timer here; a
-  # fresh capture event near the chord is the one difference from the
-  # passing walk scenario
   local expected_text
   expected_text="$(store_items_json | python3 -c '
 import json, sys
@@ -785,9 +777,8 @@ if len(h) > 2 and isinstance(h[2], str): print(h[2])' 2>/dev/null)"
   [[ -z "$expected_text" ]] || wait_target_text "$expected_text" 10
   # the app's documented self-paste guard window must be observed fully
   # before the capture assertion is read — an absence cannot be waited
-  # "into", so this is a watching poll: any recapture flips the store front
-  # and the final assertions fail from the flip itself; the loop exits as
-  # soon as a flip is seen, otherwise it covers guard window (1.5s) + slack
+  # "into", so this is a watching poll: the loop exits as soon as a
+  # recapture flips the store front (which then fails the final assertions)
   local obs front0
   front0="$(store_front_text)"
   for obs in 1 2 3 4 5 6 7 8; do
@@ -846,9 +837,9 @@ start_app
 # verifiably drives on virtualized runners -- capture, bezel-open (via the
 # registered hotkey), dedupe and image. The four keyboard-stepping
 # scenarios need event delivery the runners do not provide (CGEventTaps
-# see no synthetic events on macOS 27.x runner images -- proven across six
-# instrumented runs) and run only in full mode (workflow_dispatch,
-# E2E_MODE=full), on real Macs where hardware-like flow works.
+# see no synthetic events on macOS 27.x runner images) and run only in
+# full mode (workflow_dispatch, E2E_MODE=full), on real Macs where
+# hardware-like flow works.
 MODE="${E2E_MODE:-core}"
 want() {
   [[ "$MODE" == full ]] && return 0

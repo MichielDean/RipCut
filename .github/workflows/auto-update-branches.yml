@@ -25,12 +25,10 @@ permissions:
 
 concurrency:
   group: auto-update-branches-${{ github.ref }}
-  # sequential, not latest-only: a supersedee already skipped or updated
-  # half the PR set is a safe redundant re-scan, so the runs just queue;
-  # cancelling the earlier one risks losing its half-done pass while the
-  # newer one hits mergeStateStatus UNKNOWN on freshly-invalidated
-  # mergeability and skips too (both green, branches still stale —
-  # 2026-12-23 review finding). a queued duplicate is the cheap outcome.
+  # sequential, not latest-only: a supersedee already skipped or half-updated
+  # the PR set is a safe redundant re-scan, so the runs just queue; cancelling
+  # it risks losing its half-done pass while the newer one can hit UNKNOWN
+  # mergeability and skip too (both green, branches still stale)
   cancel-in-progress: false
 
 jobs:
@@ -48,23 +46,20 @@ jobs:
           # as "app/dependabot" while single-PR reads say "dependabot[bot]",
           # so match on the substring; over-fetch before filtering then cap
           # at 25 so dependabot PRs never evict real ones from the window
-          # only update PRs with auto-merge enabled: that flag is the free
-          # "someone wants this merged" signal, and re-running a pipeline
-          # for an abandoned PR keeps zombie CI current for nothing. PRs
+          # only update PRs with auto-merge enabled: re-running the pipeline
+          # for an abandoned PR keeps zombie CI current for nothing; PRs
           # without auto-merge are left to their authors
           prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --json number,author,autoMergeRequest --limit 50 --jq '[.[] | select(((.author.login // "") | ascii_downcase | test("dependabot")) | not) | select(.autoMergeRequest.enabledAt != null) | .number] | .[0:25][]' < /dev/null) || {
-            # a listing failure (401 bad secret, rate limit, outage) used to
-            # yield an empty loop and a green run that updated nothing;
-            # fail the job loudly instead
+            # a listing failure (401 bad secret, rate limit, outage) yields
+            # a green run that updated nothing; fail the job loudly instead
             echo "fatal: gh pr list failed; refusing to report success" >&2
             exit 1
           }
           for num in $prs; do
-            # mergeStateStatus is computed lazily by GitHub and can be
-            # reported as UNKNOWN right after the triggering push; poll
-            # up to ~60s until a real status lands — skipping on UNKNOWN
-            # here is a silent no-op that leaves the branch stale
-            # (2026-12-23 review finding)
+            # mergeStateStatus is computed lazily and reads UNKNOWN right
+            # after the triggering push; poll until a real status lands —
+            # skipping on UNKNOWN here is a silent no-op that leaves the
+            # branch stale
             status=""
             for _ in 1 2 3 4 5 6 7 8 9 10; do
               status=$(gh pr view "$num" --repo "$GITHUB_REPOSITORY" --json mergeStateStatus --jq .mergeStateStatus < /dev/null)

@@ -3,9 +3,8 @@
 //
 // Why a separate process: low-level hook callbacks are only delivered to
 // the message queue of the thread that installed the hook, and inside the
-// Tauri app process that queue never receives them (mechanism verified with
-// a tauri-free standalone build). This binary is the proven form: install
-// + GetMessageW pump, exactly like hookstandalone.exe.
+// Tauri app process that queue never receives them. This binary's install
+// + GetMessageW pump is the workaround.
 
 #[path = "diag.rs"]
 #[allow(unused)]

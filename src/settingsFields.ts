@@ -1,8 +1,6 @@
-// One place owns each field's commit protocol: the merge rule of an applied
-// patch into the draft, the wire tags, and the number field's blur commit.
-// The page calls this module with a field and a value; the per-field choreo-
-// graphy (which field of the response applies, which draft survives, when a
-// number restores instead of commits) never spreads into the call sites.
+// One place owns each field's commit protocol — merge rule, wire tags, and
+// the number field's blur commit — so the per-field choreography never
+// spreads into the page's call sites.
 
 export interface ExclusionRuleInput {
   pattern: string;
@@ -90,9 +88,8 @@ export function mergeApplied(
 // ("" and out-of-range keystrokes); a complete number is what commits, and
 // anything unusable restores the last committed value without reaching the
 // backend. The backend stays the sole range authority — its clamp is never
-// mirrored here, because two rule sets are what wiped history (#116): a
-// cleared field applying 0 would clamp to 1 server-side with no error to
-// snap back from. Restoring locally sends nothing.
+// mirrored here: a clamped apply without an error (a cleared field
+// applying 0) leaves nothing to snap back from.
 export function commitNumber(
   raw: string,
   committed: number,

@@ -49,9 +49,8 @@ export default function App() {
   }
 
   useEffect(() => {
-    // Focused bezel (mac): the webview owns bezel keys while
-    // focused. The frontend is a dumb transport: every recognized keypress
-    // crosses the router core via one command, so the webview path and the
+    // Focused bezel (mac): the webview owns bezel keys. Key presses cross
+    // the router core via one command, so the webview path and the
     // key-stream path stay identical by construction.
     const onKey = (e: KeyboardEvent) => {
       if (e.repeat) return;
@@ -72,15 +71,13 @@ export default function App() {
 
   useEffect(() => {
     // Rust owns bezel state; each mutation publishes a fresh snapshot on
-    // "view-updated". One emit rule on one seam — no poll, no per-path
-    // bookkeeping.
+    // "view-updated".
     const unlisteners: Array<() => void> = [];
 
     const wire = async () => {
       // Every rendered view reports itself back (render receipt for the
-      // e2e ui-renders assertion). IPC failure is swallowed here the same
-      // as everywhere: a broken chain then has NO receipts at all, which
-      // is exactly the externally observable signature the drivers poll.
+      // e2e ui-renders assertion). IPC failure is swallowed: a broken
+      // chain then has NO receipts, the signature the e2e drivers poll.
       const apply = (view: StoreView) => {
         setView(view);
         void invoke(commands.reportView, {
@@ -112,9 +109,9 @@ export default function App() {
     wire();
 
     // Accessibility first-run card: refresh once, then poll the real TCC
-    // state (reactive — the grant can land any second). A transient IPC
-    // failure keeps polling: a dead poll recreates exactly the invisible
-    // untrusted-app trap the card exists to prevent.
+    // state — the grant can land any second. A transient IPC failure keeps
+    // polling: a dead poll recreates the invisible untrusted-app trap the
+    // card exists to prevent.
     let stopped = false;
     let axTimer: number | undefined;
     const refreshAx = () => {

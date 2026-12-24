@@ -156,8 +156,7 @@ wait_view_counter() { # wait_view_counter <wanted-counter> [timeout]
 }
 
 # the built package version, for the render-receipt version check: a stale
-# cached frontend logs an old app= value — the empty-bezel false diagnosis
-# this repo once chased
+# cached frontend logs an old app= value
 expected_version() { node -e "console.log(require('$REPO_ROOT/package.json').version)"; }
 
 
@@ -392,9 +391,8 @@ scenario_capture_text() {
 }
 
 scenario_ui_renders() {
-  # The webview must have received and rendered the store state... and the
-  # receipt must carry this build's version: a stale cached frontend logs
-  # an old app= value.
+  # the receipt must carry this build's version: a stale cached frontend
+  # logs an old app= value
   local expected_len
   expected_len="$(store_len)"
   local line

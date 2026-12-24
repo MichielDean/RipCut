@@ -191,7 +191,6 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     }
 }
 
-/// What happens for each action. Deliberately thin: all state
 /// The Save action: S writes the selected entry to Desktop. Shift+S
 /// additionally removes it, through the composed state method so the
 /// saved entry and the removed entry are the same entry, and removal
@@ -467,7 +466,7 @@ pub fn report_view(
     let counter = format!("{}/{}", (selection + 1).min(items), items);
     // The app version rides on every receipt, so an e2e driver can detect
     // a stale cached frontend rendering an old bundle against a newer
-    // backend (the empty-bezel false diagnosis this repo once chased).
+    // backend.
     crate::diag::app_log(
         &app,
         &format!(
@@ -483,9 +482,9 @@ pub fn report_view(
 /// searching fact is Rust-owned state, never something the frontend sends.
 #[tauri::command]
 pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
-    // Release-build ground truth (mac e2e, Linux release-paste diagnosis):
-    // every invoked identity, so a missing bezel step is diagnosable from
-    // the artifact alone (ripcut-debug.log runs in stores.json's dir).
+    // Release-build ground truth: every invoked identity is logged, so
+    // a missing bezel step is diagnosable from ripcut-debug.log alone
+    // (it runs in stores.json's dir).
     crate::diag::app_log(
         &app,
         &format!(

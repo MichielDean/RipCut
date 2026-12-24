@@ -1,9 +1,6 @@
-//! The empty-bezel regression was twice invisible to a green build: the
-//! app shipped with zero capabilities, and every core-plugin permission
-//! the frontend needs (events, clipboard, …) silently denied — the
-//! pipeline stayed green because no test read the capability file. This
-//! guard parses the shipped capability file directly and fails on
-//! removal, rename, or permission drift.
+//! This guard parses the shipped capability file directly and fails on
+//! removal, rename, or permission drift — a green build once shipped
+//! with zero capabilities because no test read the capability file.
 
 use serde_json::Value;
 

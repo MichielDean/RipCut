@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           # mirror congestion can stretch a plain install past the job cap;
-          # retries ride out the slow minutes (seen: 906s vs the usual ~27s)
+          # retries ride out the slow minutes
           for attempt in 1 2 3; do
             sudo apt-get update -qq -o Acquire::Retries=10 && break
             echo "apt update attempt $attempt failed; retrying"
