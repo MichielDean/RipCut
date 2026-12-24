@@ -170,11 +170,11 @@ jobs:
     uses: ./.github/workflows/classify.yml
 
   test:
-    name: rust tests + selftest
+    name: test
     needs: [version, classify]
-    # always called (the ruleset requires the reusable workflow's child
-    # check runs to exist); the workflows themselves skip their jobs on a
-    # docs-only PR via the heavy input
+    # always called (the required contexts "test / rust tests" and
+    # "test / frontend tests" are in the main ruleset); the workflows
+    # themselves skip their jobs on a docs-only PR via the heavy input
     uses: ./.github/workflows/test.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
