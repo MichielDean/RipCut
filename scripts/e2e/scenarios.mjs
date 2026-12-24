@@ -27,13 +27,24 @@ const uid = () => crypto.randomBytes(4).toString('hex');
 
 // ── capture ───────────────────────────────────────────────────────────
 export async function captureText(ctx) {
-  const { clipWrite, store } = ctx.os;
+  const { clipWrite, clipRead, store } = ctx.os;
   const text = `e2e-aabb-alpha-${uid()}`;
-  clipWrite(text);
-  const ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 40_000, intervalMs: 250 });
+  // clipboard-set → store propagation has a runner-side race (windows
+  // driver: WinForms clipboard contention; linux: X selection owner hand-
+  // off) — re-seed between polls; each retry reports what actually sat in
+  // the clipboard and the store so failures stay diagnosable
+  let ok = false;
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    clipWrite(text);
+    ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 12_000, intervalMs: 250 });
+    if (ok) {
+      break;
+    }
+    console.log(`e2e: capture retry ${attempt}: clipboard held '${(clipRead() || '').slice(0, 40)}' front=${store.frontText()}`);
+  }
   ctx.record('capture-text', ok ? 'pass' : 'fail', ok
     ? `pasteboard write reached store front: ${text}`
-    : `pasteboard content never captured; front=${store.frontText()}. If the app log reports the pasteboard privacy gate, the kTCCServicePasteboard grant did not stick on this runner image.`);
+    : `pasteboard content never captured after 3 seeds; front=${store.frontText()} clipboard-held=${JSON.stringify(clipRead() || null).slice(0, 40)}`);
   if (!ok) {
     return false;
   }
