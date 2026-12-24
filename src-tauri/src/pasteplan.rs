@@ -12,7 +12,7 @@ use crate::state::HistoryItem;
 /// The closed outcome of one paste plan (GLOSSARY: paste verdict). Each
 /// verdict carries its one consequence; an un-Pasted verdict never injects
 /// a paste and never promotes an entry.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasteVerdict {
     /// The entry was written and injected into the paste address.
     Pasted,
@@ -44,10 +44,14 @@ pub enum Step {
 }
 
 /// The one plan for a single paste request: decided before any effect
-/// fires. Every paste request yields exactly one plan.
+/// fires. Every paste request yields exactly one plan. The verdict is
+/// part of the plan from the start: a plan without a write step *is* the
+/// no-selection paste, and every other plan starts provisional-Pasted
+/// until the write (and then the inject) report their outcomes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PastePlan {
     steps: Vec<Step>,
+    verdict: PasteVerdict,
 }
 
 impl PastePlan {
@@ -56,6 +60,12 @@ impl PastePlan {
     /// step when `move_to_top` is set), then clear the search — always.
     pub fn plan(selected: Option<HistoryItem>, move_to_top: bool) -> Self {
         let mut steps = vec![Step::Hide];
+        let verdict = if selected.is_some() {
+            // provisional until the write and inject steps report
+            PasteVerdict::Pasted
+        } else {
+            PasteVerdict::NoSelection
+        };
         if let Some(item) = selected {
             steps.push(Step::Write { item: item.clone() });
             steps.push(Step::Inject);
@@ -64,17 +74,23 @@ impl PastePlan {
             }
         }
         steps.push(Step::ClearSearch);
-        Self { steps }
+        Self { steps, verdict }
     }
 
     /// The plan's steps, in execution order.
     pub fn steps(&self) -> &[Step] {
         &self.steps
     }
+    /// The plan's outcome so far: no-selection plans carry theirs from
+    /// the constructor; every other plan holds its last transition.
+    fn verdict(&self) -> PasteVerdict {
+        self.verdict
+    }
 
     /// The steps after the write step: what the effects layer runs once
-    /// the write outcome is known. Empty when the plan has no write step
-    /// (the no-selection plan).
+    /// the write outcome is known. Only `after_write` reaches this, on a
+    /// plan whose Write head is consumed next; the continuation never
+    /// derives from an already-aborted plan.
     fn steps_after_write(&self) -> Vec<Step> {
         self.steps
             .iter()
@@ -84,14 +100,50 @@ impl PastePlan {
             .collect()
     }
 
-    /// The steps after the inject step (steps_after_write minus the
-    /// Inject head). Empty when the plan has no inject step.
+    /// The steps after the inject step: what the effects layer runs once
+    /// the inject outcome is known. The write step may already have been
+    /// consumed by `after_write`, so this skips from the Inject head
+    /// only.
     fn steps_after_inject(&self) -> Vec<Step> {
-        self.steps_after_write()
-            .into_iter()
+        self.steps
+            .iter()
             .skip_while(|s| !matches!(s, Step::Inject))
             .skip(1)
+            .cloned()
             .collect()
+    }
+
+    /// The plan's own transition after the clipboard write: the remaining
+    /// steps continue (an `Ok` write is only provisional Pasted — the
+    /// inject step still owns its own outcome) and the verdict records the
+    /// outcome. On any non-`Ok` outcome the remaining plan reduces to the
+    /// search clear (abort-on-unverified-write, per ADR 0003: never fire
+    /// Ctrl+V against unverified content).
+    pub fn after_write(&mut self, outcome: WriteOutcome) {
+        self.steps = match outcome {
+            WriteOutcome::Ok => self.steps_after_write(),
+            WriteOutcome::Failed => vec![Step::ClearSearch],
+            WriteOutcome::MissingAsset => vec![Step::ClearSearch],
+        };
+        self.verdict = match outcome {
+            WriteOutcome::Ok => PasteVerdict::Pasted,
+            WriteOutcome::Failed => PasteVerdict::WriteFailed,
+            WriteOutcome::MissingAsset => PasteVerdict::MissingAsset,
+        };
+    }
+
+    /// The plan's transition after the inject step: on failure the promote
+    /// step is dropped ("promote on Pasted only") and only the search clear
+    /// remains; the promote step never runs for an un-Pasted verdict.
+    pub fn after_inject(&mut self, injected: bool) {
+        self.steps = match injected {
+            true => self.steps_after_inject(),
+            false => vec![Step::ClearSearch],
+        };
+        self.verdict = match injected {
+            true => PasteVerdict::Pasted,
+            false => PasteVerdict::PasteBackUnavailable,
+        };
     }
 }
 
@@ -108,27 +160,55 @@ pub enum WriteOutcome {
     MissingAsset,
 }
 
-/// The plan's continuation after the clipboard write: the remaining steps
-/// and the verdict so far. An `Ok` write is only provisional Pasted — the
-/// inject step still owns its own outcome. On any non-`Ok` outcome the
-/// remaining plan reduces to the search clear (abort-on-unverified-write,
-/// per ADR 0003: never fire Ctrl+V against unverified content).
-pub fn after_write(plan: &PastePlan, outcome: WriteOutcome) -> (Vec<Step>, PasteVerdict) {
-    match outcome {
-        WriteOutcome::Ok => (plan.steps_after_write(), PasteVerdict::Pasted),
-        WriteOutcome::Failed => (vec![Step::ClearSearch], PasteVerdict::WriteFailed),
-        WriteOutcome::MissingAsset => (vec![Step::ClearSearch], PasteVerdict::MissingAsset),
-    }
+/// The effects layer's face, called by the plan runner: one method per
+/// effect, in the shapes the effects already report. The production
+/// adapter (paste.rs) performs the real window/clipboard/store operations;
+/// tests record calls through the same interface.
+pub trait PlanEffects {
+    /// Hides the bezel window; the runner's verdict so far rides along so
+    /// the adapter can keep its per-verdict diagnostics.
+    fn hide(&mut self, verdict: &PasteVerdict);
+    /// Writes the entry to the clipboard; the plan aborts to the search
+    /// clear on any unverified write.
+    fn write(&mut self, item: &HistoryItem) -> WriteOutcome;
+    /// Injects the paste into the app that holds focus.
+    fn inject(&mut self) -> bool;
+    /// Moves the pasted entry to the top of its store.
+    fn promote(&mut self);
 }
 
-/// The plan's continuation after the inject step: on failure the promote
-/// step is dropped ("promote on Pasted only") and only the search clear
-/// remains; the promote step never runs for an un-Pasted verdict.
-pub fn after_inject(plan: &PastePlan, injected: bool) -> (Vec<Step>, PasteVerdict) {
-    match injected {
-        true => (plan.steps_after_inject(), PasteVerdict::Pasted),
-        false => (vec![Step::ClearSearch], PasteVerdict::PasteBackUnavailable),
+/// Executes the plan's steps against the effects layer. The join — the
+/// step order, the abort rules, the verdict progression, the search clear
+/// running once after the plan — is the plan's own knowledge, not the
+/// executor's re-derivation. Returns the plan's final verdict; the caller
+/// finishes the paste (verdict reporting, the one emit rule) itself.
+pub fn run(plan: PastePlan, effects: &mut impl PlanEffects) -> PasteVerdict {
+    let mut plan = plan;
+    let mut remaining = plan.steps().to_vec();
+    while let Some((step, rest)) = remaining.split_first() {
+        remaining = match step {
+            Step::Hide => {
+                effects.hide(&plan.verdict());
+                rest.to_vec()
+            }
+            Step::Write { item } => {
+                plan.after_write(effects.write(item));
+                plan.steps.clone()
+            }
+            Step::Inject => {
+                let injected = effects.inject();
+                plan.after_inject(injected);
+                plan.steps.clone()
+            }
+            Step::Promote => {
+                effects.promote();
+                rest.to_vec()
+            }
+            // the search clear and the view emit run once, after the plan
+            Step::ClearSearch => rest.to_vec(),
+        };
     }
+    plan.verdict()
 }
 
 /// The focus-handoff decision over a probed frontmost pid: the pure core
@@ -231,44 +311,182 @@ mod tests {
     #[test]
     fn ok_write_continues_the_plan() {
         let item = text_item("hello");
-        let plan = PastePlan::plan(Some(item.clone()), true);
-        let (rest, verdict) = after_write(&plan, WriteOutcome::Ok);
-        assert_eq!(rest, vec![Step::Inject, Step::Promote, Step::ClearSearch,]);
-        assert_eq!(verdict, PasteVerdict::Pasted);
+        let mut plan = PastePlan::plan(Some(item.clone()), true);
+        plan.after_write(WriteOutcome::Ok);
+        assert_eq!(
+            plan.steps(),
+            &[Step::Inject, Step::Promote, Step::ClearSearch,]
+        );
+        assert_eq!(plan.verdict(), PasteVerdict::Pasted);
     }
 
     #[test]
     fn failed_write_aborts_to_clear_search_only() {
-        let plan = PastePlan::plan(Some(text_item("hello")), true);
-        let (rest, verdict) = after_write(&plan, WriteOutcome::Failed);
-        assert_eq!(rest, vec![Step::ClearSearch]);
-        assert_eq!(verdict, PasteVerdict::WriteFailed);
+        let mut plan = PastePlan::plan(Some(text_item("hello")), true);
+        plan.after_write(WriteOutcome::Failed);
+        assert_eq!(plan.steps(), &[Step::ClearSearch]);
+        assert_eq!(plan.verdict(), PasteVerdict::WriteFailed);
     }
 
     #[test]
     fn missing_asset_write_aborts_to_clear_search_only() {
-        let plan = PastePlan::plan(Some(text_item("hello")), true);
-        let (rest, verdict) = after_write(&plan, WriteOutcome::MissingAsset);
-        assert_eq!(rest, vec![Step::ClearSearch]);
-        assert_eq!(verdict, PasteVerdict::MissingAsset);
+        let mut plan = PastePlan::plan(Some(text_item("hello")), true);
+        plan.after_write(WriteOutcome::MissingAsset);
+        assert_eq!(plan.steps(), &[Step::ClearSearch]);
+        assert_eq!(plan.verdict(), PasteVerdict::MissingAsset);
     }
 
     #[test]
     fn failed_inject_drops_the_promote_step() {
         let item = text_item("hello");
-        let plan = PastePlan::plan(Some(item), true);
-        let (rest, verdict) = after_inject(&plan, false);
-        assert_eq!(rest, vec![Step::ClearSearch]);
-        assert_eq!(verdict, PasteVerdict::PasteBackUnavailable);
+        let mut plan = PastePlan::plan(Some(item), true);
+        plan.after_write(WriteOutcome::Ok);
+        plan.after_inject(false);
+        assert_eq!(plan.steps(), &[Step::ClearSearch]);
+        assert_eq!(plan.verdict(), PasteVerdict::PasteBackUnavailable);
     }
 
     #[test]
     fn ok_inject_keeps_the_promote_step() {
         let item = text_item("hello");
-        let plan = PastePlan::plan(Some(item.clone()), true);
-        let (rest, verdict) = after_inject(&plan, true);
-        assert_eq!(rest, vec![Step::Promote, Step::ClearSearch]);
+        let mut plan = PastePlan::plan(Some(item.clone()), true);
+        plan.after_write(WriteOutcome::Ok);
+        plan.after_inject(true);
+        assert_eq!(plan.steps(), &[Step::Promote, Step::ClearSearch]);
+        assert_eq!(plan.verdict(), PasteVerdict::Pasted);
+    }
+
+    // ——— the runner: the join, driven by a recording effects object ———
+
+    /// Records every effect call in order; injects and writes through the
+    /// configured outcomes.
+    struct RecordingEffects {
+        calls: Vec<&'static str>,
+        hides: Vec<PasteVerdict>,
+        write_outcome: WriteOutcome,
+        injected: bool,
+    }
+
+    impl RecordingEffects {
+        fn ok_write() -> Self {
+            Self {
+                calls: Vec::new(),
+                hides: Vec::new(),
+                write_outcome: WriteOutcome::Ok,
+                injected: true,
+            }
+        }
+    }
+
+    impl PlanEffects for RecordingEffects {
+        fn hide(&mut self, verdict: &PasteVerdict) {
+            self.calls.push("hide");
+            self.hides.push(*verdict);
+        }
+        fn write(&mut self, _item: &HistoryItem) -> WriteOutcome {
+            self.calls.push("write");
+            self.write_outcome.clone()
+        }
+        fn inject(&mut self) -> bool {
+            self.calls.push("inject");
+            self.injected
+        }
+        fn promote(&mut self) {
+            self.calls.push("promote");
+        }
+    }
+
+    #[test]
+    fn the_runner_drives_the_happy_path_in_plan_order() {
+        let item = text_item("hello");
+        let plan = PastePlan::plan(Some(item), true);
+        let mut effects = RecordingEffects::ok_write();
+        let verdict = run(plan, &mut effects);
         assert_eq!(verdict, PasteVerdict::Pasted);
+        assert_eq!(effects.calls, vec!["hide", "write", "inject", "promote"]);
+        assert_eq!(
+            effects.hides,
+            vec![PasteVerdict::Pasted],
+            "the hide rides the provisional verdict"
+        );
+    }
+
+    #[test]
+    fn a_failed_write_aborts_the_plan_without_injecting() {
+        let item = text_item("hello");
+        let plan = PastePlan::plan(Some(item), true);
+        let mut effects = RecordingEffects::ok_write();
+        effects.write_outcome = WriteOutcome::Failed;
+        let verdict = run(plan, &mut effects);
+        assert_eq!(verdict, PasteVerdict::WriteFailed);
+        // the inject never fires against unverified content (ADR 0003),
+        // and the abort's clear consumes the plan's own tail
+        assert_eq!(effects.calls, vec!["hide", "write"]);
+    }
+
+    #[test]
+    fn a_missing_asset_aborts_without_injecting() {
+        let item = text_item("hello");
+        let plan = PastePlan::plan(Some(item), true);
+        let mut effects = RecordingEffects::ok_write();
+        effects.write_outcome = WriteOutcome::MissingAsset;
+        let verdict = run(plan, &mut effects);
+        assert_eq!(verdict, PasteVerdict::MissingAsset);
+        assert_eq!(effects.calls, vec!["hide", "write"]);
+    }
+
+    #[test]
+    fn a_failed_inject_drops_the_promote() {
+        let item = text_item("hello");
+        let plan = PastePlan::plan(Some(item), true);
+        let mut effects = RecordingEffects::ok_write();
+        effects.injected = false;
+        let verdict = run(plan, &mut effects);
+        assert_eq!(verdict, PasteVerdict::PasteBackUnavailable);
+        assert_eq!(
+            effects.calls,
+            vec!["hide", "write", "inject"],
+            "promote dropped"
+        );
+    }
+
+    // Without the move-to-top flag the plan has no promote step at all:
+    // the join drives hide, write, inject and stops.
+    #[test]
+    fn the_promote_less_plan_never_promotes() {
+        let item = text_item("hello");
+        let plan = PastePlan::plan(Some(item), false);
+        let mut effects = RecordingEffects::ok_write();
+        let verdict = run(plan, &mut effects);
+        assert_eq!(verdict, PasteVerdict::Pasted);
+        assert_eq!(effects.calls, vec!["hide", "write", "inject"]);
+    }
+
+    #[test]
+    fn the_no_selection_plan_hides_only_and_returns_its_verdict() {
+        let plan = PastePlan::plan(None, true);
+        let mut effects = RecordingEffects::ok_write();
+        let verdict = run(plan, &mut effects);
+        assert_eq!(verdict, PasteVerdict::NoSelection);
+        assert_eq!(effects.calls, vec!["hide"]);
+        assert_eq!(
+            effects.hides,
+            vec![PasteVerdict::NoSelection],
+            "the hide rider distinguishes the no-selection branch"
+        );
+    }
+
+    #[test]
+    fn the_verdict_is_baked_into_the_constructor() {
+        assert_eq!(
+            PastePlan::plan(None, true).verdict(),
+            PasteVerdict::NoSelection
+        );
+        assert_eq!(
+            PastePlan::plan(Some(text_item("hello")), false).verdict(),
+            PasteVerdict::Pasted,
+            "provisional until the steps report"
+        );
     }
 
     #[test]
