@@ -18,6 +18,7 @@ mod axpanel;
 mod capture;
 mod clippings;
 mod diag;
+pub mod dictation;
 mod imagestore;
 #[cfg(target_os = "windows")]
 #[path = "keyhook.rs"]
@@ -195,6 +196,7 @@ fn setup_app(
     // this session (Linux Wayland fallback surfaces it in the bezel).
     let status_cell = platform::status_cell();
     app.manage(status_cell.clone());
+    app.manage(dictation::DictationState::default());
 
     // Deterministic mode check: what URL is the webview actually wired to?
     let config = app.config();
@@ -771,6 +773,8 @@ pub fn run() {
             settings::update_settings,
             settings::get_autostart,
             settings::set_autostart,
+            dictation::dictate_start,
+            dictation::dictate_stop,
             updates::check_update,
             updates::install_update,
         ])

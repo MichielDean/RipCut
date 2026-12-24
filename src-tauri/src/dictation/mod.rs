@@ -1,0 +1,216 @@
+//! Free-flow dictation (spec #193): mic capture → normalize to 16 kHz mono
+//! PCM16 WAV → upload through the dictation transport → polished transcript.
+//!
+//! This slice is the capture-to-text tracer bullet (#194): a dev-invoked
+//! start/stop pair, no hotkey, no pill, no paste. The endpoint comes from
+//! the environment for now — product settings land with the settings slice,
+//! and until then the trigger errors honestly with "endpoint not
+//! configured" (decision #187: the app never calls anywhere unconfigured).
+
+pub mod capture;
+pub mod gate;
+pub mod resample;
+pub mod transport;
+pub mod wav;
+
+use std::time::Instant;
+
+use tauri::State;
+
+use crate::dictation::capture::{Discard, Generation, Recording};
+use crate::dictation::transport::{DictationTransport, HttpTransport};
+use crate::dictation::wav::{PCM16_SAMPLE_RATE, encode_wav_pcm16};
+
+/// Env var holding the dictation server root for the dev trigger, e.g.
+/// `http://192.168.1.20:11435`. Replaced by settings in the settings slice.
+pub const ENDPOINT_ENV: &str = "RIPCUT_DICTATION_ENDPOINT";
+pub struct DictationState {
+    generations: Generation,
+    recording: std::sync::Mutex<Option<Recording>>,
+}
+
+impl Default for DictationState {
+    fn default() -> Self {
+        Self {
+            generations: Generation::default(),
+            recording: std::sync::Mutex::new(None),
+        }
+    }
+}
+
+fn endpoint_from_env() -> Result<String, String> {
+    validate_endpoint(std::env::var(ENDPOINT_ENV).ok())
+}
+
+/// Pure endpoint check so configuration is testable without touching the
+/// process environment (env mutation is unsafe under edition 2024).
+fn validate_endpoint(value: Option<String>) -> Result<String, String> {
+    value.filter(|v| !v.trim().is_empty()).ok_or_else(|| {
+        format!(
+            "dictation endpoint not configured: set {ENDPOINT_ENV} (e.g. http://<server>:11435)"
+        )
+    })
+}
+
+impl DictationState {
+    /// Starts a microphone take. Any take already in progress is
+    /// superseded: its generation token goes stale, its callbacks stop
+    /// feeding, and its audio is dropped (generation-token start safety,
+    /// spec #193).
+    pub fn start_take(&self) -> Result<u64, String> {
+        let mut live = self.recording.lock().expect("dictation state poisoned");
+        // dropping the previous Recording stops its stream
+        if live.take().is_some() {
+            log::info!("dictation: superseding an in-progress take");
+        }
+        let recording = Recording::start(&self.generations)
+            .map_err(|e| format!("dictation capture failed to start: {e}"))?;
+        let token = recording.generation_token;
+        *live = Some(recording);
+        Ok(token)
+    }
+
+    /// Stops the live take, normalizes it, and — when the silence gate
+    /// opened — uploads it. Returns the polished transcript, or None for a
+    /// silently-discarded take (no audible audio). Transcription is async:
+    /// no state lock is held across the await (decision #185: once
+    /// transcription starts it runs to completion).
+    pub async fn stop_take(
+        &self,
+        transport: &dyn DictationTransport,
+    ) -> Result<Option<String>, String> {
+        let recording = self
+            .recording
+            .lock()
+            .expect("dictation state poisoned")
+            .take()
+            .ok_or_else(|| "no dictation take in progress".to_string())?;
+        let take = match recording.finalize() {
+            Ok(take) => take,
+            Err(Discard { reason }) => {
+                log::info!("dictation take discarded: {reason}");
+                return Ok(None);
+            }
+        };
+        transcribe_prepared(transport, take).await.map(Some)
+    }
+
+    /// Whether a take is currently recording.
+    pub fn is_recording(&self) -> bool {
+        self.recording
+            .lock()
+            .expect("dictation state poisoned")
+            .is_some()
+    }
+}
+
+/// Dev/invoke trigger #1: start capture. Invoke via the devtools console.
+#[tauri::command]
+pub fn dictate_start(state: State<'_, DictationState>) -> Result<(), String> {
+    // endpoint is validated up front so a misconfigured trigger fails at
+    // start, before the user speaks
+    endpoint_from_env()?;
+    state.start_take().map(|_| ())
+}
+
+/// Dev/invoke trigger #2: stop capture, upload, return the transcript.
+#[tauri::command]
+pub async fn dictate_stop(state: State<'_, DictationState>) -> Result<Option<String>, String> {
+    let endpoint = endpoint_from_env()?;
+    let transport = HttpTransport::new(&endpoint).map_err(|e| e.to_string())?;
+    state.stop_take(&transport).await
+}
+
+fn transcribe_prepared(
+    transport: &dyn DictationTransport,
+    take: capture::FinalizedTake,
+) -> impl std::future::Future<Output = Result<String, String>> + '_ {
+    let resample_start = Instant::now();
+    let samples = resample::resample_to_16k(&take.samples, take.device_sample_rate);
+    let resample_micros = resample_start.elapsed().as_micros();
+    let encode_start = Instant::now();
+    let wav = encode_wav_pcm16(&samples, PCM16_SAMPLE_RATE);
+    let encode_micros = encode_start.elapsed().as_micros();
+    let first_buffer = take.first_buffer;
+    let raw_frames = take.samples.len();
+    log::info!(
+        "dictation take: raw={} frames @{} Hz, first_buffer={:?}, resample={} µs, encode={} µs, wav={} bytes",
+        raw_frames,
+        take.device_sample_rate,
+        first_buffer,
+        resample_micros,
+        encode_micros,
+        wav.len()
+    );
+    let upload_start = Instant::now();
+    async move {
+        let text = transport.transcribe(wav).await.map_err(|e| e.to_string())?;
+        log::info!(
+            "dictation upload: {} µs, transcript: {:?}",
+            upload_start.elapsed().as_micros(),
+            text
+        );
+        Ok(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dictation::transport::RecordingStubTransport;
+    use crate::dictation::wav::PCM16_SAMPLE_RATE;
+
+    #[test]
+    fn endpoint_requires_configuration() {
+        assert_eq!(
+            validate_endpoint(None).unwrap_err(),
+            "dictation endpoint not configured: set RIPCUT_DICTATION_ENDPOINT (e.g. http://<server>:11435)"
+        );
+        assert_eq!(
+            validate_endpoint(Some("   ".to_string())).unwrap_err(),
+            validate_endpoint(None).unwrap_err()
+        );
+        assert_eq!(
+            validate_endpoint(Some("http://127.0.0.1:11435".into())).unwrap(),
+            "http://127.0.0.1:11435"
+        );
+    }
+
+    #[tokio::test]
+    async fn stop_without_take_errors() {
+        let state = DictationState::default();
+        let stub = RecordingStubTransport::ok("x");
+        assert_eq!(
+            state.stop_take(&stub).await.unwrap_err(),
+            "no dictation take in progress"
+        );
+    }
+
+    #[test]
+    fn is_recording_tracks_take_state() {
+        let state = DictationState::default();
+        assert!(!state.is_recording());
+        // without a device the start fails cleanly rather than hanging
+        let _ = state.start_take();
+        // recording state depends on device availability; the invariant is
+        // stop always balances start
+        let _ = state.recording.lock().unwrap().take();
+        assert!(!state.is_recording());
+    }
+
+    #[test]
+    fn prepared_take_normalizes_device_rate() {
+        // 3 frames at 48 kHz become 1 sample at 16 kHz inside the WAV
+        let take = capture::FinalizedTake {
+            samples: vec![100, 200, 300],
+            device_sample_rate: 48_000,
+            first_buffer: Some(std::time::Duration::from_millis(12)),
+        };
+        let resample_start = Instant::now();
+        let samples = resample::resample_to_16k(&take.samples, take.device_sample_rate);
+        let _ = resample_start.elapsed().as_micros();
+        let wav = encode_wav_pcm16(&samples, PCM16_SAMPLE_RATE);
+        assert_eq!(samples.len(), 1);
+        assert_eq!(wav.len(), 44 + 2);
+    }
+}

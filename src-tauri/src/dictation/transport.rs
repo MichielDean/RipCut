@@ -1,0 +1,433 @@
+//! Dictation transport: the upload seam between finished captures and the
+//! local dictation server (spec #193 testing decision: one new seam, the
+//! transport trait, unit-tested against a local stub server).
+//!
+//! Server contract (wayfinder #177/#178): multipart POST of field `file` to
+//! `<endpoint>/audio/transcriptions` returns `{"text": "..."}` — no auth,
+//! no streaming, batch only. The returned text is already polished by the
+//! server's own cleanup chain; the client treats it as final. 503s happen
+//! while the model loads and are retried with backoff.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+use reqwest::multipart::{Form, Part};
+
+pub type TranscribeFut<'a> =
+    Pin<Box<dyn Future<Output = Result<String, TransportError>> + Send + 'a>>;
+
+#[derive(Debug, Clone)]
+pub enum TransportError {
+    /// Server answered with a non-retryable non-200 status.
+    Http(u16),
+    /// The request exceeded the client timeout after all retries.
+    Timeout,
+    /// Connection-level failure after all retries.
+    Network(String),
+    /// 2xx response whose body is not a valid `{"text"}` payload.
+    BadResponse(String),
+}
+
+impl std::fmt::Display for TransportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TransportError::Http(status) => write!(f, "server answered http {status}"),
+            TransportError::Timeout => write!(f, "request timed out"),
+            TransportError::Network(cause) => write!(f, "network error: {cause}"),
+            TransportError::BadResponse(cause) => write!(f, "bad response: {cause}"),
+        }
+    }
+}
+
+pub trait DictationTransport: Send + Sync + 'static {
+    /// Uploads a 16 kHz mono PCM16 WAV and resolves with the polished
+    /// transcript.
+    fn transcribe<'a>(&'a self, wav: Vec<u8>) -> TranscribeFut<'a>;
+}
+
+/// Retry policy for 503 (model loading) and transport-level failures.
+#[derive(Debug, Clone)]
+pub struct RetryPolicy {
+    pub max_retries: u32,
+    pub base_backoff: Duration,
+}
+
+impl Default for RetryPolicy {
+    fn default() -> Self {
+        // Cold-start behavior: first request after server restart can 503
+        // for seconds while the model loads (wayfinder #189), so retries
+        // outlast several load cycles.
+        Self {
+            max_retries: 3,
+            base_backoff: Duration::from_millis(700),
+        }
+    }
+}
+
+pub struct HttpTransport {
+    endpoint: String,
+    client: reqwest::Client,
+    retry: RetryPolicy,
+}
+
+impl HttpTransport {
+    /// `endpoint_base` is the server root, e.g. `http://host:11435`; the
+    /// transcription path is appended.
+    pub fn new(endpoint_base: &str) -> Result<Self, TransportError> {
+        install_crypto_provider_once();
+        let url = reqwest::Url::parse(endpoint_base)
+            .ok()
+            .map(|mut u| {
+                u.set_path("");
+                u
+            })
+            .ok_or_else(|| {
+                TransportError::BadResponse(format!("invalid endpoint {endpoint_base:?}"))
+            })?;
+        let endpoint = url
+            .join("audio/transcriptions")
+            .map_err(|e| TransportError::BadResponse(format!("invalid endpoint: {e}")))?
+            .to_string();
+        Ok(Self {
+            endpoint,
+            client: default_client(&DEFAULT_TIMEOUT),
+            retry: RetryPolicy::default(),
+        })
+    }
+
+    pub fn with_retry(
+        endpoint_base: &str,
+        retry: RetryPolicy,
+        timeout: Duration,
+    ) -> Result<Self, TransportError> {
+        let mut t = Self::new(endpoint_base)?;
+        t.retry = retry;
+        t.client = default_client(&timeout);
+        Ok(t)
+    }
+}
+
+/// Total request timeout: the server transcribes the whole clip before
+/// answering, so the budget must cover upload + STT + cleanup.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn default_client(timeout: &Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(*timeout)
+        .build()
+        .expect("reqwest client builder with static config")
+}
+
+impl DictationTransport for HttpTransport {
+    fn transcribe<'a>(&'a self, wav: Vec<u8>) -> TranscribeFut<'a> {
+        Box::pin(async move {
+            let mut last_err: Option<TransportError> = None;
+            for attempt in 0..=self.retry.max_retries {
+                if attempt > 0 {
+                    let backoff = self.retry.base_backoff * attempt;
+                    tokio::time::sleep(backoff).await;
+                }
+                let part = Part::bytes(wav.clone())
+                    .file_name("dictation.wav")
+                    .mime_str("audio/wav")
+                    .expect("static mime type");
+                let form = Form::new().part("file", part);
+                match self
+                    .client
+                    .post(&self.endpoint)
+                    .multipart(form)
+                    .send()
+                    .await
+                {
+                    Ok(resp) => match resp.status().as_u16() {
+                        200..=299 => return parse_text(resp).await,
+                        503 => last_err = Some(TransportError::Http(503)),
+                        status => return Err(TransportError::Http(status)),
+                    },
+                    Err(e) if e.is_timeout() => last_err = Some(TransportError::Timeout),
+                    Err(e) => return Err(TransportError::Network(e.to_string())),
+                }
+            }
+            Err(last_err.expect("retry loop ran at least once"))
+        })
+    }
+}
+
+/// Installs the ring TLS crypto provider for the reqwest stack, once per
+/// process. The local dictation server speaks plain HTTP so TLS never
+/// negotiates today, but rustls panics on config creation without a
+/// provider — install it before any request can happen. Re-installation
+/// attempts stay silent: whoever got there first wins.
+fn install_crypto_provider_once() {
+    // ring lacks post-quantum TLS, which only matters the day a remote
+    // HTTPS endpoint exists; the deployed server is plain HTTP (see spec
+    // #193: local-first, nothing leaves the machine)
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+async fn parse_text(resp: reqwest::Response) -> Result<String, TransportError> {
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| TransportError::BadResponse(format!("not json: {e}")))?;
+    let text = body
+        .get("text")
+        .and_then(|t| t.as_str())
+        .ok_or_else(|| TransportError::BadResponse("json payload missing {text}".into()))?;
+    Ok(text.to_string())
+}
+
+/// Unit-test-only fake that records what it was handed — used by capture
+/// tests to observe the exact bytes a take produces.
+pub struct RecordingStubTransport {
+    pub log: std::sync::Mutex<Vec<Vec<u8>>>,
+    pub result: Result<String, TransportError>,
+}
+
+impl RecordingStubTransport {
+    pub fn ok(text: &str) -> Self {
+        Self {
+            log: std::sync::Mutex::new(Vec::new()),
+            result: Ok(text.to_string()),
+        }
+    }
+}
+
+impl DictationTransport for RecordingStubTransport {
+    fn transcribe<'a>(&'a self, wav: Vec<u8>) -> TranscribeFut<'a> {
+        self.log.lock().expect("stub log poisoned").push(wav);
+        Box::pin(async move { self.result.clone() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dictation::wav::{PCM16_SAMPLE_RATE, encode_wav_pcm16};
+
+    /// Minimal stub STT server over std TcpListener: replays the given
+    /// status codes and records each request it received. Keeps transport
+    /// tests off the live server per spec #193.
+    struct StubServer {
+        addr: std::net::SocketAddr,
+    }
+
+    struct CapturedRequest {
+        method: String,
+        path: String,
+        content_type: String,
+        body: Vec<u8>,
+    }
+
+    impl StubServer {
+        fn spawn(responses: &[u16]) -> Self {
+            use std::io::{Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
+            let addr = listener.local_addr().expect("stub addr");
+            let responses = responses.to_vec();
+            std::thread::spawn(move || {
+                for status in responses {
+                    let (mut stream, _) = listener.accept().expect("accept");
+                    // read headers
+                    let mut data = Vec::new();
+                    let header_end = loop {
+                        let mut tmp = [0u8; 8192];
+                        let n = stream.read(&mut tmp).expect("stub read");
+                        data.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = find_subslice(&data, b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let headers = String::from_utf8_lossy(&data[..header_end]).to_string();
+                    let content_length = headers
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                        .and_then(|l| l.split(':').nth(1))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .expect("stub: content-length header");
+                    while data.len() < header_end + content_length {
+                        let mut tmp = [0u8; 65536];
+                        let n = stream.read(&mut tmp).expect("stub body read");
+                        data.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = data[header_end..header_end + content_length].to_vec();
+                    let request = CapturedRequest {
+                        method: headers
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().next().map(str::to_string))
+                            .expect("method line"),
+                        path: headers
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1).map(str::to_string))
+                            .expect("path"),
+                        content_type: headers
+                            .lines()
+                            .find(|l| l.to_ascii_lowercase().starts_with("content-type:"))
+                            .map(|l| l.split(':').nth(1).unwrap().trim().to_string())
+                            .expect("content-type"),
+                        body,
+                    };
+                    // assert the contract shape right at the wall
+                    assert_eq!(request.method, "POST");
+                    assert_eq!(request.path, "/audio/transcriptions");
+                    assert!(
+                        request
+                            .content_type
+                            .starts_with("multipart/form-data; boundary="),
+                        "expected multipart, got {}",
+                        request.content_type
+                    );
+                    let body_str = String::from_utf8_lossy(&request.body).to_string();
+                    assert!(
+                        body_str.contains("name=\"file\""),
+                        "multipart body must carry a file part, got: {body_str:.200}"
+                    );
+                    assert!(
+                        request.body.windows(9).any(|w| w == b"audio/wav"),
+                        "file part must be typed audio/wav"
+                    );
+                    assert!(request.body.len() > 60, "wav payload must be present");
+
+                    let response = if status == 200 {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{{\"text\":\"hello from the stub\"}}",
+                            "{\"text\":\"hello from the stub\"}".len()
+                        )
+                    } else {
+                        String::from(
+                            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                    };
+                    stream.write_all(response.as_bytes()).expect("stub write");
+                }
+            });
+            Self { addr }
+        }
+    }
+
+    fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        haystack.windows(needle.len()).position(|w| w == needle)
+    }
+
+    fn stub_url(server: &StubServer) -> String {
+        format!("http://{}", server.addr)
+    }
+
+    fn quick_retry() -> RetryPolicy {
+        RetryPolicy {
+            max_retries: 2,
+            base_backoff: Duration::from_millis(10),
+        }
+    }
+
+    #[tokio::test]
+    async fn posts_multipart_file_and_parses_text() {
+        let server = StubServer::spawn(&[200]);
+        let transport =
+            HttpTransport::with_retry(&stub_url(&server), quick_retry(), Duration::from_secs(5))
+                .unwrap();
+        let wav = encode_wav_pcm16(&[100, -100, 300], PCM16_SAMPLE_RATE);
+        let text = transport.transcribe(wav).await.expect("transcribe ok");
+        assert_eq!(text, "hello from the stub");
+    }
+
+    #[tokio::test]
+    async fn retries_503_with_backoff() {
+        let server = StubServer::spawn(&[503, 200]);
+        let transport =
+            HttpTransport::with_retry(&stub_url(&server), quick_retry(), Duration::from_secs(5))
+                .unwrap();
+        let text = transport
+            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE))
+            .await
+            .expect("503 retried to success");
+        assert_eq!(text, "hello from the stub");
+    }
+
+    #[tokio::test]
+    async fn exhausts_retries_on_persistent_503() {
+        let server = StubServer::spawn(&[503, 503, 503]);
+        let transport =
+            HttpTransport::with_retry(&stub_url(&server), quick_retry(), Duration::from_secs(5))
+                .unwrap();
+        let err = transport
+            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE))
+            .await
+            .expect_err("all attempts 503");
+        assert!(matches!(err, TransportError::Http(503)));
+    }
+
+    #[tokio::test]
+    async fn timeout_is_a_transport_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            // accept and then stall: the client must hit its timeout
+            let (_stream, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        let transport = HttpTransport::with_retry(
+            &format!("http://{addr}"),
+            quick_retry(),
+            Duration::from_millis(200),
+        )
+        .unwrap();
+        let err = transport
+            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE))
+            .await
+            .expect_err("stalled server must time out");
+        assert!(matches!(err, TransportError::Timeout));
+    }
+
+    #[tokio::test]
+    async fn non_json_2xx_is_a_bad_response() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let body = "unexpected html page";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        let transport = HttpTransport::with_retry(
+            &format!("http://{addr}"),
+            quick_retry(),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let err = transport
+            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE))
+            .await
+            .expect_err("html body is a bad response");
+        assert!(matches!(err, TransportError::BadResponse(_)));
+    }
+
+    #[test]
+    fn endpoint_base_resolves_the_transcriptions_path() {
+        let t = HttpTransport::new("http://127.0.0.1:11435").unwrap();
+        assert!(t.endpoint.ends_with("/audio/transcriptions"));
+        let t = HttpTransport::new("http://127.0.0.1:11435/").unwrap();
+        assert!(t.endpoint.ends_with("/audio/transcriptions"));
+        assert!(HttpTransport::new("not a url").is_err());
+    }
+
+    #[tokio::test]
+    async fn stub_transport_records_payload_and_yields_text() {
+        let stub = RecordingStubTransport::ok("polished");
+        let wav = encode_wav_pcm16(&[5, 6], PCM16_SAMPLE_RATE);
+        let text = stub.transcribe(wav.clone()).await.unwrap();
+        assert_eq!(text, "polished");
+        assert_eq!(stub.log.lock().unwrap().as_slice(), &[wav]);
+    }
+}
