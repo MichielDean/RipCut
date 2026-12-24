@@ -50,6 +50,7 @@ mod selftest;
 mod settings;
 mod shots;
 mod state;
+mod sync;
 mod updates;
 mod vk;
 
@@ -352,25 +353,31 @@ fn configure_state(app: &tauri::App, settings: &settings::Settings) {
     let app_handle = app.handle().clone();
     let state: tauri::State<AppState> = app.state();
     state.set_limits(settings.history_limit);
+    // Shots mode runs on deterministic sample content only: real stores
+    // stay untouched (nothing is loaded or persisted). The store-file
+    // round trip lives in the storefile module; here it is only
+    // constructed — the unavailable store's own load is a quiet no-op.
+    // The images dir goes with the store: shots never captures images, so
+    // a None images dir loads nothing and holds nothing to hydrate (the
+    // load path itself skips the unavailable handle's prune too — the
+    // guard keeps shots' view of the world complete).
     let shots_mode = shots_mode_requested();
-    // Shots mode runs on deterministic sample content only: real
-    // stores stay untouched (nothing is loaded or persisted). The whole
-    // store-file round trip (encryption, migration, parking) lives in the
-    // storefile module; here it is only constructed.
     let store_file = if shots_mode {
         Some(storefile::StoreFile::unavailable())
     } else {
         settings::stores_path(&app_handle)
             .map(|path| storefile::StoreFile::new(path, storefile::KeyringKeySource::new()))
     };
-    state.configure(state::AppStatePaths {
+    let images_dir = if shots_mode {
+        None
+    } else {
+        settings::images_path(&app_handle)
+    };
+    state.open(state::AppStatePaths {
         store_file,
         save_dir: Some(settings::clipping_dir()),
-        images_dir: settings::images_path(&app_handle),
+        images_dir,
     });
-    if !shots_mode {
-        state.load_persisted();
-    }
 }
 
 /// Moves hook/daemon key events into the router in a worker thread; a panic
@@ -399,7 +406,7 @@ fn spawn_paste_bridge(
 ) {
     let app_handle = app.handle().clone();
     let (tx, rx) = std::sync::mpsc::channel::<()>();
-    *crate::state::lock(paste_tx) = Some(tx);
+    *crate::sync::lock(paste_tx) = Some(tx);
 
     std::thread::spawn(move || {
         while rx.recv().is_ok() {

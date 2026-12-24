@@ -136,6 +136,13 @@ impl StoreFile {
         }
     }
 
+    /// Whether this handle backs a real store: a path and keys. Shots
+    /// mode's unavailable handle loads quietly and must never reach the
+    /// image-cache faces through the load path.
+    pub(crate) fn is_available(&self) -> bool {
+        self.live().is_some()
+    }
+
     fn live(&self) -> Option<(&Path, &Arc<dyn KeySource>)> {
         match (&self.keys, self.path.file_name()) {
             (Some(keys), Some(_)) => Some((self.path.as_path(), keys)),
