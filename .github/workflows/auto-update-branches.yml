@@ -25,12 +25,10 @@ permissions:
 
 concurrency:
   group: auto-update-branches-${{ github.ref }}
-  # sequential, not latest-only: a supersedee already skipped or updated
-  # half the PR set is a safe redundant re-scan, so the runs just queue;
-  # cancelling the earlier one risks losing its half-done pass while the
-  # newer one hits mergeStateStatus UNKNOWN on freshly-invalidated
-  # mergeability and skips too (both green, branches still stale —
-  # 2026-12-23 review finding). a queued duplicate is the cheap outcome.
+  # sequential, not latest-only: a supersedee already skipped or half-updated
+  # the PR set is a safe redundant re-scan, so the runs just queue; cancelling
+  # it risks losing its half-done pass while the newer one can hit UNKNOWN
+  # mergeability and skip too (both green, branches still stale)
   cancel-in-progress: false
 
 jobs:
@@ -60,11 +58,10 @@ jobs:
             exit 1
           }
           for num in $prs; do
-            # mergeStateStatus is computed lazily by GitHub and can be
-            # reported as UNKNOWN right after the triggering push; poll
-            # up to ~60s until a real status lands — skipping on UNKNOWN
-            # here is a silent no-op that leaves the branch stale
-            # (2026-12-23 review finding)
+            # mergeStateStatus is computed lazily and reads UNKNOWN right
+            # after the triggering push; poll until a real status lands —
+            # skipping on UNKNOWN here is a silent no-op that leaves the
+            # branch stale
             status=""
             for _ in 1 2 3 4 5 6 7 8 9 10; do
               status=$(gh pr view "$num" --repo "$GITHUB_REPOSITORY" --json mergeStateStatus --jq .mergeStateStatus < /dev/null)
