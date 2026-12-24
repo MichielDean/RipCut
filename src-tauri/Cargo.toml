@@ -120,3 +120,5 @@ path = "src/hookdaemon.rs"
 hound = "3.5.1"
 # #[tokio::test] runners for transport and capture unit tests
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "time"] }
+# temp dirs for the dictation store round-trip tests
+tempfile = "3.27"
