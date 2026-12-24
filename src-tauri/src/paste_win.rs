@@ -98,8 +98,7 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
     // chord and restore it after, so the user's held modifier state
     // survives the paste. GetAsyncKeyState, not GetKeyboardState: the
     // bridge thread has no message loop, so the per-thread key-state
-    // table GetKeyboardState reads is stale (run 50255603054: it reported
-    // shift up while the target recorded ShiftMask on every event).
+    // table GetKeyboardState reads is stale across threads.
     let shift_held = unsafe { (GetAsyncKeyState(0x10) as u16) & 0x8000 != 0 };
     fg_log(&format!(
         "paste chord: shift_held={shift_held} (neutralized={shift_held})"

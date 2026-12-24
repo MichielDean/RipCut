@@ -485,8 +485,6 @@ mod tests {
             ),
             "settled size never committed"
         );
-        // The settle window was quiet at (1000, 800): after its stable span
-        // the count stays at one — the intermediate sizes never won a settle.
         let settled_count = wait_until_stable(|| access.commit_count(), 300);
         assert_eq!(settled_count, 1, "the burst wrote more than once");
         assert_eq!(access.cell.snapshot().window_size, Some(size(1000, 800)));

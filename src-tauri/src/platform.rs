@@ -147,12 +147,11 @@ pub fn mac_paste_back(target_pid: Option<i32>) -> Result<(), String> {
     // device bit set for one of the command keys
     down.set_flags(CGEventFlags::CGEventFlagCommand | CGEventFlags::from_bits_retain(0x000008));
     match target_pid {
-        // The accessibility (Apple Event) dispatch is the only channel that
-        // has verifiably delivered a paste into the e2e target: CGEvent
-        // variants (HID tap, enigo logical flags, post_to_pid) verified
-        // dead across five instrumented runs while the osascript
-        // process-targeted keystroke landed every time. The CGEvent path
-        // below stays as the fallback (and for apps without the grant).
+        // The osascript process-targeted Apple-Events dispatch is the
+        // only verified-working paste channel for granted apps; CGEvent
+        // variants (HID tap, enigo logical flags, post_to_pid) all failed.
+        // The CGEvent path below stays as the fallback (and for apps
+        // without the grant).
         Some(pid) => match mac_ax_paste(pid) {
             Ok(()) => return Ok(()),
             Err(e) => {

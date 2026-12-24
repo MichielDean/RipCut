@@ -134,8 +134,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
         let event_tap = match unsafe {
             CGEventTap::new(
                 // kCGHIDEventTap sees the raw stream including synthetic HID
-                // posts; a session tap never received them (measured via
-                // ripcut-tap.log over SSH on macOS 27.2.1).
+                // posts; a session tap never receives them.
                 CGEventTapLocation::HID,
                 CGEventTapPlacement::HeadInsertEventTap,
                 CGEventTapOptions::ListenOnly,
@@ -148,10 +147,9 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
                     let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
                     // No file I/O here: the tap is a ListenOnly tap, and
                     // macOS auto-disables taps whose callback slows the
-                    // event stream (logged "tap enabled" then silence —
-                    // five e2e artifacts lost the whole stream to this).
-                    // The translated event is logged by the router worker
-                    // (dispatch_key) instead.
+                    // event stream — a slowed tap goes silent, it never
+                    // errors. The translated event is logged by the
+                    // router worker (dispatch_key) instead.
                     let vk = ansi_to_vkey(
                         keycode as u32,
                         matches!(event_type, CGEventType::FlagsChanged),
