@@ -60,9 +60,12 @@ const clipWrite = (text) => {
   // setsid with the text on the child's argv-free stdin file
   const stdinFile = path.join(WORK, 'clip-stdin.txt');
   fs.writeFileSync(stdinFile, text);
+  // setsid itself waits for the daemon it forks, which would block the
+  // engine: background inside the shell and let the orphan serve the
+  // selection (verified alive in CI artifacts via clipRead)
   const r = spawnSync('/bin/sh', [
     '-c',
-    `exec setsid /usr/bin/xclip -selection clipboard -in -d ${DISPLAY} < "${stdinFile}" 2>/dev/null; rm -f "${stdinFile}"`,
+    `setsid /usr/bin/xclip -selection clipboard -in -d ${DISPLAY} < "${stdinFile}" > /dev/null 2>&1 & sleep 1; rm -f "${stdinFile}"`,
   ], { encoding: 'utf8' });
   return r.status === 0;
 };
