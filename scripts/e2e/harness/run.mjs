@@ -40,6 +40,7 @@ const ctx = {
   repoRoot,
   outDir,
   workDir: path.join(outDir, 'work'),
+  outDir,
   report,
   store: new Store(path.join(
     osName === 'macos'
