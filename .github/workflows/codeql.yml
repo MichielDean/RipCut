@@ -1,18 +1,13 @@
-# CodeQL security scanning, owned in-repo so docs-only PRs can skip it.
-# The GitHub default setup (dynamic/github-code-scanning) cannot be
-# path-conditioned; this workflow replaces it and consumes the same
-# reusable classify.yml as pipeline.yml, so a docs-only PR runs
-# classification only. CodeQL checks are not in the main ruleset, so a
-# skipped analysis never blocks a merge — the gate exists to save ~10
-# minutes of rust analysis on README-scale changes.
-# Weekly schedule keeps the security scanning alive on main when PRs are
-# quiet; pushes to main re-scan merged content as it lands.
+# CodeQL security scanning of main only (decision 2026-12-24): the
+# analyze checks are not in the main ruleset, so pull-request analysis
+# spent ~10 runner minutes per PR without gating anything. Pushes to
+# main re-scan merged content as it lands; the weekly schedule keeps
+# scanning alive while pushes are quiet.
 name: codeql
 
 on:
   push:
     branches: [main]
-  pull_request:
   schedule:
     - cron: '0 3 * * 1'
 
@@ -25,15 +20,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  classify:
-    uses: ./.github/workflows/classify.yml
-
   analyze:
     name: analyze
-    needs: [classify]
-    # docs-only PRs skip (heavy != 'false' passes through as '' / 'true' elsewhere)
-    if: >-
-      ${{ github.event_name != 'pull_request' || needs.classify.outputs.heavy != 'false' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
