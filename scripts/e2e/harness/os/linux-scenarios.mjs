@@ -154,7 +154,7 @@ async function roundTrip(ctx) {
   await resetTarget();
   // unrelated content on the clipboard first: the bridge's clipboard
   // write below must visibly change it
-  clipWrite(ctx, `e2e-pre-trip-${Date.now() % 10000}`);
+  clipWrite(`e2e-pre-trip-${Date.now() % 10000}`);
   await sleep(2500);
   const expected = textAt(store, 1);
   if (expected === null) {
