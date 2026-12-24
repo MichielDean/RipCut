@@ -246,7 +246,7 @@ fn inject_paste(app: &tauri::AppHandle<tauri::Wry>) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        let result = crate::suppress_hotkeys_during_injection(
+        let result = crate::hotkey_registry::suppress_during_injection(
             app,
             crate::paste_win::restore_and_send_ctrl_v,
         );

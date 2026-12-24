@@ -17,8 +17,8 @@ mod win_impl {
     use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, GetMessageW, SetWindowsHookExW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT,
-        KBDLLHOOKSTRUCT_FLAGS, MSG, WH_KEYBOARD_LL,
+        CallNextHookEx, GetMessageW, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, KBDLLHOOKSTRUCT_FLAGS, MSG,
+        SetWindowsHookExW, WH_KEYBOARD_LL,
     };
 
     pub const PORT: u16 = 45721;

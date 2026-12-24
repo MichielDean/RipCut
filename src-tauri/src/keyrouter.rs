@@ -74,15 +74,26 @@ pub enum Modifier {
     Other,
 }
 
-/// One key event as the router sees it. `bezel_visible` and `searching`
-/// are adapter-supplied facts read at delivery time — the router gates
-/// on the real window state, never on a stale flag.
+/// One key event as the router sees it. Every fact arrives with the
+/// event: `bezel_visible`, `searching`, `chord_uses_ctrl` and
+/// `cancel_is_space` are adapter-supplied facts read at delivery time —
+/// the router gates on the real window state and the settings the
+/// adapter snapshots, never on a stale flag held inside the core.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct KeyInput {
     pub code: Key,
     pub is_press: bool,
     pub bezel_visible: bool,
     pub searching: bool,
+    /// Whether the configured chord is ctrl-flavoured. A run-time settings
+    /// fact: the dispatch adapter snapshots it per key stream event; the
+    /// webview path reads the same snapshot too, where it is inert — the
+    /// webview never delivers a ctrl keyup, so the fact is never consulted.
+    pub chord_uses_ctrl: bool,
+    /// Whether the configured cancel gesture is the space bar
+    /// (Windows default; otherwise Escape cancels and space only aborts
+    /// the chord). Snapshot with each dispatch like the other facts.
+    pub cancel_is_space: bool,
 }
 
 /// What a platform shortcut source does to roles while the bezel is
@@ -151,52 +162,32 @@ impl Action {
 }
 
 /// The pure core. Owns chord-modifier tracking and the paste-arm (the
-/// exactly-one-paste invariant); everything else is an input fact or an
-/// emitted action.
+/// exactly-one-paste invariant); everything else — window state, run-time
+/// settings facts — is an input fact or an emitted action.
 pub struct Core {
     shift_held: bool,
     ctrl_held: bool,
-    chord_uses_ctrl: bool,
-    /// The configured cancel gesture is the space bar (Windows default);
-    /// otherwise Escape cancels and space only aborts the chord.
-    cancel_is_space: bool,
     armed: bool,
     policy: ShortcutPolicy,
 }
 
 impl Core {
-    /// `chord_uses_ctrl` starts as the constructor's best guess; adapters
-    /// refresh it from current settings before every ctrl-up event, so a
-    /// boot-time mismatch survives at most until the first ctrl-up.
-    pub fn new(chord_uses_ctrl: bool, policy: ShortcutPolicy) -> Core {
+    pub fn new(policy: ShortcutPolicy) -> Core {
         Core {
             shift_held: false,
             ctrl_held: false,
-            chord_uses_ctrl,
-            cancel_is_space: false,
             armed: false,
             policy,
         }
     }
 
-    /// The configured chord is a run-time fact (settings may rebind while
-    /// running): adapters refresh it when it changes, before the ctrl-up
-    /// event that would consult it.
-    pub fn set_chord_uses_ctrl(&mut self, uses: bool) {
-        self.chord_uses_ctrl = uses;
-    }
-
-    /// Refresh the cancel-key fact before an Esc or Space event that would
-    /// consult it; adapters read it from the current settings.
-    pub fn set_cancel_is_space(&mut self, is_space: bool) {
-        self.cancel_is_space = is_space;
-    }
-
-    /// Whether this key's press is the bound cancel gesture.
-    fn press_is_cancel(&self, ev: &KeyInput) -> bool {
+    /// Whether this key's press is the bound cancel gesture: the gesture
+    /// binding is an input fact (KeyInput::cancel_is_space), not core
+    /// state, so a rebinding is observed by the very next dispatch.
+    fn press_is_cancel(ev: &KeyInput) -> bool {
         match ev.code {
-            Key::Esc => !self.cancel_is_space,
-            Key::Space => self.cancel_is_space,
+            Key::Esc => !ev.cancel_is_space,
+            Key::Space => ev.cancel_is_space,
             _ => false,
         }
     }
@@ -232,9 +223,11 @@ impl Core {
             Key::Modifier(Modifier::Ctrl) if ev.is_press => self.ctrl_held = true,
             Key::Modifier(Modifier::Ctrl) if !ev.is_press => {
                 // Ctrl keyup falls through as the chord release, but only
-                // when the configured chord actually uses ctrl. Ctrl release
-                // deliberately leaves ctrl_held set, as today.
-                let chord = self.chord_uses_ctrl;
+                // when the configured chord actually uses ctrl — an input
+                // fact, so a settings change that lands before a dispatch is
+                // already in effect. Ctrl release deliberately leaves
+                // ctrl_held set, as today.
+                let chord = ev.chord_uses_ctrl;
                 if chord && self.armed {
                     self.armed = false;
                     return vec![Action::RequestPaste];
@@ -257,7 +250,7 @@ impl Core {
                 if ev.searching {
                     // Esc exits search first, leaves the bezel open.
                     vec![Action::ClearSearch]
-                } else if self.press_is_cancel(&ev) {
+                } else if Self::press_is_cancel(&ev) {
                     // Cancelling: hide the bezel and consume the pending
                     // paste, so releasing the chord afterwards pastes
                     // nothing.
@@ -303,7 +296,7 @@ impl Core {
                 } else if ev.searching {
                     // Search typing owns plain space under either binding.
                     vec![Action::PushSearch(' ')]
-                } else if self.press_is_cancel(&ev) {
+                } else if Self::press_is_cancel(&ev) {
                     // The bound cancel key: when space is bound, the plain
                     // space key cancels the bezel (Esc would be eaten by
                     // the OS's Ctrl+Shift+Esc, so space is the gesture).
@@ -365,6 +358,8 @@ mod tests {
             is_press: true,
             bezel_visible: visible,
             searching,
+            chord_uses_ctrl: true,
+            cancel_is_space: false,
         }
     }
 
@@ -374,7 +369,14 @@ mod tests {
             is_press: false,
             bezel_visible: visible,
             searching: false,
+            chord_uses_ctrl: true,
+            cancel_is_space: false,
         }
+    }
+
+    fn cancel_binds_space(mut input: KeyInput) -> KeyInput {
+        input.cancel_is_space = true;
+        input
     }
 
     fn ctrl_up(visible: bool) -> KeyInput {
@@ -382,7 +384,7 @@ mod tests {
     }
 
     fn core() -> Core {
-        Core::new(true, ShortcutPolicy::Always)
+        Core::new(ShortcutPolicy::Always)
     }
 
     #[test]
@@ -438,29 +440,50 @@ mod tests {
         // Windows default: the cancel key is the space bar. Plain space
         // (no chord held) cancels the bezel and disarms the pending paste.
         let mut c = core();
-        c.set_cancel_is_space(true);
         c.role(Role::Main, false);
-        assert_eq!(c.key(press(Key::Space, true, false)), vec![A::HideBezel]);
+        assert_eq!(
+            c.key(cancel_binds_space(press(Key::Space, true, false))),
+            vec![A::HideBezel]
+        );
         assert!(c.key(ctrl_up(false)).is_empty());
         // Esc is then inert in browse view: the OS owns Ctrl+Shift+Esc.
         c.role(Role::Main, false);
-        assert!(c.key(press(Key::Esc, true, false)).is_empty());
+        assert!(
+            c.key(cancel_binds_space(press(Key::Esc, true, false)))
+                .is_empty()
+        );
         // Chord-held space cancels too (the pre-existing chord abort).
         c.role(Role::Main, false);
         c.key(press(Key::Modifier(Modifier::Shift), true, false));
         c.key(press(Key::Modifier(Modifier::Ctrl), true, false));
-        assert_eq!(c.key(press(Key::Space, true, false)), vec![A::HideBezel]);
+        assert_eq!(
+            c.key(cancel_binds_space(press(Key::Space, true, false))),
+            vec![A::HideBezel]
+        );
+        assert!(c.key(ctrl_up(false)).is_empty());
+    }
+
+    #[test]
+    fn cancel_binding_is_an_input_fact() {
+        // The same space press binds to different gestures depending on
+        // what the dispatch snapshot read: the fact rides the input, so a
+        // settings change is in effect for the very next event.
+        let mut c = core();
+        c.role(Role::Main, false);
+        assert_eq!(
+            c.key(cancel_binds_space(press(Key::Space, true, false))),
+            vec![A::HideBezel]
+        );
         assert!(c.key(ctrl_up(false)).is_empty());
     }
 
     #[test]
     fn bound_space_still_types_spaces_in_search() {
         let mut c = core();
-        c.set_cancel_is_space(true);
         c.role(Role::Main, false);
         c.key(press(Key::Tab, true, false));
         assert_eq!(
-            c.key(press(Key::Space, true, true)),
+            c.key(cancel_binds_space(press(Key::Space, true, true))),
             vec![A::PushSearch(' ')]
         );
     }
@@ -542,8 +565,7 @@ mod tests {
             c.key(press(Key::Letter('f'), true, false)),
             vec![A::ToggleStore]
         );
-        // shift+shift press to hold shift first
-        c.set_chord_uses_ctrl(true);
+        // hold shift with a shift press first
         assert_eq!(
             c.key(press(Key::Modifier(super::Modifier::Shift), true, false)),
             vec![]
@@ -580,25 +602,38 @@ mod tests {
     }
 
     #[test]
-    fn chord_ignored_when_config_does_not_use_ctrl() {
-        let mut c = Core::new(false, ShortcutPolicy::Always);
+    fn chord_ignored_when_input_facts_say_not_ctrl() {
+        let mut c = core();
         c.role(Role::Main, false);
-        assert!(c.key(ctrl_up(false)).is_empty());
+        assert!(
+            c.key(KeyInput {
+                chord_uses_ctrl: false,
+                ..ctrl_up(false)
+            })
+            .is_empty()
+        );
     }
 
     #[test]
     fn chord_config_is_runtime_facts() {
+        // The core holds no chord setting: the same core behaves two ways
+        // depending on what the dispatch snapshot read.
         let mut c = core();
         c.role(Role::Main, false);
-        c.set_chord_uses_ctrl(false);
-        assert!(c.key(ctrl_up(false)).is_empty());
-        c.set_chord_uses_ctrl(true);
+        assert!(
+            c.key(KeyInput {
+                chord_uses_ctrl: false,
+                ..ctrl_up(false)
+            })
+            .is_empty()
+        );
+        c.role(Role::Main, false);
         assert_eq!(c.key(ctrl_up(false)), vec![A::RequestPaste]);
     }
 
     #[test]
     fn shortcut_policy_skips_while_visible_on_windows_shape() {
-        let mut c = Core::new(true, ShortcutPolicy::SkipWhenVisible);
+        let mut c = Core::new(ShortcutPolicy::SkipWhenVisible);
         assert!(c.role(Role::Main, true).is_empty());
         assert_eq!(c.role(Role::Main, false), vec![A::OpenBezel]);
     }
@@ -675,7 +710,7 @@ mod tests {
 
     #[test]
     fn windows_policy_gate_applies_to_walk_roles_too() {
-        let mut c = Core::new(true, ShortcutPolicy::SkipWhenVisible);
+        let mut c = Core::new(ShortcutPolicy::SkipWhenVisible);
         assert!(c.role(Role::Prev, true).is_empty());
         assert!(c.role(Role::Next, true).is_empty());
         // Hidden walk roles do nothing under either policy.
