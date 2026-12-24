@@ -55,10 +55,15 @@ const xdotool = (args, opts = {}) => {
 
 // ── clipboard helpers (real system clipboard) ─────────────────────────
 const clipWrite = (text) => {
-  const r = spawnSync('/usr/bin/xclip', ['-selection', 'clipboard', '-in', '-d', DISPLAY], {
-    input: text,
-    encoding: 'utf8',
-  });
+  // xclip's detached owner must escape node's child reaping (the same
+  // reaping that killed an unsetsid'd Xvfb), so the writer runs through
+  // setsid with the text on the child's argv-free stdin file
+  const stdinFile = path.join(WORK, 'clip-stdin.txt');
+  fs.writeFileSync(stdinFile, text);
+  const r = spawnSync('/bin/sh', [
+    '-c',
+    `exec setsid /usr/bin/xclip -selection clipboard -in -d ${DISPLAY} < "${stdinFile}" 2>/dev/null; rm -f "${stdinFile}"`,
+  ], { encoding: 'utf8' });
   return r.status === 0;
 };
 
