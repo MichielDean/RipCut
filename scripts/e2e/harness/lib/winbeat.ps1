@@ -146,6 +146,26 @@ while ($true) {
       'clipset-b64' {
         [System.Windows.Forms.Clipboard]::SetText([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((Url-Decode $arg)))); Send-Reply ''
       }
+      'clipimg' {
+        $file = (Url-Decode $arg)
+        $last = ''
+        for ($i = 0; $i -lt 4; $i++) {
+          try {
+            $bmp = New-Object System.Drawing.Bitmap $file
+            [System.Windows.Forms.Clipboard]::Clear()
+            Start-Sleep -Milliseconds 150
+            [System.Windows.Forms.Clipboard]::SetImage($bmp)
+            $bmp.Dispose()
+            $last = ''
+            break
+          } catch { $last = $_.Exception.Message; Start-Sleep -Milliseconds 300 }
+        }
+        if ($last) {
+          $output.WriteLine("err $([System.Uri]::EscapeDataString($last))")
+        } else {
+          Send-Reply ''
+        }
+      }
       'clipgettext' {
         Send-Reply ([System.Uri]::EscapeDataString([System.Windows.Forms.Clipboard]::GetText()))
       }

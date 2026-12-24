@@ -60,8 +60,10 @@ fn should_reassert(target_focused: bool) -> bool {
     };
     // yield to the app's bezel: while a RipCut window is frontmost, the
     // bezel owns the keys and reactivating the target would steal them
-    if let Some(front) = NSWorkspace::sharedWorkspace().frontmostApplication() {
-        if front.localizedName().to_string().contains("RipCut") {
+    let front = NSWorkspace::sharedWorkspace().frontmostApplication();
+    if let Some(front) = front {
+        let name = front.localizedName().map(|n| n.to_string()).unwrap_or_default();
+        if name.contains("RipCut") {
             return false;
         }
     }
