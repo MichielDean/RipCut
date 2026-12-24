@@ -120,7 +120,10 @@ async function provisionTcc(app) {
 
 // ── key injection: one cgevent.py invocation posts a whole beat sequence
 async function fast(beats) {
-  const r = spawnSync('/usr/bin/python3', [path.join(scriptDir, 'cgevent.py'), ...beats], { encoding: 'utf8' });
+  // PATH python (the former driver's resolution): the runner's brew
+  // python3 loads the CGEvent bindings the way the passing runs did;
+  // /usr/bin/python3 under the same image silently failed to post events
+  const r = spawnSync('python3', [path.join(scriptDir, 'cgevent.py'), ...beats], { encoding: 'utf8' });
   if (r.status !== 0 || r.signal) {
     console.error(`e2e: warn: cgevent beat failed (${r.stderr || ''}${r.signal || ''})`);
   }
