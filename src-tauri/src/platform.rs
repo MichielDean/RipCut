@@ -54,9 +54,9 @@ pub fn enigo_paste(modifier: enigo::Key, init_error_prefix: &str) -> Result<(), 
 /// Warm up the app's own AppleEvents grant for System Events with a
 /// harmless probe, retrying (bounded) until tccd accepts it -- a fresh
 /// kTCCServiceAppleEvents insert is denied for tens of seconds on macOS
-/// (documented tccd warm-up), and a paste that races that window sends
-/// its keystroke through the raw-CGEvent fallback, which verified dead
-/// in the mac e2e artifacts. Runs in the background at startup.
+/// (documented tccd warm-up); a paste that races that window sends its
+/// keystroke through the raw-CGEvent fallback. Runs in the background at
+/// startup.
 #[cfg(target_os = "macos")]
 pub fn mac_warm_apple_events() {
     std::thread::spawn(|| {
@@ -126,8 +126,8 @@ pub fn current_platform() -> &'static str {
 /// state, posted at
 /// the HID tap with the logical command flag AND the device-level
 /// left-command bit (0x08) some apps require to treat a synthetic chord as
-/// real hardware. enigo posts the logical flag only, and its paste
-/// verified dead in every mac e2e run (pasting Ok(()) yet no delivery).
+/// real hardware. enigo posts the logical flag only, and that paste does
+/// not deliver (returns Ok(()) with no keystroke landing).
 #[cfg(target_os = "macos")]
 pub fn mac_paste_back(target_pid: Option<i32>) -> Result<(), String> {
     use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation};
@@ -148,10 +148,8 @@ pub fn mac_paste_back(target_pid: Option<i32>) -> Result<(), String> {
     down.set_flags(CGEventFlags::CGEventFlagCommand | CGEventFlags::from_bits_retain(0x000008));
     match target_pid {
         // The osascript process-targeted Apple-Events dispatch is the
-        // only verified-working paste channel for granted apps; CGEvent
-        // variants (HID tap, enigo logical flags, post_to_pid) all failed.
-        // The CGEvent path below stays as the fallback (and for apps
-        // without the grant).
+        // primary paste channel for granted apps; the CGEvent path below
+        // stays as the fallback (and for apps without the grant).
         Some(pid) => match mac_ax_paste(pid) {
             Ok(()) => return Ok(()),
             Err(e) => {

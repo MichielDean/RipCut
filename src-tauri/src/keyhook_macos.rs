@@ -1,5 +1,5 @@
-//! macOS keyhook: CGEventTap listening for keyboard events Requires
-//! Accessibility permission (granted on the test Mac).
+//! macOS keyhook: a CGEventTap listens for keyboard events; requires
+//! Accessibility permission.
 
 use std::sync::mpsc;
 

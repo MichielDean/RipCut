@@ -19,7 +19,7 @@ fn foreground_pid() -> u32 {
 }
 
 /// Timestamped ground truth for capture and restore, so a missed paste is
-/// diagnosable from the artifact alone (ripcut-debug.log).
+/// diagnosable from ripcut-debug.log.
 fn fg_log(message: &str) {
     #[cfg(target_os = "windows")]
     crate::diag::env_log(message);
@@ -92,10 +92,8 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
 
     // A still-held Shift must not ride along: targets paste on Ctrl+V
     // alone, and with the chord's Shift down the target receives
-    // Ctrl+Shift+V, which most paste bindings reject — measured in the
-    // mirror target's event log (phase-1 paste state=Control-only lands;
-    // state=Control+Shift is received and ignored). Release Shift for the
-    // chord and restore it after, so the user's held modifier state
+    // Ctrl+Shift+V, which most paste bindings reject. Release Shift for
+    // the chord and restore it after, so the user's held modifier state
     // survives the paste. GetAsyncKeyState, not GetKeyboardState: the
     // bridge thread has no message loop, so the per-thread key-state
     // table GetKeyboardState reads is stale across threads.

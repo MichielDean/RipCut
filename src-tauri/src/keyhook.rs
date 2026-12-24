@@ -3,9 +3,8 @@
 //!
 //! Why a separate process: LL-hook callbacks are delivered only to the
 //! message queue of the installing thread, and inside the Tauri app process
-//! that queue never receives them (verified against a tauri-free standalone
-//! build that receive events reliably). The daemon binary is the proven
-//! form; this module brokers the connection and re-launches the daemon.
+//! that queue never receives them. This module brokers the connection and
+//! re-launches the daemon.
 
 use std::sync::mpsc;
 
@@ -45,8 +44,7 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     let (tx, rx) = mpsc::channel::<KeyEvent>();
 
     // A/B mode: RIPCT_INAPP_HOOK=1 runs the identical WH_KEYBOARD_LL hook
-    // in-process (same pattern as hookdaemon, no TCP). If its event stream
-    // survives a full e2e run, the daemon is unnecessary — simplicity wins.
+    // in-process (same pattern as hookdaemon, no TCP).
     if std::env::var("RIPCT_INAPP_HOOK").as_deref() == Ok("1") {
         std::thread::spawn(move || {
             inapp::run(Box::new(move |is_press, vk| {

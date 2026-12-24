@@ -278,8 +278,7 @@ fn simulate_paste() -> Result<(), String> {
     }
     // Deterministic focus handoff: wait (bounded) until this process is
     // no longer the frontmost application, then send Cmd+V into the app
-    // that holds focus -- targeted, exactly like the proven osascript
-    // dispatch. Each cycle consults the pure handoff decision in
+    // that holds focus. Each cycle consults the pure handoff decision in
     // pasteplan (still-frontmost waits, a settled holder names the
     // paste address, a blip the mirror re-asserts keeps waiting).
     use objc2_app_kit::NSWorkspace;

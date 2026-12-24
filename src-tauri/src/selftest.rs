@@ -101,8 +101,8 @@ pub fn run_selftest() -> i32 {
         "Ctrl+Alt+D fired after re-save"
     );
 
-    // 4. hotkey strings parse (worker resolves releases from live settings;
-    //    the rdev-based chord_release_key helper is obsolete)
+    // 4. hotkey strings parse (the worker resolves releases from live
+    //    settings)
     check!(
         "ctrl-based hotkey parses",
         crate::settings::parse_hotkey("Ctrl+Alt+V").is_some(),

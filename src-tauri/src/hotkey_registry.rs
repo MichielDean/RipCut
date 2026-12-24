@@ -216,10 +216,9 @@ pub fn install(
 /// The injected Ctrl+V supplies the hotkey's own key (V), so when the
 /// chord modifiers are still held (a user pasting by Enter before
 /// releasing the chord, or the e2e self-paste-guard scenario) the OS
-/// hotkey fires on our own injection: the bezel re-opens and re-arms,
-/// and the injected Ctrl-up then falls through as a chord release into a
-/// second paste — measured at one paste per ~112 ms (run 50243132653
-/// bridge log). The window suspends through the same `suspend` the
+/// hotkey fires on our own injection: the bezel re-opens and re-arms, and
+/// the injected Ctrl-up then falls through as a chord release into a
+/// second paste. The window suspends through the same `suspend` the
 /// settings UI uses and resumes leniently, so a bad description in the
 /// live settings degrades to "one chord missing" instead of repeating
 /// the strict failure after every paste.

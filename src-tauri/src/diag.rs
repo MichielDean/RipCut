@@ -107,7 +107,7 @@ pub fn env_log(message: &str) {
 }
 
 /// Timestamped tap diagnostic line. Falls back to /tmp when no profile
-/// root resolves (headless SSH sessions on the test Mac).
+/// root resolves.
 #[cfg(target_os = "macos")]
 pub fn tap_log(line: &str) {
     let dir = env_dir().unwrap_or_else(|| PathBuf::from("/tmp"));

@@ -6,7 +6,7 @@
 //! raised by relaunching this binary with `--accessibility-prompt` (a
 //! short-lived child of the app bundle): the in-process
 //! `AXIsProcessTrustedWithOptions` call segfaults inside HIServices/objc in
-//! this Tauri context (seen on macOS 26), and a same-bundle child keeps TCC
+//! this Tauri context, and a same-bundle child keeps TCC
 //! attribution on RipCut itself — prompting from a separate helper binary
 //! would register the grant under the helper and leave RipCut missing from
 //! the Accessibility list.
