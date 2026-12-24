@@ -16,7 +16,7 @@ pub mod wav;
 
 use std::time::Instant;
 
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::dictation::capture::{Discard, Generation, Recording};
 use crate::dictation::store::DictationStore;
@@ -180,6 +180,68 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// ——— dev trigger #3 (e2e / ticket #195): `--dictate-dev <wav>` ———
+///
+/// Runs the file the way `dictate_stop` delivers a live take minus the
+/// capture leg (capture and upload are already platform-verified by the
+/// T1 probes): the wav goes through the real transport, the transcript
+/// becomes the last-dictation slot, and the dictation paste plan
+/// delivers it into whatever holds focus at the beat. `--dictate-delay
+/// <ms>` lets a driver (scripts/e2e) focus the paste target first.
+pub fn dev_wav_arg() -> Option<std::path::PathBuf> {
+    let args: Vec<String> = std::env::args().collect();
+    let idx = args.iter().position(|a| a == "--dictate-dev")?;
+    match args.get(idx + 1) {
+        Some(path) if !path.starts_with("--") => Some(std::path::PathBuf::from(path)),
+        _ => {
+            log::error!("--dictate-dev requires a wav file path argument");
+            None
+        }
+    }
+}
+
+pub fn dev_delay_ms() -> u64 {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter()
+        .position(|a| a == "--dictate-delay")
+        .and_then(|idx| args.get(idx + 1))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5000)
+}
+
+/// The dev-wav run itself: upload → slot → delivery. Runs on its own
+/// thread (the delivery is blocking, never a runtime worker).
+pub fn run_dev_wav(
+    app: &tauri::AppHandle<tauri::Wry>,
+    wav_path: &std::path::Path,
+    delay_ms: u64,
+) -> Result<(), String> {
+    let endpoint = match endpoint_from_env() {
+        Ok(endpoint) => endpoint,
+        Err(e) => {
+            log::error!("dev dictate: {e}");
+            return Err(e);
+        }
+    };
+    let wav = std::fs::read(wav_path).map_err(|e| format!("dev dictate read {wav_path:?}: {e}"))?;
+    let state: State<'_, DictationState> = app.state();
+    let delivery_start = Instant::now();
+    if delay_ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+    }
+    let transport = HttpTransport::new(&endpoint).map_err(|e| e.to_string())?;
+    let text =
+        tauri::async_runtime::block_on(transport.transcribe(wav)).map_err(|e| e.to_string())?;
+    log::info!(
+        "dictation upload: {} µs",
+        delivery_start.elapsed().as_micros()
+    );
+    state.record_slot(&text, now_ms());
+    crate::paste::run_dictation_delivery(app, text.clone());
+    log::info!("dev dictate delivered: {text:?}");
+    Ok(())
 }
 
 fn transcribe_prepared(
