@@ -408,7 +408,7 @@ export async function runMac(ctx) {
     'selfPasteGuard',
   ];
 
-  api.record('accessibility-trust', 'pass', `${ctx.accessibilityDiag}`);
+  ctx.record('accessibility-trust', 'pass', `${ctx.accessibilityDiag}`);
   for (const name of order) {
     if (want(name)) {
       await scenarios[name](ctx);
