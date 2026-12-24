@@ -77,7 +77,7 @@ async function duplicateLaunch(ctx) {
   const fd = fs.openSync(path.join(ctx.workDir, 'dup-launch.log'), 'a');
   const child = spawn(ctx.os.appPath(), [], { stdio: ['ignore', fd, fd], detached: true, env: dns.env });
   child.unref();
-  const backToOne = await pollUntil(() => ctx.os.ripgrepCount() <= before, { timeoutMs: 15_000, intervalMs: 250 });
+  const backToOne = await pollUntil(() => ctx.os.ripgrepCount() <= before, { timeoutMs: 4000, intervalMs: 250 });
   if (!backToOne) {
     ctx.record('duplicate-launch', 'fail', `a second instance kept running (${ctx.os.ripgrepCount()} after the guard window)`);
     return false;
@@ -118,7 +118,7 @@ async function walk(ctx) {
   await tap('0x27'); // daemon steps back exactly once
   await sleep(150);
   await closeChord(); // ctrl release pastes the selection
-  await pollUntil(() => compareEndsWith(readTarget(), expected), { timeoutMs: 15_000, intervalMs: 250 });
+  await pollUntil(() => compareEndsWith(readTarget(), expected), { timeoutMs: 4000, intervalMs: 250 });
   const got = readTarget();
   const ok = compareEndsWith(got, expected);
   ctx.record('walk-prev-paste', ok ? 'pass' : 'fail', ok
@@ -157,7 +157,7 @@ async function roundTrip(ctx) {
   const { resetTarget, clipWrite, clipRead, openBezel, waitBezelVisible, tap, closeChord, readTarget, tapEscape } = ctx.os;
   const preTrip = `e2e-pre-trip-${uid()}`;
   clipWrite(preTrip);
-  const captured = await pollUntil(() => ctx.store.frontText() === preTrip, { timeoutMs: 20_000, intervalMs: 250 });
+  const captured = await pollUntil(() => ctx.store.frontText() === preTrip, { timeoutMs: 5000, intervalMs: 250 });
   if (!captured) {
     ctx.record('paste-back-roundtrip', 'fail', `setup: pre-trip text never captured (front=${ctx.store.frontText()})`);
     return false;
@@ -171,7 +171,7 @@ async function roundTrip(ctx) {
   await openBezel();
   await tap('0x32'); // counter position 2: the second-newest item
   await closeChord(); // release-to-paste
-  await pollUntil(() => compareEndsWith(readTarget(), expected), { timeoutMs: 15_000, intervalMs: 250 });
+  await pollUntil(() => compareEndsWith(readTarget(), expected), { timeoutMs: 4000, intervalMs: 250 });
   const got = readTarget();
   // the clipboard write lands before the target delivery: poll until the
   // pasteboard round-trips the expected text (or the deadline decides)
@@ -189,7 +189,7 @@ async function dedupeCap(ctx) {
   for (let fill = 0; store.length() < 5 && fill < 12; fill += 1) {
     const item = `e2e-fill-${fill}-${uid()}`;
     clipWrite(item);
-    const ok = await pollUntil(() => store.frontText() === item, { timeoutMs: 25_000, intervalMs: 250 });
+    const ok = await pollUntil(() => store.frontText() === item, { timeoutMs: 5000, intervalMs: 250 });
     if (!ok) {
       ctx.record('dedupe-cap', 'fail', `setup: fill copy #${fill + 1} never captured (front=${store.frontText()})`);
       return false;
@@ -198,7 +198,7 @@ async function dedupeCap(ctx) {
   for (let i = 1; i <= 6; i += 1) {
     const text = `e2e-cap-${i}`;
     clipWrite(text);
-    const ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 25_000, intervalMs: 250 });
+    const ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 5000, intervalMs: 250 });
     if (!ok) {
       ctx.record('dedupe-cap', 'fail', `setup: cap write #${i} never captured`);
       return false;
@@ -210,7 +210,7 @@ async function dedupeCap(ctx) {
     return false;
   }
   clipWrite('e2e-cap-4');
-  const recaptured = await pollUntil(() => store.frontText() === 'e2e-cap-4', { timeoutMs: 25_000, intervalMs: 250 });
+  const recaptured = await pollUntil(() => store.frontText() === 'e2e-cap-4', { timeoutMs: 5000, intervalMs: 250 });
   if (!recaptured) {
     ctx.record('dedupe-cap', 'fail', 'setup: re-copy of cap-4 never captured');
     return false;
@@ -242,7 +242,7 @@ async function imageCapture(ctx) {
     } catch {
       return false;
     }
-  }, { timeoutMs: 30_000, intervalMs: 300 });
+  }, { timeoutMs: 5000, intervalMs: 300 });
   ctx.record('image-capture', ok ? 'pass' : 'fail', ok
     ? 'clipboard image captured and persisted next to stores.json'
     : `no image entry captured after a real image write (front=${JSON.stringify(store.history()[0]).slice(0, 50)})`);
@@ -258,14 +258,14 @@ async function selfPasteGuard(ctx) {
   writeSettings(8, false);
   clipWrite('e2e-phase2-reset');
   await startApp();
-  if (!(await pollUntil(() => store.frontText() === 'e2e-phase2-reset', { timeoutMs: 15_000, intervalMs: 250 }))) {
+  if (!(await pollUntil(() => store.frontText() === 'e2e-phase2-reset', { timeoutMs: 4000, intervalMs: 250 }))) {
     ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
     return false;
   }
   for (const c of ['a', 'b', 'c', 'd']) {
     const text = `e2e-selfp-${c}`;
     clipWrite(text);
-    const ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 20_000, intervalMs: 250 });
+    const ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 5000, intervalMs: 250 });
     if (!ok) {
       ctx.record('self-paste-guard', 'fail', `setup: '${text}' never captured (front=${store.frontText()})`);
       return false;

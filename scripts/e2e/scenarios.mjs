@@ -51,7 +51,7 @@ export async function captureText(ctx) {
   }
   const beta = `e2e-beta-${uid()}`;
   clipWrite(beta);
-  const ok2 = await pollUntil(() => store.frontText() === beta, { timeoutMs: 40_000, intervalMs: 250 });
+  const ok2 = await pollUntil(() => store.frontText() === beta, { timeoutMs: 5000, intervalMs: 250 });
   ctx.record('capture-order', ok2 ? 'pass' : 'fail', ok2
     ? 'second seed captured: newest-first order confirmed'
     : `second seed never captured (front=${store.frontText()})`);
@@ -65,7 +65,7 @@ export async function uiRenders(ctx) {
   const ok = await pollUntil(() => {
     const line = lastViewLine();
     return line.includes(`counter=1/${expectedLen} `) || (line.endsWith(`counter=1/${expectedLen}`) && expectedLen >= 10);
-  }, { timeoutMs: 30_000, intervalMs: 250 });
+  }, { timeoutMs: 5000, intervalMs: 250 });
   const line = lastViewLine();
   const got = (line.match(/app=([0-9.]+)/) || [])[1];
   if (ok && got === appVersionFromPackage()) {
@@ -91,7 +91,7 @@ export async function duplicateLaunch(ctx) {
   const fd = fs.openSync(path.join(ctx.workDir, 'dup-launch.log'), 'a');
   const child = spawn(ctx.os.appPath(), [], { stdio: ['ignore', fd, fd], detached: true });
   child.unref();
-  const backToOne = await pollUntil(() => ctx.os.ripgrepCount() === 1, { timeoutMs: 15_000, intervalMs: 250 });
+  const backToOne = await pollUntil(() => ctx.os.ripgrepCount() === 1, { timeoutMs: 5000, intervalMs: 250 });
   if (!backToOne) {
     ctx.record('duplicate-launch', 'fail', 'a second instance kept running (singleton guard failed)');
     return false;
@@ -206,7 +206,7 @@ export async function roundTrip(ctx) {
   // must visibly change it
   const preTrip = `e2e-pre-trip-${uid()}`;
   clipWrite(preTrip);
-  await pollUntil(() => store.frontText() === preTrip, { timeoutMs: 15_000, intervalMs: 250 });
+  await pollUntil(() => store.frontText() === preTrip, { timeoutMs: 5000, intervalMs: 250 });
   const expected = store.textAt(1);
   if (expected === null) {
     ctx.record('paste-back-roundtrip', 'fail', 'store lacks a text item at position 2');
@@ -235,7 +235,7 @@ export async function dedupeCap(ctx) {
   while (store.length() < 5) {
     const fill = `e2e-fill-${uid()}`;
     clipWrite(fill);
-    const ok = await pollUntil(() => store.frontText() === fill, { timeoutMs: 20_000, intervalMs: 250 });
+    const ok = await pollUntil(() => store.frontText() === fill, { timeoutMs: 5000, intervalMs: 250 });
     if (!ok) {
       ctx.record('dedupe-cap', 'fail', `copy '${fill}' never captured (capture likely broken)`);
       return false;
@@ -250,14 +250,14 @@ export async function dedupeCap(ctx) {
   for (let i = 1; i <= 6; i += 1) {
     const text = `e2e-cap-${i}`;
     clipWrite(text);
-    await pollUntil(() => store.frontText() === text, { timeoutMs: 30_000, intervalMs: 250 });
+    await pollUntil(() => store.frontText() === text, { timeoutMs: 5000, intervalMs: 250 });
   }
   if (store.length() !== 5) {
     ctx.record('dedupe-cap', 'fail', `history held ${store.length()} items after 7 unique copies (limit 5 in settings.json)`);
     return false;
   }
   clipWrite('e2e-cap-4');
-  await pollUntil(() => store.frontText() === 'e2e-cap-4', { timeoutMs: 30_000, intervalMs: 250 });
+  await pollUntil(() => store.frontText() === 'e2e-cap-4', { timeoutMs: 5000, intervalMs: 250 });
   const dup = store.occurrencesOf('e2e-cap-4');
   const ok = store.frontText() === 'e2e-cap-4' && dup === 1;
   ctx.record('dedupe-cap', ok ? 'pass' : 'fail', ok
@@ -338,7 +338,7 @@ export async function selfPasteGuard(ctx) {
   for (const c of ['a', 'b', 'c', 'd']) {
     const text = `e2e-selfp-${c}`;
     clipWrite(text);
-    await pollUntil(() => store.frontText() === text, { timeoutMs: 30_000, intervalMs: 250 });
+    await pollUntil(() => store.frontText() === text, { timeoutMs: 5000, intervalMs: 250 });
   }
   const expected = store.textAt(2);
   if (expected === null) {
@@ -480,7 +480,7 @@ async function roundTripBeats(ctx, beats) {
   }
   const preTrip = `e2e-pre-trip-${uid()}`;
   clipWrite(preTrip);
-  await pollUntil(() => ctx.store.frontText() === preTrip, { timeoutMs: 15_000, intervalMs: 250 });
+  await pollUntil(() => ctx.store.frontText() === preTrip, { timeoutMs: 5000, intervalMs: 250 });
   const expected = ctx.store.textAt(1);
   if (expected === null) {
     ctx.record('paste-back-roundtrip', 'fail', 'store lacks a text item at position 2');
@@ -515,14 +515,14 @@ async function selfPasteGuardBeats(ctx, beats) {
   const reset = 'e2e-phase2-reset';
   clipWrite(reset);
   await startApp();
-  if (!(await pollUntil(() => store.frontText() === reset, { timeoutMs: 15_000, intervalMs: 250 }))) {
+  if (!(await pollUntil(() => store.frontText() === reset, { timeoutMs: 5000, intervalMs: 250 }))) {
     ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
     return false;
   }
   for (const c of ['a', 'b', 'c', 'd']) {
     const text = `e2e-selfp-${c}`;
     clipWrite(text);
-    await pollUntil(() => store.frontText() === text, { timeoutMs: 20_000, intervalMs: 250 });
+    await pollUntil(() => store.frontText() === text, { timeoutMs: 5000, intervalMs: 250 });
   }
   const expected = store.textAt(2);
   if (!(await requireTarget()) || !(await resetTarget())) {
