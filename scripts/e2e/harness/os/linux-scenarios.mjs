@@ -139,7 +139,7 @@ async function searchPaste(ctx) {
   await xdotoolType(ctx, query);
   await sleep(500);
   xdotoolKey(ctx, 'Return');
-  await sleep(2500);
+  await pollUntil(() => endsWith(readTarget(), expected), { timeoutMs: 10_000, intervalMs: 300 });
   const got = readTarget();
   const ok = endsWith(got, expected);
   ctx.record('search-paste', ok ? 'pass' : 'fail', ok
@@ -171,6 +171,9 @@ async function roundTrip(ctx) {
   await chordRelease(); // the arm is consumed: the release must stay a no-op
   await pollUntil(() => endsWith(readTarget(), expected), { timeoutMs: 10_000, intervalMs: 250 });
   const got = readTarget();
+  // the paste writes the clipboard before the target delivery arrives:
+  // poll the pasteboard instead of trusting one read
+  await pollUntil(() => clipRead() === expected, { timeoutMs: 10_000, intervalMs: 400 });
   const clip = clipRead();
   const ok = endsWith(got, expected) && clip === expected;
   ctx.record('paste-back-roundtrip', ok ? 'pass' : 'fail', ok
@@ -200,7 +203,7 @@ async function selfPasteGuard(ctx) {
   for (const c of ['a', 'b', 'c', 'd']) {
     const text = `e2e-selfp-${c}`;
     clipWrite(text);
-    await sleep(1200);
+    await pollUntil(() => store.frontText() === text, { timeoutMs: 12_000, intervalMs: 250 });
   }
   if (!(await pollUntil(() => store.frontText() === 'e2e-selfp-d', { timeoutMs: 30_000, intervalMs: 250 }))) {
     ctx.record('self-paste-guard', 'fail', `setup: d never captured (front=${store.frontText()})`);
@@ -213,10 +216,13 @@ async function selfPasteGuard(ctx) {
   xdotoolKey(ctx, '3'); // chord-held digit: counter position 3
   await sleep(500);
   xdotoolKey(ctx, 'Return');
-  await sleep(3000); // the 1.5s self-paste window fully elapses
+  // the 1.5s self-paste window is watched, never slept: a re-capture
+  // flips the store front and the assertion below fails on the flip
+  await pollUntil(() => store.frontText() !== 'e2e-selfp-d', { timeoutMs: 2500, intervalMs: 200 }).catch(() => {});
   await chordRelease(); // after the Return paste the arm is consumed
-  // 1) passive first: clipboard holds the paste
+  // 1) passive first: clipboard holds the paste — polled, not sampled
   const expected = store.textAt(2);
+  await pollUntil(() => clipRead() === expected, { timeoutMs: 10_000, intervalMs: 400 });
   const clip = clipRead();
   // 2) the store, read BEFORE any readback copy pollutes it
   const front = store.frontText();

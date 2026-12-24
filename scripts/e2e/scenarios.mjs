@@ -421,9 +421,7 @@ async function walkBeats(ctx, beats) {
   await ctx.os.waitBezelVisible(8000);
   await shot('bezel-open.png');
   await beats.stepRight();
-  await sleep(600);
   await beats.enter();
-  await sleep(600);
   await beats.release();
   const ok = await pollReadbackGte(ctx, expected, 12_000);
   const got = readTarget();
@@ -453,11 +451,12 @@ async function searchBeats(ctx, beats) {
   await beats.open();
   await ctx.os.waitBezelVisible(8000);
   await beats.tab();
-  await sleep(500);
   await beats.release();
-  await sleep(400);
   await shot('bezel-search.png');
   await beats.type(query);
+  // the query lands in the focused mirror as scratch too: wait for the
+  // typed query to arrive before pressing Enter (reactive, not a settle)
+  await pollUntil(() => (readTarget() || '').endsWith(query), { timeoutMs: 4000, intervalMs: 200 });
   await beats.enter();
   const ok = await pollUntil(() => (readTarget() || '').endsWith(expected), { timeoutMs: 10_000, intervalMs: 250 });
   ctx.record('search-paste', ok ? 'pass' : 'fail', ok
@@ -489,6 +488,9 @@ async function roundTripBeats(ctx, beats) {
   await beats.enter();
   await readbackMatches(ctx, expected, 12_000);
   const got = readTarget();
+  // the paste writes the pasteboard before the target delivery arrives:
+  // poll the pasteboard instead of trusting one read
+  await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 10_000, intervalMs: 400 });
   const clip = String(await clipRead());
   const ok = got === expected && clip === expected;
   ctx.record('paste-back-roundtrip', ok ? 'pass' : 'fail', ok
@@ -525,14 +527,16 @@ async function selfPasteGuardBeats(ctx, beats) {
   await beats.open();
   await waitBezelVisible();
   await beats.stepRight();
-  await sleep(500);
   await beats.stepRight();
-  await sleep(500);
   await beats.enter();
   await sleep(400);
   await beats.release();
   await waitBezelGone();
+  // the 1.5s self-paste window is watched, never slept: a re-capture
+  // flips the store front and the assertion below fails on the flip
   await pollUntil(() => store.frontText() !== 'e2e-selfp-d', { timeoutMs: 2500, intervalMs: 200 }).catch(() => {});
+  // the paste writes the pasteboard before the target delivery: poll it
+  await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 10_000, intervalMs: 400 });
   const clip = String(await clipRead());
   const front = store.frontText();
   const dup = store.occurrencesOf(expected ?? '\u0000');

@@ -281,9 +281,12 @@ async function selfPasteGuard(ctx) {
   await waitBezelVisible();
   await tap('0x33'); // counter position 3
   await tap('0x0D'); // Enter crosses the stream: paste
-  await sleep(3000); // the 1.5s self-paste window fully elapses
+  // the 1.5s self-paste window is watched, never slept: a re-capture
+  // flips the store front and the assertion below fails on the flip
+  await pollUntil(() => store.frontText() !== 'e2e-selfp-d', { timeoutMs: 2500, intervalMs: 200 }).catch(() => {});
   await closeChord(); // after the Enter paste the arm is consumed
   // order: clipboard, then the store, then the foreground readback
+  await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 10_000, intervalMs: 400 });
   const clip = String(await clipRead());
   const front = store.frontText();
   const cnt = store.occurrencesOf(expected);
