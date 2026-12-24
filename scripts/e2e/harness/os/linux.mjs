@@ -42,6 +42,10 @@ const sh = (bin, args, opts = {}) => {
 };
 
 const xdotool = (args, opts = {}) => {
+  const envD = dns.env.DISPLAY;
+  if (opts.loud) {
+    console.error(`e2e: xdotool ${args.join(' ')} display-env=${envD} display-var=${DISPLAY}`);
+  }
   const r = spawnSync('/usr/bin/xdotool', args, { encoding: 'utf8', env: { ...dns.env, DISPLAY } });
   if (r.status !== 0 && opts.loud) {
     console.error(`e2e: xdotool ${args.join(' ')} failed: ${r.stderr}`);
@@ -102,14 +106,17 @@ async function startTarget() {
   if (!ok) {
     throw new Error('RipCutTarget window never appeared (see e2e logs/target.log)');
   }
-  xdotool(['windowactivate', '--sync', windowId], { loud: true });
+  // no --sync: on this Xvfb/xdotool combination the activation request
+  // makes the server exit cleanly (CI + local, window 0x600004); activate
+  // without sync and settle with a poll instead
+  xdotool(['windowactivate', windowId], { loud: true });
   TARGET_WIN = windowId;
 }
 
 const focusTarget = async () => {
-  const res = xdotool(['windowactivate', '--sync', TARGET_WIN]);
-  if (!res.ok) {
-    xdotool(['windowfocus', '--sync', TARGET_WIN]);
+  xdotool(['windowactivate', TARGET_WIN]);
+  if (!xdotool(['windowactive', TARGET_WIN]).ok) {
+    xdotool(['windowfocus', TARGET_WIN]);
   }
   await sleep(300);
 };
@@ -267,8 +274,17 @@ async function startXvfb() {
   if (fs.existsSync(sock)) {
     throw new Error(`display ${DISPLAY} already in use; pick another with E2E_DISPLAY`);
   }
+  console.error(`e2e: linux adapter: display=${DISPLAY} sock-exists=${fs.existsSync(sock)} e2e_display_env=${dns.env.E2E_DISPLAY}`);
+  const xvfbStderr = fs.openSync(path.join(OUT, 'logs', 'xvfb.log'), 'a');
   const xvfb = spawn('/usr/bin/Xvfb', [DISPLAY, '-screen', '0', '1280x800x24'], {
-    stdio: 'ignore',
+    stdio: ['ignore', 'ignore', xvfbStderr],
+    detached: true,
+  });
+  xvfb.on('exit', (code, sig) => {
+    console.error(`e2e: xvfb exited: code=${code} sig=${sig}`);
+  });
+  xvfb.on('error', (e) => {
+    console.error(`e2e: xvfb spawn error: ${e}`);
   });
   XVFB_PID = xvfb.pid;
   dns.on('exit', () => {
@@ -285,9 +301,12 @@ async function startXvfb() {
   });
   xvfb.unref();
   const up = await pollUntil(() => {
-    const probe = xdotool(['getdisplaygeometry']);
+    const probe = xdotool(['getdisplaygeometry'], { loud: true });
     return probe.ok && probe.stdout.length > 0;
   }, { timeoutMs: 15_000, intervalMs: 250 });
+  if (up) {
+    console.error(`e2e: linux adapter: xvfb up (pid ${xvfb.pid})`);
+  }
   if (!up) {
     throw new Error('Xvfb did not come up');
   }
