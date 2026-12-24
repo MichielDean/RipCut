@@ -75,6 +75,7 @@ impl HttpTransport {
     /// `endpoint_base` is the server root, e.g. `http://host:11435`; the
     /// transcription path is appended.
     pub fn new(endpoint_base: &str) -> Result<Self, TransportError> {
+        install_crypto_provider_once();
         let url = reqwest::Url::parse(endpoint_base)
             .ok()
             .map(|mut u| {
@@ -152,6 +153,19 @@ impl DictationTransport for HttpTransport {
             Err(last_err.expect("retry loop ran at least once"))
         })
     }
+}
+
+/// Installs the ring TLS crypto provider for the reqwest stack, once per
+/// process. The local dictation server speaks plain HTTP so TLS never
+/// negotiates today, but rustls panics on config creation without a
+/// provider — install it before any request can happen. Re-installation
+/// attempts stay silent: whoever got there first wins.
+fn install_crypto_provider_once() {
+    // ring lacks post-quantum TLS, which only matters the day a remote
+    // HTTPS endpoint exists; the deployed server is plain HTTP (see spec
+    // #193: local-first, nothing leaves the machine)
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 async fn parse_text(resp: reqwest::Response) -> Result<String, TransportError> {
