@@ -12,10 +12,6 @@ on:
         description: "'false' on a docs-only PR: the job's steps skip so it completes as a fast success with its required check name"
         type: string
         default: ''
-      e2e_mode:
-        description: mac e2e gate (linux/windows always run the full chain)
-        type: string
-        default: core
       os:
         description: runner os that runs this e2e
         type: string
@@ -61,12 +57,8 @@ jobs:
           chmod +x src-tauri/target/release/ripcut.exe src-tauri/target/release/mirror-target.exe src-tauri/target/release/hookdaemon.exe 2>/dev/null || true
           node scripts/e2e/harness/run.mjs windows
       - name: run full-chain e2e (macos)
-        # mac core keeps the synthetic-input-verifiable scenarios; the
-        # keyboard-stepping scenarios are dispatch-only (the tap cannot
-        # see synthetic events on virtualized runners)
+        # single tier: the complete chain on every OS
         if: inputs.heavy != 'false' && (runner.os == 'macOS')
-        env:
-          E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
         run: |
           chmod +x src-tauri/target/release/ripcut src-tauri/target/release/hookdaemon src-tauri/target/release/mirror-target
           node scripts/e2e/harness/run.mjs macos

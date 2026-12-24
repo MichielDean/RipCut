@@ -19,7 +19,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import dns from 'node:process';
+
 import { pollUntil } from './harness/lib/poll.mjs';
 import { makeMinimalRedPng } from './harness/lib/red-png.mjs';
 

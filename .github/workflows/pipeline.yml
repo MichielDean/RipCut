@@ -33,12 +33,7 @@ on:
   schedule:
     - cron: '0 6 * * 1'
   workflow_dispatch:
-    inputs:
-      e2e_mode:
-        description: mac e2e gate (linux/windows always run the full chain)
-        type: choice
-        options: [core, full]
-        default: core
+    inputs: {}
 
 permissions:
   contents: write
@@ -203,7 +198,6 @@ jobs:
     needs: [build-linux, classify]
     uses: ./.github/workflows/e2e.yml
     with:
-      e2e_mode: ${{ inputs.e2e_mode || 'core' }}
       heavy: ${{ needs.classify.outputs.heavy }}
       os: ubuntu-latest
       name: linux
@@ -214,7 +208,6 @@ jobs:
     needs: [build-macos, classify]
     uses: ./.github/workflows/e2e.yml
     with:
-      e2e_mode: ${{ inputs.e2e_mode || 'core' }}
       heavy: ${{ needs.classify.outputs.heavy }}
       os: macos-latest
       name: macos
@@ -225,7 +218,6 @@ jobs:
     needs: [build-windows, classify]
     uses: ./.github/workflows/e2e.yml
     with:
-      e2e_mode: ${{ inputs.e2e_mode || 'core' }}
       heavy: ${{ needs.classify.outputs.heavy }}
       os: windows-latest
       name: windows
