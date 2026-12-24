@@ -29,12 +29,18 @@ use tao::event_loop::{ControlFlow, EventLoop};
 use tao::keyboard::KeyCode;
 use tao::window::WindowBuilder;
 
+// ── macOS frontmost keeper ────────────────────────────────────────────
+// (runner images re-activate Terminal every few hundred ms; NSApp-level
+// activation is the part tao's set_focus cannot reach)
 #[cfg(target_os = "macos")]
 fn activate_app() {
-    use objc2_app_kit::{NSApplication, NSApplicationActivationOptions};
-    let app = NSApplication::sharedApplication();
-    if !app.isActive() {
-        app.activate(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        if !app.isActive() {
+            app.activate();
+        }
     }
 }
 #[cfg(not(target_os = "macos"))]
