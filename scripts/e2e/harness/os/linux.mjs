@@ -356,6 +356,8 @@ export async function run(ctx) {
   ctx.store = new Store(path.join(APP_DATA, 'stores.json'));
   VIEW_LOG = path.join(APP_DATA, 'ripcut-debug.log');
   dns.env.RIPCUT_STORE_KEY = dns.env.RIPCUT_STORE_KEY || (await sh('/usr/bin/openssl', ['rand', '-base64', '32'], { must: true }));
+  console.error(`e2e: linux adapter: store key length=${(dns.env.RIPCUT_STORE_KEY || '').length} xdg=${dns.env.XDG_DATA_HOME}`);
+  dns.env.RUST_LOG = 'debug';
 
   // leftover sweep: a previous run's app may still hold the singleton
   // port (its 'duplicate launch exits' would insta-kill this run's app)
