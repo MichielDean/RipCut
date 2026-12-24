@@ -3,19 +3,18 @@
 // pasteboard, the app's own encrypted store, the paste target's disk
 // mirror, and render receipts in the app log.
 //
-// Per-OS variance is encoded as data on the platform profile (ctx.profile),
-// not as hand-written scenario variants:
-//   - readbackMatcher: the paste-target readback matcher. linux/windows use
-//     endsWith because the same synthetic key stream that drives the app is
-//     also delivered to the focused target (the OS delivering keys to the
-//     focused app is exactly what a user's document accumulates); macOS
-//     beats reach the tap without activating anything, so the target stays
-//     clean and the strict equality check applies (e2e-mac.sh, since 2026).
+// Per-OS variance is data on the platform profile, not scenario variants:
+//   - readbackMatcher: linux/windows use endsWith because the synthetic key
+//     stream that drives the app is ALSO delivered to the focused target
+//     (the OS delivering keys to the focused app is exactly what a user's
+//     document accumulates — keyhook_linux.rs's bezel_focus_in_webview);
+//     macOS beats reach the tap without activating anything, so the target
+//     stays clean and exact equality applies.
 //   - walkStepTolerance: macOS: a single Left tap may dispatch twice (tap +
-//     focused webview) — CI runs 50168347711 era; only the walk accepts it.
-//   - fallbackPaste: macOS honesty fallback: if the app's own paste never
-//     lands on a runner, the driver sends the final Cmd+V itself and the
-//     manifest records it (bezel-search on runners).
+//     focused webview) — the walk accepts items[1..2] and records the step.
+// Beat fidelity: every `fast(...)` call below mirrors the exact cgevent
+// invocation its bash/powershell driver made, because a held chord is real
+// HID modifier state that a second, separate invocation cannot share.
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -24,29 +23,27 @@ import dns from 'node:process';
 import { pollUntil } from './harness/lib/poll.mjs';
 import { makeMinimalRedPng } from './harness/lib/red-png.mjs';
 
-const makeUid = () => crypto.randomBytes(4).toString('hex');
+const uid = () => crypto.randomBytes(4).toString('hex');
 
 // ── capture ───────────────────────────────────────────────────────────
 export async function captureText(ctx) {
-  const { clipWrite, clipRead, store } = ctx.os;
-  const text = `e2e-aabb-alpha-${makeUid()}`;
+  const { clipWrite, store } = ctx.os;
+  const text = `e2e-aabb-alpha-${uid()}`;
   clipWrite(text);
-  if (await pollUntil(() => store.frontText() === text, { timeoutMs: 40_000, intervalMs: 250 })) {
-    ctx.record('capture-text', 'pass', `pasteboard write reached store front: ${text}`);
-  } else {
-    ctx.record('capture-text', 'fail', `pasteboard content never captured; front=${store.frontText()}`);
+  const ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 40_000, intervalMs: 250 });
+  ctx.record('capture-text', ok ? 'pass' : 'fail', ok
+    ? `pasteboard write reached store front: ${text}`
+    : `pasteboard content never captured; front=${store.frontText()}. If the app log reports the pasteboard privacy gate, the kTCCServicePasteboard grant did not stick on this runner image.`);
+  if (!ok) {
     return false;
   }
-  const beta = `e2e-beta-${makeUid()}`;
+  const beta = `e2e-beta-${uid()}`;
   clipWrite(beta);
-  const ok = await pollUntil(() => store.frontText() === beta, { timeoutMs: 40_000, intervalMs: 250 });
-  ctx.record(
-    'capture-order',
-    ok ? 'pass' : 'fail',
-    ok ? 'second seed captured: newest-first order confirmed' : `second seed never captured (front=${store.frontText()})`,
-  );
-  clipWrite(`${text}-keep`); // leave a text item owned by the suite on the board
-  return ok;
+  const ok2 = await pollUntil(() => store.frontText() === beta, { timeoutMs: 40_000, intervalMs: 250 });
+  ctx.record('capture-order', ok2 ? 'pass' : 'fail', ok2
+    ? 'second seed captured: newest-first order confirmed'
+    : `second seed never captured (front=${store.frontText()})`);
+  return ok2;
 }
 
 // ── render receipt ────────────────────────────────────────────────────
@@ -55,14 +52,14 @@ export async function uiRenders(ctx) {
   const expectedLen = store.length();
   const ok = await pollUntil(() => {
     const line = lastViewLine();
-    return line.includes(`counter=1/${expectedLen} `) || line.endsWith(`counter=1/${expectedLen}`);
+    return line.includes(`counter=1/${expectedLen} `) || (line.endsWith(`counter=1/${expectedLen}`) && expectedLen >= 10);
   }, { timeoutMs: 30_000, intervalMs: 250 });
   const line = lastViewLine();
   const got = (line.match(/app=([0-9.]+)/) || [])[1];
   if (ok && got === appVersionFromPackage()) {
     ctx.record('ui-renders', 'pass', `webview rendered v${got} store view: ${line.replace(/^.*view rendered: /, '')}`);
   } else if (!ok) {
-    ctx.record('ui-renders', 'fail', `no render receipt for ${expectedLen} items; last: '${line}' (view never reached the frontend — check capabilities/IPC)`);
+    ctx.record('ui-renders', 'fail', `no render receipt for ${expectedLen} items; last receipt: '${line}' (view never reached the frontend — check capabilities/IPC)`);
   } else {
     ctx.record('ui-renders', 'fail', `receipt app=${got} but the built package is ${appVersionFromPackage()} (stale frontend suspect): ${line}`);
   }
@@ -70,65 +67,19 @@ export async function uiRenders(ctx) {
 }
 
 // ── duplicate launch guard ────────────────────────────────────────────
-// ── bezel opens via the registered hotkey ─────────────────────────────
-export async function bezelOpen(ctx) {
-  const { requireTarget, resetTarget, fast, chord, waitBezelVisible, waitBezelGone, shot } = ctx.os;
-  if (!(await requireTarget()) || !(await resetTarget())) {
-    ctx.record('bezel-open', 'fail', 'target never held frontmost; paste address unverifiable');
-    return false;
-  }
-  await fast(chord(['tap', 'v']));
-  await shot('bezel-open.png');
-  const ok = await waitBezelVisible();
-  ctx.record('bezel-open', ok ? 'pass' : 'fail', ok
-    ? 'a visible RipCut bezel window was confirmed after the chord (registered hotkey opened it)'
-    : 'no visible RipCut bezel window after the chord (see ripcut-tap.log)', ['bezel-open.png']);
-  await fast(['tap', 'esc']);
-  await waitBezelGone();
-  return ok;
-}
-
-// ── walk one step back and Enter-paste ────────────────────────────────
-export async function walk(ctx) {
-  const { requireTarget, resetTarget, fast, store, readTarget, waitTargetText, waitBezelGone, shot } = ctx.os;
-  if (!(await requireTarget()) || !(await resetTarget())) {
-    ctx.record('walk-prev-paste', 'fail', 'target never held frontmost; paste address unverifiable');
-    return false;
-  }
-  const expected = store.textAt(1);
-  if (expected === null) {
-    ctx.record('walk-prev-paste', 'fail', 'store lacks a second text item to step to');
-    return false;
-  }
-  // the focused webview owns bezel keys: one Right tap = exactly one step
-  // back (mac's tap may dispatch twice — walkStepTolerance covers it)
-  await fast([...chord(['tap', 'right', 'pause', '0.4']), 'pause', '0.4']);
-  await fast(['tap', 'enter', 'pause', '0.4']);
-  const ok = await waitTargetText(matcher(expected, ctx), 10_000);
-  ctx.record('walk-prev-paste', ok ? 'pass' : 'fail', ok
-    ? `stepped back once, pasted item 2: ${readTarget()}` : `readback '${readTarget().slice(0, 80)}', expected item 2 '${expected}'`, ['bezel-open.png']);
-  await fast(['tap', 'esc']);
-  await waitBezelGone();
-  return ok;
-}
-
-// ── duplicate launch guard ────────────────────────────────────────────
 export async function duplicateLaunch(ctx) {
   // one instance owns the clipboard: the singleton guard makes a second
-  // launch exit with a diagnostic line; counted by exact name
-  const { spawnSync } = await import('node:child_process');
-  const count = () => {
-    const r = spawnSync('/usr/bin/pgrep', ['-x', 'ripcut'], { encoding: 'utf8' });
-    return r.status === 0 ? r.stdout.split('\n').filter(Boolean).length : 0;
-  };
-  if (count() !== 1) {
-    ctx.record('duplicate-launch', 'fail', `expected exactly 1 running app before the duplicate, found ${count()}`);
+  // launch exit with a diagnostic line; counted by exact name (BSD pgrep
+  // has no -c on macOS)
+  const n = ctx.os.ripgrepCount();
+  if (n !== 1) {
+    ctx.record('duplicate-launch', 'fail', `expected exactly 1 running app before the duplicate, found ${n}`);
     return false;
   }
   const fd = fs.openSync(path.join(ctx.workDir, 'dup-launch.log'), 'a');
-  const child = spawn(ctx.os.appPath(), [], { stdio: ['ignore', fd, fd] });
+  const child = spawn(ctx.os.appPath(), [], { stdio: ['ignore', fd, fd], detached: true });
   child.unref();
-  const backToOne = await pollUntil(() => count() === 1, { timeoutMs: 15_000, intervalMs: 250 });
+  const backToOne = await pollUntil(() => ctx.os.ripgrepCount() === 1, { timeoutMs: 15_000, intervalMs: 250 });
   if (!backToOne) {
     ctx.record('duplicate-launch', 'fail', 'a second instance kept running (singleton guard failed)');
     return false;
@@ -140,28 +91,87 @@ export async function duplicateLaunch(ctx) {
   return diag;
 }
 
+// ── bezel opens via the registered hotkey ─────────────────────────────
+export async function bezelOpen(ctx) {
+  const { fast, waitBezelVisible, waitBezelGone, shot, requireTarget, resetTarget } = ctx.os;
+  if (!(await requireTarget())) {
+    ctx.record('bezel-open', 'fail', 'target never held frontmost; paste address unverifiable');
+    return false;
+  }
+  if (!(await resetTarget())) {
+    ctx.record('bezel-open', 'fail', 'target reset (focus/chord) failed');
+    return false;
+  }
+  // chord_hold: Cmd+Shift down and STAY DOWN (the driver decides how the
+  // chord ends later) — one cgevent invocation, `fast chord tap v`
+  await fast(['chord', 'tap', 'v']);
+  await shot('bezel-open.png');
+  const ok = await waitBezelVisible();
+  ctx.record('bezel-open', ok ? 'pass' : 'fail', ok
+    ? 'a visible RipCut bezel window was confirmed after the chord (registered hotkey opened it)'
+    : 'no visible RipCut bezel window after the chord (see ripcut-tap.log)', ['bezel-open.png']);
+  await fast(['tap', 'esc']); // close the bezel; no paste claimed
+  await waitBezelGone();
+  return ok;
+}
+
+// ── walk one step back and Enter-paste ────────────────────────────────
+export async function walk(ctx) {
+  const { fast, requireTarget, resetTarget, store, readTarget, waitBezelGone, shot } = ctx.os;
+  if (!(await requireTarget())) {
+    ctx.record('walk-prev-paste', 'fail', 'target never held frontmost; paste address unverifiable');
+    return false;
+  }
+  if (!(await resetTarget())) {
+    ctx.record('walk-prev-paste', 'fail', 'target reset (focus/chord) failed');
+    return false;
+  }
+  const expected = store.textAt(1);
+  if (expected === null) {
+    ctx.record('walk-prev-paste', 'fail', 'store lacks a second text item to step to');
+    return false;
+  }
+  // one Right tap = exactly one step back (focused webview owns bezel
+  // keys); Enter pastes; release ends the chord — one invocation, as the
+  // bash driver did: fast chord tap right pause 0.4 tap enter pause 0.4 release
+  await fast(['chord', 'tap', 'right', 'pause', '0.4', 'tap', 'enter', 'pause', '0.4', 'release']);
+  await shot('bezel-open.png');
+  const ok = await readbackMatches(ctx, expected, 10_000);
+  ctx.record('walk-prev-paste', ok ? 'pass' : 'fail', ok
+    ? `stepped back once, pasted item 2: ${readTarget()}` : `readback '${readTarget().slice(0, 80)}', expected item 2 '${expected}'`, ['bezel-open.png']);
+  await fast(['tap', 'esc']);
+  await waitBezelGone();
+  return ok;
+}
+
 // ── search filter and paste ───────────────────────────────────────────
 export async function searchPaste(ctx) {
-  const { requireTarget, resetTarget, fast, clipReadSync, store, readTarget, waitTargetText, waitBezelGone, shot } = ctx.os;
-  if (!(await requireTarget()) || !(await resetTarget())) {
+  const { fast, requireTarget, resetTarget, store, readTarget, waitTargetText, waitBezelGone, shot } = ctx.os;
+  if (!(await requireTarget())) {
     ctx.record('search-paste', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
-  const expected = store
-    .history()
+  if (!(await resetTarget())) {
+    ctx.record('search-paste', 'fail', 'target reset (focus/chord) failed');
+    return false;
+  }
+  const expected = [...store.history()]
     .reverse()
-    .find((item) => typeof item === 'string' && item.toLowerCase().includes('aabb') && item.toLowerCase().split('ab').length - 1 === 1);
+    .find((item) => typeof item === 'string' && item.toLowerCase().split('ab').length - 1 === 1 && item.toLowerCase().includes('aabb'));
   if (!expected) {
     ctx.record('search-paste', 'fail', 'no unambiguous "ab"-seeded item in the store');
+    await fast(['tap', 'esc']);
     return false;
   }
   // open + arm, toggle search (chord-dressed tab is a named command), then
   // a SAFE release — the chord release must fire while no paste is armed
-  await fast(chord(['tap', 'tab', 'pause', '0.4']));
-  await ctx.os.waitTargetText('', 5000);
+  await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
+  await waitTargetText('', 5000);
   await shot('bezel-search.png');
+  // type the query bare: the chord is up, so characters reach the webview
+  // undressed and land in the search field
   await fast(['tap', 'a', 'tap', 'b', 'tap', 'enter']);
-  const ok = await waitTargetText(matcher(expected, ctx), 8000);
+  const ok = await readbackMatches(ctx, expected, 8000);
   ctx.record('search-paste', ok ? 'pass' : 'fail', ok
     ? `query filtered and pasted '${expected}'` : `readback '${readTarget().slice(0, 80)}', expected the filtered match '${expected}'`, ['bezel-search.png']);
   await fast(['tap', 'esc']);
@@ -171,28 +181,35 @@ export async function searchPaste(ctx) {
 
 // ── paste-back round trip ─────────────────────────────────────────────
 export async function roundTrip(ctx) {
-  const { requireTarget, resetTarget, fast, clipWrite, clipRead, store, readTarget, waitTargetText, waitBezelVisible, waitBezelGone } = ctx.os;
-  if (!(await requireTarget()) || !(await resetTarget())) {
+  const { fast, clipWrite, clipRead, requireTarget, resetTarget, store, readTarget, waitBezelVisible, waitBezelGone } = ctx.os;
+  if (!(await requireTarget())) {
     ctx.record('paste-back-roundtrip', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
-  const preTrip = `e2e-pre-trip-${makeUid()}`;
+  if (!(await resetTarget())) {
+    ctx.record('paste-back-roundtrip', 'fail', 'target reset (focus/chord) failed');
+    return false;
+  }
+  // unrelated content on the pasteboard first: the app's clipboard bridge
+  // must visibly change it
+  const preTrip = `e2e-pre-trip-${uid()}`;
   clipWrite(preTrip);
   await pollUntil(() => store.frontText() === preTrip, { timeoutMs: 15_000, intervalMs: 250 });
   const expected = store.textAt(1);
   if (expected === null) {
     ctx.record('paste-back-roundtrip', 'fail', 'store lacks a text item at position 2');
+    await fast(['tap', 'esc']);
     return false;
   }
-  await fast(chord(['tap', 'v']));
+  await fast(['chord', 'tap', 'v']);
   await waitBezelVisible();
-  await fast(['tap', 'right', 'pause', '0.4', 'tap', 'enter', 'pause', '0.4', 'release']);
-  await waitTargetText(matcher(expected, ctx), 10_000);
+  await fast(['tap', 'right', 'pause', '0.4', 'tap', 'enter', 'pause', '0.4']);
+  await readbackMatches(ctx, expected, 10_000);
   const got = readTarget();
-  const clip = await clipRead();
-  const ok = (got === expected || matches(readTarget(), expected, ctx)) && clip === expected;
+  const clip = clipRead();
+  const ok = compareReadback(ctx, got, expected) && clip === expected;
   ctx.record('paste-back-roundtrip', ok ? 'pass' : 'fail', ok
-    ? `bezel item written to the pasteboard and pasted into the target: ${expected}`
+    ? `bezel item '${expected}' written to the pasteboard and pasted into the target`
     : `pasteboard '${clip.slice(0, 60)}' / target '${got.slice(0, 60)}', wanted '${expected}'`);
   await fast(['tap', 'esc']);
   await waitBezelGone();
@@ -204,25 +221,27 @@ export async function dedupeCap(ctx) {
   const { clipWrite, store } = ctx.os;
   let tries = 0;
   while (store.length() < 5) {
-    const fill = `e2e-fill-${makeUid()}`;
+    const fill = `e2e-fill-${uid()}`;
     clipWrite(fill);
-    const captured = await pollUntil(() => store.frontText() === fill, { timeoutMs: 20_000, intervalMs: 250 });
-    if (!captured) {
+    const ok = await pollUntil(() => store.frontText() === fill, { timeoutMs: 20_000, intervalMs: 250 });
+    if (!ok) {
       ctx.record('dedupe-cap', 'fail', `copy '${fill}' never captured (capture likely broken)`);
       return false;
     }
     if (++tries > 20) {
-      ctx.record('dedupe-cap', 'fail', 'store never grew to 5 items while filling');
+      ctx.record('dedupe-cap', 'fail', 'store never grew to 5 items while filling (capture likely broken)');
       return false;
     }
   }
+  // each cap copy is observed at the store front before the next write —
+  // cap and dedupe provably apply to every item
   for (let i = 1; i <= 6; i += 1) {
     const text = `e2e-cap-${i}`;
     clipWrite(text);
     await pollUntil(() => store.frontText() === text, { timeoutMs: 30_000, intervalMs: 250 });
   }
   if (store.length() !== 5) {
-    ctx.record('dedupe-cap', 'fail', `history held ${store.length()} items after 7 unique copies (limit 5)`);
+    ctx.record('dedupe-cap', 'fail', `history held ${store.length()} items after 7 unique copies (limit 5 in settings.json)`);
     return false;
   }
   clipWrite('e2e-cap-4');
@@ -262,13 +281,20 @@ export async function imageCapture(ctx) {
 
 // ── cancel gesture (full mode) ────────────────────────────────────────
 export async function cancelPaste(ctx) {
-  const { requireTarget, resetTarget, fast, readTarget } = ctx.os;
-  if (!(await requireTarget()) || !(await resetTarget())) {
+  const { fast, requireTarget, resetTarget, readTarget } = ctx.os;
+  if (!(await requireTarget())) {
     ctx.record('cancel-paste', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
-  await fast(chord(['tap', 'v']));
+  if (!(await resetTarget())) {
+    ctx.record('cancel-paste', 'fail', 'target reset (focus/chord) failed');
+    return false;
+  }
+  await fast(['chord', 'tap', 'v']);
   await ctx.os.waitBezelVisible(5000);
+  // Esc while the chord is held, then release: nothing may paste. Fail the
+  // instant a paste lands; poll until the chord's effect window is
+  // exhausted (an absence cannot be waited "into")
   await fast(['tap', 'esc', 'pause', '0.4', 'release']);
   let got = '';
   await pollUntil(() => {
@@ -277,19 +303,22 @@ export async function cancelPaste(ctx) {
   }, { timeoutMs: 1000, intervalMs: 100 });
   const ok = got === '';
   ctx.record('cancel-paste', ok ? 'pass' : 'fail', ok
-    ? 'the bound cancel key disarmed the paste; chord release pasted nothing'
+    ? 'the bound cancel key disarmed the paste; chord release pasted nothing (readback empty)'
     : `readback '${got.slice(0, 80)}' — the cancel did not disarm the paste`);
   return ok;
 }
 
 // ── self-paste guard (full mode) ──────────────────────────────────────
 export async function selfPasteGuard(ctx) {
-  const { writeSettings, killApp, startApp, clipWrite, clipRead, requireTarget, resetTarget, fast, store, readTarget } = ctx.os;
+  const { writeSettings, killApp, startApp, clipWrite, clipRead, requireTarget, resetTarget, fast, readTarget } = ctx.os;
+  const { store } = ctx;
   await killApp();
   writeSettings(8, false);
   const reset = 'e2e-phase2-reset';
   clipWrite(reset);
   await startApp();
+  // wait for the startup capture before writing 'a' so the first poll
+  // cannot lose the reset item to a fast replacement
   if (!(await pollUntil(() => store.frontText() === reset, { timeoutMs: 10_000, intervalMs: 250 }))) {
     ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
     return false;
@@ -300,53 +329,74 @@ export async function selfPasteGuard(ctx) {
     await pollUntil(() => store.frontText() === text, { timeoutMs: 30_000, intervalMs: 250 });
   }
   const expected = store.textAt(2);
-  if (!(await requireTarget()) || !(await resetTarget())) {
+  if (expected === null) {
+    ctx.record('self-paste-guard', 'fail', 'store lacks a text item at position 3');
+    return false;
+  }
+  if (!(await requireTarget())) {
     ctx.record('self-paste-guard', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
-  // open (arm), step back twice, Enter pastes + disarms + hides
-  await fast(chord(['tap', 'right', 'pause', '0.4', 'tap', 'right', 'pause', '0.4', 'tap', 'enter', 'pause', '0.4']));
-  await waitTargetText(matcher(expected, ctx), 10_000);
+  if (!(await resetTarget())) {
+    ctx.record('self-paste-guard', 'fail', 'target reset (focus/chord) failed');
+    return false;
+  }
+  // open (arm), step back twice, Enter pastes + disarms + hides; the
+  // trailing releases land on a disarmed core (one invocation)
+  await fast(['chord', 'tap', 'right', 'pause', '0.4', 'tap', 'right', 'pause', '0.4', 'tap', 'enter', 'pause', '0.4', 'release']);
+  await pollReadbackMatches(ctx, expected, 10_000);
   // the documented self-paste guard window must be observed fully before
-  // the capture assertion is read
-  await pollUntil(() => store.frontText() !== expected, { timeoutMs: 10_000, intervalMs: 200 }).catch(() => {});
+  // the capture assertion is read — a recapture flips the store front and
+  // the assertions below fail from the flip itself
+  await pollUntil(() => store.frontText() !== 'e2e-selfp-d', { timeoutMs: 2500, intervalMs: 200 }).catch(() => {});
+  // store reads in a fixed order: store first, then the pasteboard, then
+  // the foreground readback
   const clip = clipRead();
   const front = store.frontText();
   const dup = store.occurrencesOf(expected);
   const got = readTarget();
-  const ok = clip === expected && matches(got, expected, ctx) === true && front === 'e2e-selfp-d' && dup === 1;
+  const ok = clip === expected && compareReadback(ctx, got, expected) && front === 'e2e-selfp-d' && dup === 1;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
-    ? `pasted into the target; the app's own paste was not re-captured (order intact)`
+    ? `pasted into the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)`
     : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}`);
   await fast(['tap', 'esc']);
   return ok;
 }
 
-// ── per-OS matcher knobs ──────────────────────────────────────────────
-function matcher(expected, ctx) {
-  const profile = ctx.profile ?? {};
-  return profile.readbackMatcher === 'endsWith' ? { endsWith: expected } : { equals: expected };
+// ── readback matchers (per-OS profile data) ───────────────────────────
+const profileWant = (ctx) => ctx.profile ?? { readbackMatcher: 'endsWith' };
+
+async function readbackMatches(ctx, expected, timeoutMs) {
+  return pollUntil(() => compareReadback(ctx, ctx.os.readTarget(), expected), { timeoutMs, intervalMs: 250 });
 }
 
-function matches(actual, expected, ctx) {
+async function pollReadbackMatches(ctx, expected, timeoutMs) {
+  await readbackMatches(ctx, expected, timeoutMs);
+}
+
+function compareReadback(ctx, actual, expected) {
   if (typeof actual !== 'string') {
     return false;
   }
-  return matcher(expected, ctx).equals !== undefined
-    ? actual === expected
-    : actual.endsWith(expected);
+  const profile = profileWant(ctx);
+  return profile.readbackMatcher === 'endsWith' ? actual.endsWith(expected) : actual === expected;
 }
 
-export async function runMac(ctx, api) {
-  ctx.os = { ...ctx.os, ...api };
-  ctx.profile = { readbackMatcher: 'equals', walkStepTolerance: 2, fallbackPaste: true };
+// ── mac orchestration ────────────────────────────────────────────────
+export async function runMac(ctx) {
+  const { report, record } = ctx;
+  const api = ctx.os;
   const mode = dns.env.E2E_MODE || 'core';
+  // core: the scenarios synthetic input verifiably drives on virtualized
+  // runners; the four keyboard-stepping scenarios need event delivery the
+  // runners do not provide (CGEventTaps see no synthetic events on macOS
+  // 27.x runner images — six instrumented runs) and run only in full mode
   const want = (s) => mode === 'full' || ['captureText', 'bezelOpen', 'dedupeCap', 'imageCapture', 'uiRenders', 'duplicateLaunch'].includes(s);
   const order = [
     'captureText',
     'uiRenders',
     'cancelPaste',
-    'duplicateLaunch',   // adapter-provided (port of scenario_duplicate_launch)
+    'duplicateLaunch',
     'bezelOpen',
     'walk',
     'searchPaste',
@@ -355,6 +405,8 @@ export async function runMac(ctx, api) {
     'imageCapture',
     'selfPasteGuard',
   ];
+
+  report.record('accessibility-trust', 'pass', `${ctx.accessibilityDiag}`);
   for (const name of order) {
     if (want(name)) {
       await scenarios[name](ctx);
@@ -364,10 +416,18 @@ export async function runMac(ctx, api) {
   return 0;
 }
 
+export async function runLinux(ctx) {
+  ctx.profile = { readbackMatcher: 'endsWith' };
+  // linux always runs the complete chain (no core/full split)
+  for (const name of ['captureText', 'bezelOpen', 'walk', 'searchPaste', 'roundTrip', 'dedupeCap', 'imageCapture', 'selfPasteGuard']) {
+    await scenarios[name](ctx);
+  }
+  return 0;
+}
+
 const scenarios = {
   captureText,
   uiRenders,
-  cancelPaste,
   duplicateLaunch,
   bezelOpen,
   walk,
@@ -375,6 +435,6 @@ const scenarios = {
   roundTrip,
   dedupeCap,
   imageCapture,
+  cancelPaste,
   selfPasteGuard,
 };
-

@@ -63,7 +63,9 @@ jobs:
         if: inputs.heavy != 'false' && (runner.os == 'macOS')
         env:
           E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
-        run: chmod +x src-tauri/target/release/ripcut src-tauri/target/release/hookdaemon && scripts/e2e/e2e-mac.sh
+        run: |
+          chmod +x src-tauri/target/release/ripcut src-tauri/target/release/hookdaemon src-tauri/target/release/mirror-target
+          node scripts/e2e/harness/run.mjs macos
       - name: capture screenshot gallery (linux)
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./src-tauri/target/release/ripcut --shots=shots

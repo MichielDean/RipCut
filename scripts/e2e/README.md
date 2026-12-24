@@ -104,15 +104,15 @@ recipe (see the run summary for the CI-confirmed status per OS).
 
 ## macOS paste target
 
-The paste target is a Swift/AppKit mirror window
-(`mirror-target.swift`, compiled to `mirror-target` at run start with
-`swiftc` — Xcode command line tools required). Same contract as the Tk
-window Linux uses: the text buffer mirrors to disk on every change plus
-a 300ms tick (`E2E_TARGET_OUT`), and it re-asserts frontmost against the
-runner's Terminal re-activation (`E2E_TARGET_FRONTMOST=keep`). It
-replaced the Tk target on macOS because Tk's cold start on runner images
-blocked inside `tk.Tk()` for the whole 240s buffer-wait — the mac e2e's
-entire overhead; AppKit cold-starts in about a second.
+The paste target is `mirror-target`, one compiled Rust binary
+(`mirror-target/` crate) shared by all three OS drivers and carried in
+the e2e build artifact — never in a release installer. The buffer mirror
+to `E2E_TARGET_OUT` on every change plus a 300ms tick is the shared
+contract; the mac run keeps the frontmost keeper
+(`E2E_TARGET_FRONTMOST=keep`). It replaced Tk (mac) because Tk's cold
+start on runner images blocked inside `tk.Tk()` for the whole 240s
+buffer-wait — the mac e2e's entire overhead; the compiled target
+cold-starts in about a second.
 
 ## Troubleshooting
 

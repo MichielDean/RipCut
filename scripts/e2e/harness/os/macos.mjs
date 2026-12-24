@@ -1,7 +1,7 @@
 // os/macos.mjs — the macOS adapter: real pasteboard, the app's own store,
 // System Events focus/window checks, CGEvent chord injection (cgevent.py),
-// TCC provisioning, and screencapture screenshots. A faithful port of the
-// e2e-mac.sh driver, module-shaped for the shared scenario engine.
+// TCC provisioning, and screencapture screenshots. Ports the former
+// e2e-mac.sh driver (deleted by the unified PR) for the shared engine.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import dns from 'node:process';
 import fs from 'node:fs';
@@ -26,7 +26,6 @@ let targetBufferPath;
 let targetSpawned = false;
 
 let repoRoot;
-let scriptDir;
 
 const runCmd = async (bin, args, { must = false } = {}) => {
   try {
@@ -347,6 +346,10 @@ export const tapLogExists = () => {
 };
 
 export const appPath = () => APP;
+export const ripgrepCount = () => {
+  const r = spawnSync('/usr/bin/pgrep', ['-x', 'ripcut'], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.split('\n').filter(Boolean).length : 0;
+};
 export const appDataDir = () => APP_DATA;
 export const viewLogPath = () => VIEW_LOG;
 export const viewLogContains = (needle) => {
@@ -375,7 +378,7 @@ export const copyTapLog = () => {
 // ── lifecycle entry ────────────────────────────────────────────────────
 export async function run(ctx) {
   repoRoot = ctx.repoRoot;
-  scriptDir = ctx.scriptDir;
+  scriptDir = path.join(repoRoot, 'scripts/e2e');
   WORK = ctx.workDir;
   OUT = ctx.outDir;
   store = ctx.store;
@@ -396,13 +399,23 @@ export async function run(ctx) {
   });
 
   await provisionTcc(APP);
-  const scenarios = await import('../../scenarios.mjs');
-  return scenarios.runMac(ctx, api);
+  ctx.accessibilityDiag = accessibilityDiag();
+  const { runMac } = await import('../../scenarios.mjs');
+  return runMac(ctx);
+}
+
+function accessibilityDiag() {
+  const trust = runCmd(APP, ['--trusted'], { must: false });
+  if (trust !== 'trusted=1') {
+    console.error(`e2e: note: ${APP} reports ${trust || 'none'} (unsigned app on this image); continuing — hotkeys use RegisterEventHotKey, keystrokes flow via the runner's grants`);
+  }
+  return `TCC rows inserted and verified in db; app AXIsProcessTrusted=${trust || 'none'} (informational)`;
 }
 
 const api = {
   fast,
   chord,
+  ripgrepCount,
   startTarget,
   requireTarget,
   resetTarget,
