@@ -154,7 +154,7 @@ async function searchPaste(ctx) {
 }
 
 async function roundTrip(ctx) {
-  const { resetTarget, clipWrite, openBezel, waitBezelVisible, tap, closeChord, readTarget, tapEscape } = ctx.os;
+  const { resetTarget, clipWrite, clipRead, openBezel, waitBezelVisible, tap, closeChord, readTarget, tapEscape } = ctx.os;
   const preTrip = `e2e-pre-trip-${uid()}`;
   clipWrite(preTrip);
   const captured = await pollUntil(() => ctx.store.frontText() === preTrip, { timeoutMs: 20_000, intervalMs: 250 });
