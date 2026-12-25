@@ -112,6 +112,10 @@ async function seedUntilFront(ctx, text, timeoutMs = 9000) {
   return pollUntil(() => {
     if (ctx.os.clipRead() !== text) {
       ctx.os.clipWrite(text);
+    } else if (ctx.os.clipRead() !== text) {
+      // two consecutive matches: the clip is stable — stop rewriting (a
+      // lingering rewrite would stomp the app's own paste-write later)
+      return ctx.store.frontText() === text;
     }
     return ctx.store.frontText() === text;
   }, { timeoutMs, intervalMs: 250 });
@@ -140,6 +144,9 @@ async function keyUntilReceipt(ctx, send, matchFn, { timeoutMs = 4000, attempts 
   return false;
 }
 const receiptNum = (line, field) => Number((line.match(new RegExp(`${field}=(\\d+)`)) || [])[1] ?? -1);
+// the app's armed paste auto-fires 1.5s after arming (the self-paste
+// window): every armed-state beat must resolve inside it
+const ARM_WINDOW = { timeoutMs: 500, intervalMs: 120, attempts: 2 };
 
 // ── bezel opens via the registered hotkey ─────────────────────────────
 
@@ -524,7 +531,7 @@ async function walkBeats(ctx, beats) {
   await ctx.os.waitBezelVisible(8000);
   await ctx.os.activateRipcut();
   await shot('bezel-open.png');
-  stepped1 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1);
+  stepped1 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
   if (stepped1) {
     await beats.enter();
   }
@@ -593,7 +600,7 @@ async function roundTripBeats(ctx, beats) {
   await beats.open();
   await waitBezelVisible();
   await ctx.os.activateRipcut();
-  const stepped = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1);
+  const stepped = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
   if (stepped) {
     await beats.enter();
   }
@@ -639,9 +646,9 @@ async function selfPasteGuardBeats(ctx, beats) {
   await beats.open();
   await waitBezelVisible();
   await ctx.os.activateRipcut();
-  let stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1);
+  let stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
   if (stepped2) {
-    stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 2);
+    stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 2, ARM_WINDOW);
   }
   if (stepped2) {
     await beats.enter();

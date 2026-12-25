@@ -1,7 +1,7 @@
 // mirror-target — the e2e paste target used by the unified test harness on
 // all three OSes: a real, focusable text window that mirrors its text buffer
-// to disk (E2E_TARGET_OUT) on every change plus a 300ms tick, so paste
-// assertions read externally observable state instead of app APIs.
+// to disk (E2E_TARGET_OUT), so paste assertions read externally observable
+// state instead of app APIs.
 //
 // It is an instrument, never the app and never installed: build.yml compiles
 // it next to RipCut and only the e2e artifact stream carries it; installers
@@ -10,6 +10,22 @@
 // The buffer starts as "start" (parity with the per-OS targets it replaces)
 // and is mirrored before window creation, so harness readiness is
 // independent of runner window-server cold start.
+//
+// Architecture: the tao event loop thread handles only window/key events
+// (plus the mac focus reassert), mutating shared state. An independent
+// pump thread runs a guaranteed 100ms tick for everything the event loop
+// cannot be trusted with on CI: the timer tick was starved there by
+// keystroke storms (two ticks in a 2.5s paste window, seen across runs).
+// The pump owns the single clipboard instance (one arboard object keeps
+// the X11 selection ownership) and performs: the E2E_TARGET_CTRL 'clear'
+// pump (the adapter's on-demand reset; keystroke resets are undeliverable
+// on CI), paste resolution, copy requests, and the mirror.
+//
+// Paste resolution (why armed-and-diffed, not one-shot): the app's
+// paste-back keystroke races its own clipboard write with no delivery
+// guarantee on CI's Xvfb/tao stack, so the pump compares the clipboard
+// against its arm-time snapshot (temporal: repeated identical pastes
+// still insert) or inserts whatever is current at the deadline.
 //
 // Editing model matches what the drivers type:
 //   - ReceivedImeText inserts at the end (caret is always the end)
@@ -22,12 +38,15 @@
 // accumulates), which is exactly what the harness's ends-with readbacks
 // tolerate.
 use arboard::Clipboard;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tao::event::{ElementState, Event, StartCause, WindowEvent};
-use tao::keyboard::ModifiersState;
 use tao::event_loop::{ControlFlow, EventLoop};
 use tao::keyboard::KeyCode;
 use tao::window::WindowBuilder;
+
+const PUMP_PERIOD: Duration = Duration::from_millis(100);
+const PASTE_DEADLINE: Duration = Duration::from_millis(2500);
 
 // ── macOS frontmost keeper ────────────────────────────────────────────
 // (runner images re-activate Terminal every few hundred ms; NSApp-level
@@ -79,63 +98,31 @@ fn should_reassert(target_focused: bool) -> bool {
     !target_focused
 }
 
-struct Target {
+#[derive(Default)]
+struct Shared {
     text: String,
     selected: bool,
+    chord: bool,
     focused: bool,
-    modifiers: ModifiersState,
-    out_path: String,
-    ctrl_path: Option<String>,
-    keep_front: bool,
-    clipboard: Option<Clipboard>,
-    last_pasted: String,
-    // armed by the KeyV chord handler; the 300ms tick consumes it with a
-    // non-blocking clipboard check so the event loop never stalls.
-    // One-shot reads inserted the previous clipboard generation (the
-    // keystroke races the app's clipboard write); insert when the
-    // clipboard CHANGES from the arm-time snapshot (temporal, so
-    // repeated identical pastes still insert) or at deadline.
+    copy_requested: bool,
+    paste_arm_pending: bool,
     paste_armed_at: Option<Instant>,
     paste_clip_at_arm: String,
     mirror_error_logged: bool,
 }
 
-impl Target {
-    // the 300ms tick doubles as the control-file pump: on CI's Xvfb/tao
-    // stack no KeyboardInput ever reaches the window (text arrives only
-    // through ReceivedImeText), so the adapter's F2 reset is dead there —
-    // a 'clear' sentinel in E2E_TARGET_CTRL is the delivery-proof reset
-    fn pump_ctrl(&mut self) {
-        let Some(p) = &self.ctrl_path else { return };
-        let Ok(body) = std::fs::read_to_string(p) else { return };
-        let want = body.trim().eq_ignore_ascii_case("clear");
-        let _ = std::fs::remove_file(p);
-        if want && !(self.text.is_empty() && !self.selected) {
-            self.clear_all();
-            self.mirror();
-            eprintln!("mirror-target: ctrl clear applied");
-        }
-    }
-    fn mirror(&mut self) {
-        if let Err(e) = std::fs::write(&self.out_path, self.text.as_bytes()) {
-            if !self.mirror_error_logged {
-                self.mirror_error_logged = true;
-                eprintln!("mirror-target: mirror write failed: {e}");
-            }
-        }
-    }
-    fn clear_all(&mut self) {
-        eprintln!("mirror-target: clear-all (was {:?}", self.text);
-        self.text.clear();
-        self.selected = false;
-    }
+impl Shared {
     fn insert(&mut self, s: &str) {
         if self.selected {
             self.text.clear();
             self.selected = false;
         }
         self.text.push_str(s);
-        eprintln!("mirror-target: insert {:?} -> {:?}", s, self.text);
+    }
+    fn clear_all(&mut self) {
+        self.text.clear();
+        self.selected = false;
+        self.paste_armed_at = None;
     }
     fn clear_or_pop(&mut self) {
         if self.selected {
@@ -145,82 +132,107 @@ impl Target {
             self.text.pop();
         }
     }
-    // KeyV arms the paste; the tick resolves it (see paste_armed_at).
-    fn arm_paste(&mut self) {
-        eprintln!("mirror-target: arm, clip={:?}", self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()));
-        self.paste_armed_at = Some(Instant::now());
-        self.paste_clip_at_arm = self
-            .clipboard
-            .as_mut()
-            .and_then(|cb| cb.get_text().ok())
-            .unwrap_or_default();
-    }
-    // Non-blocking paste resolution on the 300ms tick: one-shot reads
-    // inserted the PREVIOUS clipboard generation (the keystroke races the
-    // app's clipboard write). Insert when the clipboard CHANGES from the
-    // arm-time snapshot (temporal: repeated identical pastes still
-    // insert), or whatever is current at the deadline.
-    fn pump_paste(&mut self) {
-        if self.paste_armed_at.is_none() {
-            return;
-        }
-        let expired = self.paste_armed_at.unwrap().elapsed() > Duration::from_millis(2500);
-        let Some(s) = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()) else {
-            if expired {
-                self.paste_armed_at = None;
+    fn mirror(&mut self, out_path: &str) {
+        if let Err(e) = std::fs::write(out_path, self.text.as_bytes()) {
+            if !self.mirror_error_logged {
+                self.mirror_error_logged = true;
+                eprintln!("mirror-target: mirror write failed: {e}");
             }
-            return;
-        };
-        eprintln!("mirror-target: pump tick clip={:?}", s);
-        if !s.is_empty() && s != self.paste_clip_at_arm {
-            self.last_pasted = s.clone();
-            self.insert(&s);
-            self.paste_armed_at = None;
-            return;
-        }
-        if expired {
-            self.last_pasted = s.clone();
-            self.insert(&s);
-            self.paste_armed_at = None;
         }
     }
-    fn copy(&mut self) {
-        if let Some(cb) = self.clipboard.as_mut() {
-            let _ = cb.set_text(self.text.clone());
+}
+
+fn pump(shared: &Arc<Mutex<Shared>>, out_path: &str, ctrl_path: Option<String>) {
+    // one clipboard instance for reads and writes: X11 selection
+    // ownership lives with the last object that set text
+    let mut clipboard = Clipboard::new().ok();
+    let mut mirrored: Option<String> = None;
+    loop {
+        std::thread::sleep(PUMP_PERIOD);
+        let Ok(mut shared) = shared.lock() else { continue };
+        // ctrl pump: 'clear' is the adapter's on-demand reset; consume the
+        // sentinel so a stale file cannot keep clearing
+        if let Some(p) = &ctrl_path {
+            if let Ok(body) = std::fs::read_to_string(p) {
+                let want = body.trim().eq_ignore_ascii_case("clear");
+                let _ = std::fs::remove_file(p);
+                if want && !(shared.text.is_empty() && !shared.selected) {
+                    shared.clear_all();
+                    shared.mirror(out_path);
+                    mirrored = Some(shared.text.clone());
+                }
+            }
         }
-    }
-    fn chord(&self) -> bool {
-        self.modifiers.control_key() || self.modifiers.super_key()
+        // arm a requested paste from this thread so the arm-time snapshot
+        // and the tick reads use the same clipboard instance
+        if shared.paste_arm_pending {
+            eprintln!("mirror-target: arm pending seen");
+            shared.paste_arm_pending = false;
+            shared.paste_clip_at_arm = clipboard
+                .as_mut()
+                .and_then(|cb| cb.get_text().ok())
+                .unwrap_or_default();
+            shared.paste_armed_at = Some(Instant::now());
+        }
+        // copy: the round-trip beat reads the buffer back off the board
+        if shared.copy_requested {
+            shared.copy_requested = false;
+            if let Some(cb) = &mut clipboard {
+                let _ = cb.set_text(shared.text.clone());
+            }
+        }
+        // paste resolution: insert when the clipboard has moved off its
+        // arm-time snapshot, or whatever is current at the deadline
+        if let Some(armed) = shared.paste_armed_at {
+            let expired = armed.elapsed() > PASTE_DEADLINE;
+            let cur = clipboard
+                .as_mut()
+                .and_then(|cb| cb.get_text().ok())
+                .unwrap_or_default();
+            eprintln!("mirror-target: pump paste tick clip={:?} snapshot={:?} expired={}", cur, shared.paste_clip_at_arm, expired);
+            if !cur.is_empty() && cur != shared.paste_clip_at_arm {
+                shared.insert(&cur);
+                shared.paste_armed_at = None;
+            } else if expired {
+                shared.insert(&cur);
+                shared.paste_armed_at = None;
+            }
+        }
+        if mirrored.as_deref() != Some(shared.text.as_str()) {
+            shared.mirror(out_path);
+            mirrored = Some(shared.text.clone());
+        }
     }
 }
 
 fn main() {
-    let out_path = match std::env::var("E2E_TARGET_OUT") {
-        Ok(p) if !p.is_empty() => p,
-        _ => {
-            eprintln!("mirror-target: E2E_TARGET_OUT is required");
-            std::process::exit(2);
-        }
+    let Ok(out_path_string) = std::env::var("E2E_TARGET_OUT") else {
+        eprintln!("mirror-target: E2E_TARGET_OUT is required");
+        std::process::exit(2);
     };
+    if out_path_string.is_empty() {
+        eprintln!("mirror-target: E2E_TARGET_OUT is required");
+        std::process::exit(2);
+    }
     let ctrl_path = std::env::var("E2E_TARGET_CTRL").ok().filter(|p| !p.is_empty());
     // readiness observable: mirror the startup buffer before any window
     // work, mirroring the Tk target's startup-mirror contract
-    let mut target = Target {
-        text: "start".to_string(),
-        selected: false,
-        focused: false,
-        modifiers: ModifiersState::empty(),
-        out_path,
-        ctrl_path,
-        keep_front: (std::env::var("E2E_TARGET_FRONTMOST").unwrap_or_default()) == "keep",
-        clipboard: Clipboard::new().ok(),
-        last_pasted: String::new(),
-        paste_armed_at: None,
-        paste_clip_at_arm: String::new(),
-        mirror_error_logged: false,
-    };
-    target.mirror();
+    {
+        let mut s = Shared::default();
+        s.text = "start".to_string();
+        s.mirror(&out_path_string);
+    }
     eprintln!("mirror-target: started, startup buffer mirrored");
+
+    let shared: Arc<Mutex<Shared>> = Arc::new(Mutex::new(Shared::default()));
+    std::thread::Builder::new()
+        .name("pump".into())
+        .spawn({
+            let shared = shared.clone();
+            let out_path_string = out_path_string.clone();
+            move || pump(&shared, &out_path_string, ctrl_path)
+        })
+        .expect("mirror-target: pump thread");
 
     let event_loop = EventLoop::new();
     let window = WindowBuilder::new()
@@ -235,79 +247,69 @@ fn main() {
     window.set_focus();
     #[cfg(target_os = "macos")]
     activate_app();
-    let mut next_ping = Instant::now() + Duration::from_millis(300);
+    let keep_front = (std::env::var("E2E_TARGET_FRONTMOST").unwrap_or_default()) == "keep";
+    let shared_for_events = shared.clone();
 
     event_loop.run(move |event, _, control_flow| match event {
         Event::NewEvents(StartCause::ResumeTimeReached { .. })
         | Event::NewEvents(StartCause::Init) => {
-            if target.keep_front && should_reassert(target.focused) {
-                window.set_focus();
-                activate_app();
+            if keep_front {
+                let focused = shared_for_events.lock().map(|s| s.focused).unwrap_or(true);
+                if should_reassert(focused) {
+                    window.set_focus();
+                    activate_app();
+                }
             }
-            if event_time_to_ping(&mut next_ping) {
-                target.pump_ctrl();
-                target.pump_paste();
-                target.mirror();
+            // the pump thread owns all periodic work; on macOS the reassert
+            // gate needs its own timer, on Linux X events wake the loop as
+            // they arrive
+            #[cfg(target_os = "macos")]
+            {
+                *control_flow = ControlFlow::WaitUntil(Instant::now() + PUMP_PERIOD);
             }
-            *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(300));
-        }
-        Event::MainEventsCleared => {
-            *control_flow = ControlFlow::WaitUntil(next_ping);
+            #[cfg(not(target_os = "macos"))]
+            {
+                *control_flow = ControlFlow::Wait;
+            }
         }
         Event::WindowEvent { event, .. } => match event {
             WindowEvent::CloseRequested => *control_flow = ControlFlow::Exit,
             WindowEvent::Focused(f) => {
-                target.focused = f;
+                if let Ok(mut s) = shared_for_events.lock() {
+                    s.focused = f;
+                }
             }
             WindowEvent::ModifiersChanged(m) => {
-                target.modifiers = m;
+                let chord = m.control_key() || m.super_key();
+                if let Ok(mut s) = shared_for_events.lock() {
+                    s.chord = chord;
+                }
             }
             WindowEvent::ReceivedImeText(s) => {
-                eprintln!("mirror-target: ime {:?}", s);
-                if !target.chord() {
-                    target.insert(&s);
-                    target.mirror();
+                if let Ok(mut sh) = shared_for_events.lock() {
+                    if !sh.chord {
+                        sh.insert(&s);
+                    }
                 }
             }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed =>
             {
-                match event.physical_key {
-                    KeyCode::KeyA if target.chord() => target.selected = true,
-                    KeyCode::KeyV if target.chord() => {
-                        target.arm_paste();
-                        target.mirror();
+                if let Ok(mut sh) = shared_for_events.lock() {
+                    match event.physical_key {
+                        KeyCode::KeyA if sh.chord => sh.selected = true,
+                        KeyCode::KeyV if sh.chord => sh.paste_arm_pending = true,
+                        KeyCode::KeyC if sh.chord => sh.copy_requested = true,
+                        KeyCode::Backspace if !sh.chord => sh.clear_or_pop(),
+                        KeyCode::Delete if !sh.chord => sh.clear_or_pop(),
+                        KeyCode::F2 => sh.clear_all(),
+                        KeyCode::Enter | KeyCode::NumpadEnter if !sh.chord => sh.insert("\n"),
+                        _ => {}
                     }
-                    KeyCode::KeyC if target.chord() => target.copy(),
-                    KeyCode::Backspace if !target.chord() => {
-                        target.clear_or_pop();
-                        target.mirror();
-                    }
-                    KeyCode::Delete if !target.chord() => {
-                        target.clear_or_pop();
-                        target.mirror();
-                    }
-                    KeyCode::F2 => {
-                        target.clear_all();
-                        target.mirror();
-                    }
-                    KeyCode::Enter | KeyCode::NumpadEnter if !target.chord() => {
-                        target.insert("\n");
-                        target.mirror();
-                    }
-                    _ => {}
                 }
             }
             _ => {}
         },
         _ => {}
     });
-}
-
-fn event_time_to_ping(next: &mut Instant) -> bool {
-    let due = Instant::now() >= *next;
-    if due {
-        *next = Instant::now() + Duration::from_millis(300);
-    }
-    due
 }

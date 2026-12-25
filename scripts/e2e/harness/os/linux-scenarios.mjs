@@ -220,9 +220,11 @@ async function selfPasteGuard(ctx) {
     // state-verified: re-issue the counter digit until the receipt shows
     // the selection standing on index 2, then Enter pastes it
     let jumped = false;
-    for (let d = 0; d < 3 && !jumped; d += 1) {
+    // the armed paste auto-fires 1.5s after arming: the verify loop must
+    // resolve inside the window
+    for (let d = 0; d < 2 && !jumped; d += 1) {
       xdotoolKey(ctx, '3'); // counter position 3
-      jumped = await pollUntil(() => (ctx.os.lastViewLine?.() || '').includes('selection=2'), { timeoutMs: 3000, intervalMs: 250 });
+      jumped = await pollUntil(() => (ctx.os.lastViewLine?.() || '').includes('selection=2'), { timeoutMs: 400, intervalMs: 150 });
     }
     const expected0 = store.textAt(2);
     if (jumped) {
