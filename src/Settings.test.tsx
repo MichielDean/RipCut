@@ -10,6 +10,8 @@ const savedSettings = {
   hotkey: "Ctrl+Shift+V",
   hotkey_prev: "Ctrl+Shift+Left",
   hotkey_next: "Ctrl+Shift+Right",
+    hotkey_dictate: "Ctrl+Shift+D",
+    dictation_trigger_mode: "hold",
   history_limit: 250,
   start_minimized: true,
   move_pasted_to_top: false,
@@ -161,13 +163,28 @@ describe("Settings page", () => {
   it("commits the cancel-key select as one field", async () => {
     await renderLoaded();
     await userEvent.selectOptions(
-      screen.getByRole("combobox"),
+      screen.getByLabelText(/Cancel key/i),
       screen.getByRole("option", { name: "Space" }),
     );
 
     expect(mockedInvoke).toHaveBeenCalledWith(
       "update_settings",
       expect.objectContaining({ patch: { field: "cancel_key", value: "space" } }),
+    );
+  });
+
+  it("commits the dictation trigger mode as one field", async () => {
+    await renderLoaded();
+    await userEvent.selectOptions(
+      screen.getByLabelText(/Dictation trigger/i),
+      screen.getByRole("option", { name: /^Toggle/ }),
+    );
+
+    expect(mockedInvoke).toHaveBeenCalledWith(
+      "update_settings",
+      expect.objectContaining({
+        patch: { field: "dictation_trigger_mode", value: "toggle" },
+      }),
     );
   });
 

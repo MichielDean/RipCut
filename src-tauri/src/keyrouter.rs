@@ -15,17 +15,23 @@ pub enum Role {
     Prev,
     /// Walk one entry forward while the bezel is visible.
     Next,
+    /// Dictation chord: hold-to-talk or tap-toggle (settings), a global
+    /// grab on every platform — there is no bezel beneath it to redispatch
+    /// keys while the flow runs.
+    Dictate,
 }
 
 impl Role {
-    /// Wayland portal trigger names ("main"/"prev"/"next") in declared order.
-    pub const ALL: [Role; 3] = [Role::Main, Role::Prev, Role::Next];
+    /// Wayland portal trigger names ("main"/"prev"/"next"/"dictate") in
+    /// declared order.
+    pub const ALL: [Role; 4] = [Role::Main, Role::Prev, Role::Next, Role::Dictate];
 
     pub fn parse(name: &str) -> Option<Role> {
         match name {
             "main" => Some(Role::Main),
             "prev" => Some(Role::Prev),
             "next" => Some(Role::Next),
+            "dictate" => Some(Role::Dictate),
             _ => None,
         }
     }
@@ -35,8 +41,10 @@ impl Role {
     /// closed the walk roles act on nothing, so a global grab would only
     /// steal Ctrl+Shift+Arrow from other apps — the open state is fully
     /// covered by the stream (Keyrouter ADR 0001: one key, one dispatcher).
+    /// The dictate role still registers on Windows: the chord must fire
+    /// with no bezel beneath it, exactly like Main.
     pub fn os_registered(self) -> bool {
-        !cfg!(target_os = "windows") || self == Role::Main
+        !cfg!(target_os = "windows") || !matches!(self, Role::Prev | Role::Next)
     }
 
     /// The portal trigger id for this role.
@@ -45,6 +53,28 @@ impl Role {
             Role::Main => "main",
             Role::Prev => "prev",
             Role::Next => "next",
+            Role::Dictate => "dictate",
+        }
+    }
+}
+
+/// How the dictation chord's press and release nest — the donor (freeflow)
+/// hold/toggle latch. The mode is a settings fact, snapshotted per
+/// dispatch like the other facts, never core state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DictateMode {
+    /// Press starts, release stops and transcribes.
+    Hold,
+    /// Each press flips the state; releases decide nothing.
+    Toggle,
+}
+
+impl DictateMode {
+    pub fn parse(name: &str) -> Option<DictateMode> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "hold" => Some(DictateMode::Hold),
+            "toggle" => Some(DictateMode::Toggle),
+            _ => None,
         }
     }
 }
@@ -94,6 +124,11 @@ pub struct KeyInput {
     /// (Windows default; otherwise Escape cancels and space only aborts
     /// the chord). Snapshot with each dispatch like the other facts.
     pub cancel_is_space: bool,
+    /// Whether a dictation take is live right now (adapter fact from
+    /// DictationState). While true, the cancel gesture discards the take
+    /// globally — including while the bezel is hidden, where key events
+    /// otherwise do nothing.
+    pub dictating: bool,
 }
 
 /// What a platform shortcut source does to roles while the bezel is
@@ -136,6 +171,12 @@ pub enum Action {
     /// Delete/Backspace in the bezel: delete the selected item from the
     /// active store only.
     DeleteSelected,
+    /// Dictation chord press (hold start, or toggle flip).
+    DictateStart,
+    /// Dictation chord release (hold) or flip (toggle): stop and transcribe.
+    DictateStop,
+    /// The cancel gesture during a live take: discard the audio silently.
+    DictateCancel,
 }
 
 /// The executor's emit rule asks this instead of restating the list, so a
@@ -168,6 +209,9 @@ pub struct Core {
     shift_held: bool,
     ctrl_held: bool,
     armed: bool,
+    /// Whether the dictation chord owns the live take (the donor latch):
+    /// only a take this key started ends on this key's release.
+    dictate_live: bool,
     policy: ShortcutPolicy,
 }
 
@@ -177,6 +221,7 @@ impl Core {
             shift_held: false,
             ctrl_held: false,
             armed: false,
+            dictate_live: false,
             policy,
         }
     }
@@ -189,6 +234,25 @@ impl Core {
             Key::Esc => !ev.cancel_is_space,
             Key::Space => ev.cancel_is_space,
             _ => false,
+        }
+    }
+
+    /// Whether a press discards a live dictation take: Esc discards on
+    /// every platform (#196 acceptance), plus whatever the bound cancel
+    /// gesture is — on Windows that is space, whose Esc stays owned by
+    /// Ctrl+Shift+Esc when the bezel is visible.
+    fn take_cancel_gesture(ev: &KeyInput) -> bool {
+        matches!(ev.code, Key::Esc) || Self::press_is_cancel(ev)
+    }
+
+    /// Appends the take cancel to a bezel-cancel action list.
+    fn push_cancel(&self, take_cancel: bool, acts: Vec<Action>) -> Vec<Action> {
+        if take_cancel {
+            let mut acts = acts;
+            acts.push(Action::DictateCancel);
+            acts
+        } else {
+            acts
         }
     }
 
@@ -212,6 +276,41 @@ impl Core {
         }
     }
 
+    /// The dictation chord dispatch (press and release, shortcut or
+    /// portal). The mode is a settings fact; the latch means a hold
+    /// release only stops a take this key started, so a take begun
+    /// elsewhere (dev trigger, later the pill button) ends through its
+    /// own affordance, never by an unrelated key release.
+    pub fn dictate(&mut self, is_press: bool, mode: DictateMode) -> Vec<Action> {
+        match (mode, is_press) {
+            (DictateMode::Hold, true) => {
+                if self.dictate_live {
+                    Vec::new()
+                } else {
+                    self.dictate_live = true;
+                    vec![Action::DictateStart]
+                }
+            }
+            (DictateMode::Hold, false) => {
+                if self.dictate_live {
+                    self.dictate_live = false;
+                    vec![Action::DictateStop]
+                } else {
+                    Vec::new()
+                }
+            }
+            (DictateMode::Toggle, true) => {
+                self.dictate_live = !self.dictate_live;
+                if self.dictate_live {
+                    vec![Action::DictateStart]
+                } else {
+                    vec![Action::DictateStop]
+                }
+            }
+            (DictateMode::Toggle, false) => Vec::new(),
+        }
+    }
+
     /// A key event from the daemon/hook stream.
     pub fn key(&mut self, ev: KeyInput) -> Vec<Action> {
         // Modifier tracking happens before the visibility gate, matching
@@ -230,6 +329,13 @@ impl Core {
                 let chord = ev.chord_uses_ctrl;
                 if chord && self.armed {
                     self.armed = false;
+                    if self.dictate_live {
+                        // A live dictation take holds the gesture floor:
+                        // the chord release pastes nothing while the mic
+                        // feed records — the two flows never interleave a
+                        // paste into a take.
+                        return Vec::new();
+                    }
                     return vec![Action::RequestPaste];
                 }
                 return Vec::new();
@@ -241,6 +347,19 @@ impl Core {
         if !ev.is_press {
             return Vec::new();
         }
+        // The cancel gesture discards a live take globally (decision #185):
+        // Esc always, plus the bound cancel key — ahead of the visibility
+        // gate, since dictation runs with the bezel hidden. The latch
+        // clears with the take, so a later hold release stops nothing.
+        let take_cancel = ev.dictating && Self::take_cancel_gesture(&ev);
+        if take_cancel {
+            self.dictate_live = false;
+            if !ev.bezel_visible {
+                return vec![Action::DictateCancel];
+            }
+            // Bezel visible: the cancel branch below fires too; the take
+            // cancel rides along with the bezel's own cancellation.
+        }
         if !ev.bezel_visible {
             return Vec::new();
         }
@@ -248,14 +367,19 @@ impl Core {
         match ev.code {
             Key::Esc => {
                 if ev.searching {
-                    // Esc exits search first, leaves the bezel open.
-                    vec![Action::ClearSearch]
+                    // Esc exits search first, leaves the bezel open; a
+                    // live take still discards (the take cancel is global).
+                    self.push_cancel(take_cancel, vec![Action::ClearSearch])
                 } else if Self::press_is_cancel(&ev) {
                     // Cancelling: hide the bezel and consume the pending
                     // paste, so releasing the chord afterwards pastes
                     // nothing.
                     self.armed = false;
-                    vec![Action::HideBezel]
+                    self.push_cancel(take_cancel, vec![Action::HideBezel])
+                } else if take_cancel {
+                    // Esc is not the bound cancel key, but during a live
+                    // take it discards on every platform (#196 acceptance).
+                    vec![Action::DictateCancel]
                 } else {
                     // Space is the bound cancel key: Esc passes through to
                     // the system (Ctrl+Shift+Esc belongs to Task Manager).
@@ -292,17 +416,21 @@ impl Core {
                 if self.ctrl_held && self.shift_held {
                     // Chord abort: Ctrl+Shift+Space closes the bezel.
                     self.armed = false;
-                    vec![Action::HideBezel]
+                    self.push_cancel(take_cancel, vec![Action::HideBezel])
                 } else if ev.searching {
-                    // Search typing owns plain space under either binding.
-                    vec![Action::PushSearch(' ')]
+                    // Search typing owns plain space under either binding;
+                    // the take cancel remains global (rides along here).
+                    self.push_cancel(take_cancel, vec![Action::PushSearch(' ')])
                 } else if Self::press_is_cancel(&ev) {
                     // The bound cancel key: when space is bound, the plain
                     // space key cancels the bezel (Esc would be eaten by
                     // the OS's Ctrl+Shift+Esc, so space is the gesture).
                     self.armed = false;
-                    vec![Action::HideBezel]
+                    self.push_cancel(take_cancel, vec![Action::HideBezel])
                 } else {
+                    // Unbound space (Esc is the cancel key) decides nothing
+                    // outside search; a live take keeps it that way — its
+                    // Esc-based discard is the global path.
                     Vec::new()
                 }
             }
@@ -360,6 +488,7 @@ mod tests {
             searching,
             chord_uses_ctrl: true,
             cancel_is_space: false,
+            dictating: false,
         }
     }
 
@@ -371,6 +500,7 @@ mod tests {
             searching: false,
             chord_uses_ctrl: true,
             cancel_is_space: false,
+            dictating: false,
         }
     }
 
@@ -385,6 +515,226 @@ mod tests {
 
     fn core() -> Core {
         Core::new(ShortcutPolicy::Always)
+    }
+
+    fn dictating(mut input: KeyInput) -> KeyInput {
+        input.dictating = true;
+        input
+    }
+
+    fn press_esc_dictating(visible: bool) -> KeyInput {
+        dictating(press(Key::Esc, visible, false))
+    }
+
+    fn press_space_dictating(visible: bool) -> KeyInput {
+        dictating(cancel_binds_space(press(Key::Space, visible, false)))
+    }
+
+    // ——— dictation chord (the donor hold/toggle latch) ———
+
+    #[test]
+    fn hold_press_starts_release_stops_once() {
+        let mut c = core();
+        assert_eq!(
+            c.dictate(true, super::DictateMode::Hold),
+            vec![A::DictateStart]
+        );
+        assert_eq!(
+            c.dictate(false, super::DictateMode::Hold),
+            vec![A::DictateStop]
+        );
+        // The latch consumed the take: a second release stops nothing.
+        assert!(c.dictate(false, super::DictateMode::Hold).is_empty());
+    }
+
+    #[test]
+    fn hold_release_does_not_stop_a_take_it_did_not_start() {
+        let mut c = core();
+        // The take started elsewhere (dev trigger): the hold release must
+        // not end someone else's take.
+        assert!(c.dictate(false, super::DictateMode::Hold).is_empty());
+    }
+
+    #[test]
+    fn toggle_presses_flip_and_releases_decide_nothing() {
+        let mut c = core();
+        assert_eq!(
+            c.dictate(true, super::DictateMode::Toggle),
+            vec![A::DictateStart]
+        );
+        assert_eq!(
+            c.dictate(false, super::DictateMode::Toggle),
+            Vec::<A>::new()
+        );
+        assert_eq!(
+            c.dictate(true, super::DictateMode::Toggle),
+            vec![A::DictateStop]
+        );
+        // Another press starts again.
+        assert_eq!(
+            c.dictate(true, super::DictateMode::Toggle),
+            vec![A::DictateStart]
+        );
+        // Cancel-equivalent state resets the flip for the next press.
+        c.key(press_esc_dictating(false));
+        assert_eq!(
+            c.dictate(true, super::DictateMode::Toggle),
+            vec![A::DictateStart]
+        );
+    }
+
+    #[test]
+    fn esc_discards_a_live_take_while_the_bezel_is_hidden() {
+        let mut c = core();
+        c.dictate(true, super::DictateMode::Hold);
+        // The daemon stream sees Esc globally (bezel hidden, key presses
+        // otherwise inert): the take must discard.
+        assert_eq!(c.key(press_esc_dictating(false)), vec![A::DictateCancel]);
+        // The latch cleared: the hold release stops nothing.
+        assert!(c.dictate(false, super::DictateMode::Hold).is_empty());
+    }
+
+    #[test]
+    fn bound_space_discards_a_live_take_on_windows_shape() {
+        let mut c = core();
+        c.dictate(true, super::DictateMode::Hold);
+        assert_eq!(c.key(press_space_dictating(false)), vec![A::DictateCancel]);
+        assert!(c.dictate(false, super::DictateMode::Hold).is_empty());
+    }
+
+    #[test]
+    fn esc_discards_even_when_space_is_the_cancel_key() {
+        // Windows: Esc belongs to Ctrl+Shift+Esc while the bezel is open,
+        // but during a live take Esc discards on every platform (#196).
+        let mut c = core();
+        c.dictate(true, super::DictateMode::Toggle);
+        assert_eq!(
+            c.key(cancel_binds_space(press_esc_dictating(false))),
+            vec![A::DictateCancel]
+        );
+        assert!(c.dictate(false, super::DictateMode::Toggle).is_empty());
+    }
+
+    #[test]
+    fn esc_discards_and_cancels_when_both_flows_are_live() {
+        // The clipboard arm and a dictation take can both be live (chord
+        // held, then the dictate chord). One Esc cancels both, and the
+        // chord release afterwards pastes nothing — neither flow misfires.
+        let mut c = core();
+        c.role(Role::Main, false); // armed + bezel open
+        c.dictate(true, super::DictateMode::Toggle); // take live
+        assert_eq!(
+            c.key(press_esc_dictating(true)),
+            vec![A::HideBezel, A::DictateCancel]
+        );
+        assert!(c.key(ctrl_up(true)).is_empty());
+    }
+
+    #[test]
+    fn esc_keeps_bezel_meaning_while_searching_and_still_discards() {
+        let mut c = core();
+        c.dictate(true, super::DictateMode::Toggle);
+        c.key(press(Key::Tab, true, false));
+        assert_eq!(
+            c.key(dictating(press(Key::Esc, true, true))),
+            vec![A::ClearSearch, A::DictateCancel]
+        );
+    }
+
+    #[test]
+    fn bind_space_types_into_search_even_while_dictating() {
+        let mut c = core();
+        c.dictate(true, super::DictateMode::Toggle);
+        c.key(press(Key::Tab, true, false));
+        // Space-bound cancel, searching: space keeps typing its char and
+        // the take cancel rides along.
+        let search_space = dictating(cancel_binds_space(press(Key::Space, true, true)));
+        assert_eq!(
+            c.key(search_space),
+            vec![A::PushSearch(' '), A::DictateCancel]
+        );
+    }
+
+    #[test]
+    fn space_under_the_escape_binding_neither_cancels_bezel_nor_take() {
+        // Esc-bound cancel (mac/linux default): plain space during a live
+        // take, bezel open, no chord held — space decides nothing here
+        // (Esc is the global discard path), and it must not cancel the
+        // bezel either.
+        let mut c = core();
+        c.role(Role::Main, false); // armed + bezel open
+        c.dictate(true, super::DictateMode::Toggle);
+        assert!(c.key(dictating(press(Key::Space, true, false))).is_empty());
+        // The take is still live and the chord release still suppressed.
+        assert!(c.key(ctrl_up(true)).is_empty());
+        // Esc still discards the take and cancels the bezel.
+        assert_eq!(
+            c.key(press_esc_dictating(true)),
+            vec![A::HideBezel, A::DictateCancel]
+        );
+    }
+
+    #[test]
+    fn mode_changed_mid_take_routes_through_the_latch() {
+        // A take started in hold mode, then the user flips the setting to
+        // toggle: the next press reads the new mode and its flip ends the
+        // take (DictateStop), after which a release is a no-op.
+        let mut c = core();
+        assert_eq!(
+            c.dictate(true, super::DictateMode::Hold),
+            vec![A::DictateStart]
+        );
+        assert_eq!(
+            c.dictate(true, super::DictateMode::Toggle),
+            vec![A::DictateStop]
+        );
+        // The flip-off consumed the latch: the hold-mode release of the
+        // old chord ends nothing.
+        assert!(c.dictate(false, super::DictateMode::Hold).is_empty());
+    }
+
+    #[test]
+    fn esc_without_a_take_does_not_start_canceling() {
+        // The dictating flag is the recording fact: without it, Esc keeps
+        // its exact pre-dictation semantics.
+        let mut c = core();
+        c.role(Role::Main, false);
+        assert_eq!(c.key(press(Key::Esc, true, false)), vec![A::HideBezel]);
+        let mut c2 = core();
+        assert!(c2.key(press(Key::Esc, false, false)).is_empty());
+    }
+
+    #[test]
+    fn chord_release_while_dictating_pastes_nothing() {
+        // A live take holds the gesture floor: a chord release during it
+        // neither pastes nor leaves the arm dangling.
+        let mut c = core();
+        c.role(Role::Main, false);
+        c.dictate(true, super::DictateMode::Toggle);
+        assert!(c.key(ctrl_up(false)).is_empty());
+        // After the take ends (the toggle-off press), the next chord
+        // arms and pastes normally.
+        c.dictate(true, super::DictateMode::Toggle);
+        c.role(Role::Main, false);
+        assert_eq!(c.key(ctrl_up(false)), vec![A::RequestPaste]);
+    }
+
+    // ——— dictation registration policy ———
+
+    #[test]
+    fn dictate_is_os_registered_on_every_platform() {
+        // The chord must fire with no bezel beneath it, exactly like Main:
+        // on Windows the daemon stream covers walk keys while closed, and
+        // the dictation chord is a grab like Main's.
+        for role in Role::ALL {
+            if role == Role::Dictate {
+                assert!(role.os_registered());
+            }
+        }
+        assert!(Role::Dictate.os_registered());
+        assert!(Role::parse("dictate").is_some());
+        assert_eq!(Role::Dictate.portal_name(), "dictate");
+        assert_eq!(Role::ALL.len(), 4);
     }
 
     #[test]
