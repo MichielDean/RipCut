@@ -23,10 +23,26 @@ export const commands = {
   installUpdate: "install_update",
   getAutostart: "get_autostart",
   setAutostart: "set_autostart",
+  // Pill gesture receipts: one line per dispatched gesture, so the e2e
+  // drivers can tell "the webview got the click" from "the click never
+  // crossed the OS layer".
+  pillLog: "pill_log",
+  // Dictation pill (ticket #197): stop/cancel route the same paths the
+  // hotkey uses (executor.rs); report_pill is the pill's render receipt,
+  // remember_position persists the drag destination.
+  dictateStop: "dictate_pill_stop",
+  dictateCancel: "dictate_cancel",
+  reportPill: "report_pill",
+  rememberPillPosition: "remember_position",
+  // the terminal states' dismiss gesture: their take is gone, only the
+  // pill hides (pill.rs dismiss_pill)
+  dismissPill: "dismiss_pill",
 } as const;
 
 export const events = {
   viewUpdated: "view-updated",
   updateStatus: "update-status",
   dictationState: "dictation-state",
+  // throttled RMS mic level (0..1) while a take records
+  dictationLevel: "dictation-level",
 } as const;

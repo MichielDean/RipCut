@@ -1,0 +1,274 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { commands, events } from "./commands";
+
+/**
+ * The Dictation Pill (ticket #197): a dedicated pill window view, driven
+ * entirely by the backend's "dictation-state" events (the same stages the
+ * executor emits) and the throttled "dictation-level" RMS samples for the
+ * waveform. State color language (spec #193): gray idle mic, blue pulsing
+ * recording, orange processing, done/failed finals with self-dismiss
+ * managed Rust-side. The pill window exists only while a take is live.
+ *
+ * Every rendered stage reports a `report_pill` receipt — the e2e
+ * view-receipt chain for pill states (ripcut-debug.log). The stop button
+ * and the idle body click route through `dictate_stop`, the X through
+ * `dictate_cancel`: the same paths the hotkey uses (decision #185), with
+ * no pill-specific cancel machinery.
+ */
+
+export type PillStage =
+  | "idle"
+  | "recording"
+  | "stopping"
+  | "transcribing"
+  | "delivered"
+  | "discarded"
+  | "cancelled"
+  | "error";
+
+interface DictationStatePayload {
+  stage: PillStage;
+  error?: string;
+}
+
+/** Waveform bars live in the pill: one level sample per bar. */
+const WAVE_BARS = 20;
+/** The running-peak floor: donor auto-gain lifts quiet mics so speech is
+ * visible, with the peak decaying back down between phrases (~3%/s at the
+ * ~30 sample/s pace). */
+const PEAK_FLOOR = 0.25;
+const PEAK_DECAY = 0.999;
+
+export default function Pill() {
+  const [stage, setStage] = useState<PillStage>("idle");
+  const [error, setError] = useState<string | null>(null);
+  // Ref-based waveform buffers render through one force-updating level
+  // state; the sample rate (~30/s) is too fast for a state update each.
+  const levels = useRef<number[]>([]);
+  const peak = useRef<number>(PEAK_FLOOR);
+  const [waveTick, setWaveTick] = useState(0);
+
+  useEffect(() => {
+    const unlisteners: Array<() => void> = [];
+    const wire = async () => {
+      unlisteners.push(
+        await listen<DictationStatePayload>(events.dictationState, (event) => {
+          setError(event.payload.error ?? null);
+          setStage(event.payload.stage);
+          if (event.payload.stage === "recording") {
+            // a fresh take starts its waveform empty, auto-gain reset: a
+            // stale loud peak from the last take must not flatten it
+            levels.current = [];
+            peak.current = PEAK_FLOOR;
+          }
+        }),
+      );
+      unlisteners.push(
+        await listen<{ level: number }>(events.dictationLevel, (event) => {
+          const level = Math.max(0, Math.min(1, event.payload.level ?? 0));
+          peak.current = Math.max(
+            PEAK_FLOOR,
+            peak.current * PEAK_DECAY,
+            level,
+          );
+          levels.current = [...levels.current.slice(-(WAVE_BARS - 1)), level];
+          // one render per sample (~30/s of a tiny tree — cheap to paint,
+          // and the bars stay in lockstep with the audio)
+          setWaveTick((t) => t + 1);
+        }),
+      );
+    };
+    wire();
+    return () => unlisteners.forEach((off) => off());
+  }, []);
+
+  useEffect(() => {
+    // render receipt: one logged line per rendered stage, the e2e seam
+    fire(commands.reportPill, { stage });
+    if (stage === "recording") {
+      setWaveTick(0);
+    }
+  }, [stage]);
+
+  const webview = getCurrentWebviewWindow();
+
+  /** Fires whenever an invoke is too important to fail silently: the
+   * receipt chain is the e2e seam, so a broken call is visible noise,
+   * never a swallowed no-op. */
+  const fire = (cmd: string, args?: Record<string, unknown>) => {
+    void invoke(cmd, args).catch((error) =>
+      console.error(`pill invoke ${cmd} failed:`, error),
+    );
+  };
+
+  /** The pill body's click: the dependable gesture (decision #185). While
+   * recording it stops and sends like the hotkey release; the terminal
+   * stages (the take already ended) dismiss the pill — an upload in
+   * flight is not abortable, so cancel would be a silent no-op. A
+   * just-finished drag suppresses the trailing click. */
+  const bodyClick = () => {
+    if (dragged.current) {
+      dragged.current = false;
+      return;
+    }
+    if (stage === "recording") {
+      fire(commands.pillLog, { message: "pill gesture: stop click" });
+      fire(commands.dictateStop);
+    } else {
+      fire(commands.pillLog, { message: "pill gesture: dismiss click" });
+      fire(commands.dismissPill);
+    }
+  };
+
+  /** Hover X: the same cancel path the hotkey's cancel uses while a take
+   * is live; the terminal stages dismiss the pill itself. mousedown and
+   * pointerdown both stop propagating so the drag arm never swallows the
+   * click with a native drag session. */
+  const cancelTake = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    if (stage === "recording") {
+      fire(commands.pillLog, { message: "pill gesture: cancel x" });
+      fire(commands.dictateCancel);
+    } else {
+      fire(commands.pillLog, { message: "pill gesture: dismiss x" });
+      fire(commands.dismissPill);
+    }
+  };
+  const stopDragArm = (e: React.MouseEvent) => {
+    e.stopPropagation();
+  };
+
+  /** Drag after a real move (the donor pattern): a bare click must stay
+   * a click (stop-the-take), so pointerdown only arms a threshold; the
+   * native drag starts once the pointer moves past a few pixels, and the
+   * settled position is remembered for the next take. */
+  const drag = useRef<{ x: number; y: number } | null>(null);
+  const dragged = useRef(false);
+  const armDrag = (e: React.PointerEvent) => {
+    drag.current = { x: e.clientX, y: e.clientY };
+    dragged.current = false;
+  };
+  const moveDrag = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d || dragged.current) return;
+    if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) <= 6) return;
+    dragged.current = true;
+    void webview
+      .startDragging()
+      .then(() => webview.outerPosition())
+      .then((pos) => invoke(commands.rememberPillPosition, { x: pos.x, y: pos.y }))
+      .catch((error) => {
+        // a refused drag (Wayland best-effort, platform refusal) never
+        // moved the pill: the gesture goes back to being a click
+        dragged.current = false;
+        console.error("pill drag remember failed:", error);
+      });
+  };
+  const endDrag = () => {
+    drag.current = null;
+  };
+
+  const wave = (): number[] => {
+    void waveTick;
+    if (stage === "recording") {
+      // bars normalize against the decaying running peak (auto-gain)
+      return levels.current.map(
+        (l) => Math.max(0.08, Math.min(1, l / peak.current)),
+      );
+    }
+    // processing bars: static heights (no level events arrive while the
+    // upload runs; the orange state itself is the feedback)
+    return Array.from({ length: WAVE_BARS }, (_, i) => 0.2 + 0.18 * (1 + Math.sin(i / 2)));
+  };
+
+  if (stage === "recording" || stage === "stopping" || stage === "transcribing") {
+    const processing = stage !== "recording";
+    return (
+      <div
+        className={`pill-body pill-live pill-${stage}`}
+        onClick={bodyClick}
+        onPointerDown={armDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        title={processing ? "Click to dismiss — the transcribe continues" : "Click to stop and transcribe"}
+        data-testid="pill-live"
+      >
+        <button
+          className="pill-cancel"
+          title="Cancel: discard this take"
+          onMouseDown={stopDragArm}
+          onPointerDown={stopDragArm}
+          onClick={cancelTake}
+        >
+          ✕
+        </button>
+        <Waveform processing={processing} bars={wave()} active={stage === "recording"} />
+      </div>
+    );
+  }
+
+  if (stage === "error") {
+    return (
+      <div
+        className="pill-body pill-error"
+        data-testid="pill-error"
+        title={error ?? "dictation error"}
+      >
+        <button
+          className="pill-cancel"
+          title="Dismiss: discard this take"
+          onMouseDown={stopDragArm}
+          onPointerDown={stopDragArm}
+          onClick={cancelTake}
+        >
+          ✕
+        </button>
+        <span className="pill-error-text">
+          {(error ?? "dictation error").slice(0, 60)}
+        </span>
+      </div>
+    );
+  }
+
+  if (stage === "delivered") {
+    return (
+      <div className="pill-body pill-done" data-testid="pill-done" title="Dictated text delivered">
+        <span className="pill-done-check">✓</span>
+      </div>
+    );
+  }
+
+  // idle + discarded + cancelled: the window is about to hide; the idle
+  // mic is the first beat before the recording render lands.
+  return (
+    <div className="pill-body pill-idle" data-testid="pill-idle" title="Dictation">
+      <span className="pill-idle-mic">🎙</span>
+    </div>
+  );
+}
+
+export function Waveform({
+  processing,
+  bars,
+  active,
+}: {
+  processing: boolean;
+  bars: number[];
+  active: boolean;
+}) {
+  return (
+    <div className={`pill-wave ${processing ? "pill-wave-processing" : "pill-wave-recording"}`}>
+      {bars.map((level, i) => (
+        <span
+          key={i}
+          className={active ? "pill-bar pill-bar-live" : "pill-bar"}
+          style={{ height: `${Math.round(level * 100)}%` }}
+        />
+      ))}
+    </div>
+  );
+}

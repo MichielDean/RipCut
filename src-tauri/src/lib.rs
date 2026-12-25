@@ -45,6 +45,7 @@ mod paste;
 #[cfg(target_os = "windows")]
 mod paste_win;
 mod pasteplan;
+pub mod pill;
 mod platform;
 mod selfpaste;
 mod selftest;
@@ -197,6 +198,12 @@ fn setup_app(
     let status_cell = platform::status_cell();
     app.manage(status_cell.clone());
     app.manage(dictation::DictationState::default());
+
+    // The dictation pill window (ticket #197): created hidden here, shown
+    // only while a take is live (perform_dictate_start). Rust-side build
+    // keeps the platform config's windows arrays out of the picture (the
+    // macOS override replaces app.windows wholesale).
+    pill::create(&app.handle().clone());
 
     // Deterministic mode check: what URL is the webview actually wired to?
     let config = app.config();
@@ -832,6 +839,12 @@ pub fn run() {
             settings::set_autostart,
             dictation::dictate_start,
             dictation::dictate_stop,
+            executor::dictate_cancel,
+            executor::dictate_pill_stop,
+            executor::report_pill,
+            pill::dismiss_pill,
+            pill::pill_log,
+            pill::remember_position,
             updates::check_update,
             updates::install_update,
         ])

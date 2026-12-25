@@ -68,6 +68,18 @@ the update button in Settings.
   an unreleased take auto-stops after 5 minutes. Requires a dictation
   server configured (the `RIPCUT_DICTATION_ENDPOINT` env var until the
   settings slice ships its field UI).
+- While a take is live a small **dictation pill** floats in the
+  bottom-right of your cursor's monitor: it pulses blue with a live
+  waveform while you speak, turns orange the instant you release
+  (microseconds-to-tens-of-milliseconds after the keyup), flashes on
+  delivery, and turns red with a dismiss ✕ if the mic or server failed.
+  You can click the pill to stop and send, hit the hover ✕ to discard the
+  take (the same cancel path the hotkey uses), or drag it anywhere — the
+  position is remembered, and it reappears where you left it on that
+  monitor. Everything outside the pill body is click-through, so it never
+  blocks the app you are talking into; on Wayland, where compositors
+  restrict input regions, the on-pill stop button is the dependable
+  cancel.
 
 ### Bezel keys
 

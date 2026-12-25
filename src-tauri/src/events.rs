@@ -15,3 +15,8 @@ pub const UPDATE_STATUS_EVENT: &str = "update-status";
 /// transport failures (mic TCC denial degrades to this event plus a log
 /// line, never a crash).
 pub const DICTATION_STATE_EVENT: &str = "dictation-state";
+
+/// Live mic level (RMS, 0.0..1.0) sampled ~30x/s while a take records.
+/// The dictation pill's waveform consumes it; throttled inside the capture
+/// callback so the audio-hot path stays cheap.
+pub const DICTATION_LEVEL_EVENT: &str = "dictation-level";
