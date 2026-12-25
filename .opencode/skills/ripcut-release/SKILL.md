@@ -22,9 +22,18 @@ description: RipCut release procedure. Triggers on releasing, tagging, bumping v
    secret pushing as the admin identity, tree + staged-content assertions
    before the commit, and the git-native `set -e` failure handling). A
    rejected push fails the release loudly — read the sync
-   step's log for the rejection reason before calling the release done. The current token is the
-   full-scope admin `ghp_` PAT; a contents-only fine-grained PAT
-   (repo-limited, 90-day) is the cleaner long-term swap.
+   step's log for the rejection reason before calling the release done. The
+   current token is the full-scope classic `ghp_` PAT (repo + workflow
+   scopes, no expiry) stored in `pass` at `github/ripcut-release-sync-pat`
+   — treat the pass entry and the repo secret as one identity; keep them in
+   sync with `pass show github/ripcut-release-sync-pat | head -1 | gh secret
+   set ACTIONS_PUSH_TOKEN --repo MichielDean/RipCut`. Keep the classic PAT:
+   a contents-only fine-grained PAT or a `gho_` gh CLI OAuth token has
+   historically dropped ruleset-bypass credit, and a 90-day expiry re-arms
+   the breakage. A rejected push in CI most often points at the
+   checkout-injected GITHUB_TOKEN credential include, which
+   `sync-version-modules.sh` strips — diagnose that before rotating
+   anything.
 4. **Immutable releases**: the repo has GitHub immutable releases on (`gh api repos/MichielDean/RipCut/immutable-releases`). A release seals the instant it publishes: assets attach to draft releases only, and publishing burns the tag name forever — deleting a published release makes `vX.Y.Z` unusable for any future release (burned 2026-12-12: `v0.3.11`). A failed promote before publish is safe to re-run; a published-but-empty release cannot be repaired, so the promote job drafts, attaches every asset plus `latest.json`, and only then publishes.
 5. **Verify the release assets**: `gh release view vX.Y.Z -R MichielDean/RipCut` must list deb + AppImage (linux), dmg + app.tar.gz (macOS), setup.exe + msi (windows), each installer with its `.sig` signature file, plus `latest.json`.
 6. **Verify the live update feed**: `curl -sL https://github.com/MichielDean/RipCut/releases/latest/download/latest.json` shows the new version and signed entries under `platforms` for every platform.
