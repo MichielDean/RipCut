@@ -20,6 +20,12 @@ using System.Runtime.InteropServices;
 using System.Text;
 
 public static class WinE2E {
+  static WinE2E() {
+    // physical pixels everywhere: an unaware server virtualizes
+    // GetWindowRect/SetCursorPos and clicks land outside the pill
+    try { _ = SetProcessDPIAware(); } catch {}
+  }
+
   [StructLayout(LayoutKind.Sequential)]
   struct INPUT {
     public uint type;
@@ -112,6 +118,70 @@ public static class WinE2E {
     }, IntPtr.Zero);
     return titles;
   }
+
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rc);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  public struct Rect { public int Left, Top, Right, Bottom; }
+  const uint LEFTDOWN = 0x0002;
+  const uint LEFTUP = 0x0004;
+
+  // the pill's physical rect, found by EXACT title: FindWindowW has been
+  // observed to miss window handles EnumWindows finds (Mokey), so the
+  // lookup is the same enumeration every time
+  static IntPtr NamedWindow(string title) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, l) => {
+      var sb = new StringBuilder(256);
+      GetWindowText(h, sb, 256);
+      if (sb.ToString() == title) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+
+  public static string PillRect(string title) {
+    IntPtr h = NamedWindow(title);
+    if (h == IntPtr.Zero) return "";
+    Rect r;
+    GetWindowRect(h, out r);
+    return r.Left + " " + r.Top + " " + (r.Right - r.Left) + " " + (r.Bottom - r.Top);
+  }
+
+  public static void Click(int x, int y) {
+    SetCursorPos(x, y);
+    System.Threading.Thread.Sleep(120); // the click-through poll flips the mode
+    mouse_event(LEFTDOWN, 0, 0, 0, IntPtr.Zero);
+    System.Threading.Thread.Sleep(60);
+    mouse_event(LEFTUP, 0, 0, 0, IntPtr.Zero);
+  }
+
+  // Drags the named window dx pixels right from a body-anchored grab; the
+  // reply is the moved distance (negative: the window was not found).
+  public static int DragBy(string title, int dx) {
+    IntPtr h = NamedWindow(title);
+    if (h == IntPtr.Zero) return -1;
+    Rect r;
+    GetWindowRect(h, out r);
+    int left = r.Left;
+    int grabX = left + (r.Right - r.Left) * 2 / 5;
+    int y = (r.Top + r.Bottom) / 2;
+    SetCursorPos(grabX, y);
+    System.Threading.Thread.Sleep(150);
+    mouse_event(LEFTDOWN, 0, 0, 0, IntPtr.Zero);
+    System.Threading.Thread.Sleep(80);
+    for (int step = 1; step <= 8; step++) {
+      SetCursorPos(grabX + (dx / 8) * step, y);
+      System.Threading.Thread.Sleep(40);
+    }
+    mouse_event(LEFTUP, 0, 0, 0, IntPtr.Zero);
+    System.Threading.Thread.Sleep(300);
+    IntPtr after = NamedWindow(title);
+    if (after == IntPtr.Zero) return -1;
+    GetWindowRect(after, out r);
+    return r.Left - left;
+  }
 }
 "@
 
@@ -168,6 +238,17 @@ while ($true) {
       }
       'clipgettext' {
         Send-Reply ([System.Uri]::EscapeDataString([System.Windows.Forms.Clipboard]::GetText()))
+      }
+      'pillscan' {
+        Send-Reply ([WinE2E]::PillRect('RipCut Dictation'))
+      }
+      'pillclick' {
+        # x y: physical coordinates (the server is DPI-aware)
+        [WinE2E]::Click([int]$parts[1], [int]$parts[2])
+        Send-Reply ''
+      }
+      'pilldrag' {
+        Send-Reply (([WinE2E]::DragBy('RipCut Dictation', [int]$parts[1])).ToString())
       }
       'bezelscan' {
         Send-Reply (([WinE2E]::VisibleWindowTitles('RipCut') -join '|'))

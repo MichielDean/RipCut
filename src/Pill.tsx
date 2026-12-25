@@ -217,6 +217,7 @@ export default function Pill() {
         className="pill-body pill-error"
         data-testid="pill-error"
         title={error ?? "dictation error"}
+        onClick={bodyClick}
       >
         <button
           className="pill-cancel"

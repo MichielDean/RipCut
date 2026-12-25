@@ -54,6 +54,11 @@ export async function runLinux(ctx) {
   await core.imageCapture(ctx);
   await selfPasteGuard(ctx);
   await capture.duplicateLaunch(ctx);
+  // the dictation pill beats: pillBeats sets the stub server's endpoint
+  // on dns.env and restarts the app, so the registration and the spawn
+  // env line up (the endpoint is the app's spawn-inherited fact)
+  const { pillBeats } = await import('../../pill-beats.mjs');
+  await pillBeats(ctx);
   os.copyTapLog();
   return 0;
 }
