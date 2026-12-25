@@ -81,9 +81,6 @@ const waitTakeState = (os, base) =>
     { timeoutMs: 6000, intervalMs: 200 },
   );
 
-const readbackGains = (ctx, needle) =>
-  pollUntil(() => ctx.os.readTarget().includes(needle), { timeoutMs: 30_000, intervalMs: 300 });
-
 export async function dictationBeats(ctx) {
   const { record, os } = ctx;
 
@@ -123,16 +120,27 @@ export async function dictationBeats(ctx) {
       : `no dictate chord in the registration log (wanted ${wantedChord}); last: ${
         (appReceiptBody(os).split('global shortcuts registered').slice(-1)[0] || '(none)').split('\n')[0].slice(0, 160)}`);
 
-    // leg 2 — the dev-wav chain: restart with the trigger, focus the
-    // target inside the delay, read the transcript back from the mirror
+    // leg 2 — the dev-wav chain: focus the paste address BEFORE the app
+    // starts (the take pastes into whatever held focus at the beat — the
+    // deleted drivers settled focus first for exactly this), then
+    // restart with the trigger inside the delay window
     const wav = path.join(ctx.workDir, 'dictation-fixture.wav');
     writeWav(wav);
     fs.rmSync(path.join(os.appDataDir(), 'dictations.json'), { force: true });
     await os.killApp();
-    await os.startApp(['--dictate-dev', wav, '--dictate-delay', '4000']);
     await (os.requireTarget ?? os.focusTarget)?.();
+    await os.startApp(['--dictate-dev', wav, '--dictate-delay', '4000']);
 
-    const delivered = await readbackGains(ctx, TRANSCRIPT);
+    let markers = null;
+    const delivered = await pollUntil(async () => {
+      const ok = os.readTarget().includes(TRANSCRIPT);
+      // read the conceal markers on the same tick the delivery lands:
+      // the pasteboard still holds the concealed write right then
+      if (ok && markers === null && os.clipboardConcealMarkers) {
+        markers = await os.clipboardConcealMarkers();
+      }
+      return ok;
+    }, { timeoutMs: 30_000, intervalMs: 300 });
     record('dictation-deliver', verdict(delivered), delivered
       ? 'the dev wav rode the real chain: upload → slot → paste plan → the focused mirror target'
       : `the transcript never reached the mirror target ('${
@@ -150,7 +158,6 @@ export async function dictationBeats(ctx) {
 
     // leg 4 — the concealed write shape on the pasteboard (windows/mac
     // only: the history-exclusion / ConcealedType formats ride the write)
-    const markers = os.clipboardConcealMarkers ? await os.clipboardConcealMarkers() : null;
     if (markers === null) {
       record('dictation-conceal', 'pass',
         'skipped: linux carries no pasteboard privacy formats (the concealed shape is windows/mac state)');
@@ -161,18 +168,38 @@ export async function dictationBeats(ctx) {
     }
 
     // leg 5 — the capture poller skips the concealed write: the history
-    // store must never hold the take (absence is watched, never sampled)
+    // store must never hold the take. Absence alone proves nothing when
+    // the store never parsed (store.mjs defaults unreadable reads to
+    // empty), so the leg requires a readable, non-empty store too.
+    const storeAlive = ctx.store.length() > 0;
     const captured = await pollUntil(() => ctx.store.occurrencesOf(TRANSCRIPT) > 0,
       { timeoutMs: 6000, intervalMs: 250 });
-    record('dictation-suppressed', verdict(!captured && slot === true), !captured && slot === true
+    record('dictation-suppressed', verdict(!captured && storeAlive), !captured && storeAlive
       ? 'the capture poller skipped the history-exclusion write: stores.json holds 0 copies of the take'
-      : `stores.json ${captured ? 'holds' : 'unreadable, no'} copies of the take (front='${
+      : `stores.json ${captured ? 'holds' : storeAlive ? 'no' : 'unreadable,'} copies of the take (front='${
         (ctx.store.frontText() ?? '').slice(0, 60)}')`);
 
     // back to a plain app instance for the chord legs (the dev take
     // fired once at startup; a plain restart re-arms the chord path)
+    const regBase = countOf(os, 'global shortcuts registered');
     await os.killApp();
     await os.startApp();
+    // the chord press must land on a registered chord: the fresh
+    // instance's registration receipt is the gate, not settings-ready
+    const reRegistered = await pollUntil(
+      () => countOf(os, 'global shortcuts registered') > regBase,
+      { timeoutMs: 20_000, intervalMs: 300 },
+    );
+    if (!reRegistered) {
+      console.error('e2e: warn: no fresh registration receipt after restart; the chord legs cannot run truthfully');
+      record('dictate-esc-cancel', 'fail', 'the restarted instance never re-registered the dictate chord');
+      record('dictate-silent-hold', 'fail', 'skipped: the esc leg already failed the take');
+      return 0;
+    }
+
+    // a clean readback surface: the esc/silence legs assert on appended
+    // content only (the deliver leg's paste still sits in the buffer)
+    const targetBase = os.readTarget().length;
 
     const escBase = countOf(os, 'dictation take cancelled (discard gesture)');
     const discardBase = countOf(os, 'dictation take discarded');
@@ -194,18 +221,21 @@ export async function dictationBeats(ctx) {
           () => countOf(os, 'dictation take cancelled (discard gesture)') > escBase,
           { timeoutMs: 12_000, intervalMs: 250 },
         );
-        const leaked = await pollUntil(() => os.readTarget().includes(TRANSCRIPT),
-          { timeoutMs: 10_000, intervalMs: 250 });
+        const leaked = await pollUntil(
+          () => os.readTarget().slice(targetBase).includes(TRANSCRIPT),
+          { timeoutMs: 10_000, intervalMs: 250 },
+        );
         record('dictate-esc-cancel', verdict(cancelled && !leaked), cancelled && !leaked
           ? 'esc mid-hold cancelled the take (discard-gesture receipt), the later release pasted nothing'
           : `cancelled=${cancelled} the release pasted=${leaked} (last stage: ${
             (appReceiptBody(os).match(/dictation stage: \w+[^\n]*/) || ['none']).slice(-1)[0].slice(0, 120)})`);
         // leg 7 — silent hold: the gate discards, nothing pastes
         const silentStage = countOf(os, 'dictation stage: recording') + countOf(os, 'dictation stage: error');
+        const silentRecBase = countOf(os, 'dictation stage: recording');
         os.dictateDown();
         if (await os.waitPillVisible(8000)) {
           await waitTakeState(os, silentStage);
-          const stillRecording = countOf(os, 'dictation stage: recording') > recBase;
+          const stillRecording = countOf(os, 'dictation stage: recording') > silentRecBase;
           if (stillRecording) {
             const targetLen = os.readTarget().length;
             await sleep(1600); // the silent hold: no speech during the take

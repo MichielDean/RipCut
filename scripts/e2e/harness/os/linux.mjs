@@ -238,18 +238,20 @@ const killApp = async () => {
 const startApp = async (extraArgs = []) => {
   fs.rmSync(VIEW_LOG, { force: true });
   fs.rmSync(store.storePath, { force: true });
-  const devArgs = extraArgs.length > 0 ? ` ${extraArgs.join(' ')}` : '';
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
   // a session bus: the tray/StatusNotifier path wants D-Bus even on X11
   // setsid shell detach: apps spawned in node's process group die ~1s
   // after spawn (same reaping that killed an unsetsid'd Xvfb and the
   // xclip daemon) — the setsid'd class survives (proven: the Xvfb)
+  // array-form: dev args (--dictate-dev <wav>) ride argv, never a shell
   const appRtdir = path.join(WORK, 'rtdir-app');
   fs.mkdirSync(appRtdir, { recursive: true });
-  const child = spawn('/bin/sh', [
-    '-c',
-    `exec setsid env XDG_RUNTIME_DIR=${appRtdir} /usr/bin/dbus-run-session -- ${APP}${devArgs} >> ${path.join(WORK, 'app-stdout.log')} 2>&1`,
-  ], { stdio: 'ignore', detached: true, env: { ...dns.env, XDG_RUNTIME_DIR: appRtdir } });
+  const child = spawn('/usr/bin/setsid', [
+    '/usr/bin/dbus-run-session',
+    '--',
+    APP,
+    ...extraArgs,
+  ], { stdio: ['ignore', fd, fd], detached: true, env: { ...dns.env, XDG_RUNTIME_DIR: appRtdir } });
   APP_PID = child.pid;
   child.unref();
   const ready = await pollUntil(() => {
