@@ -110,7 +110,9 @@ export async function duplicateLaunch(ctx) {
 // idempotent, so the rewrite only helps a straggler watch
 async function seedUntilFront(ctx, text, timeoutMs = 9000) {
   return pollUntil(() => {
-    ctx.os.clipWrite(text);
+    if (ctx.os.clipRead() !== text) {
+      ctx.os.clipWrite(text);
+    }
     return ctx.store.frontText() === text;
   }, { timeoutMs, intervalMs: 250 });
 }
@@ -122,6 +124,7 @@ export async function bezelOpen(ctx) {
     ctx.record('bezel-open', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
+  await ctx.os.chordWarmup?.();
   if (!(await resetTarget())) {
     ctx.record('bezel-open', 'fail', 'target reset (focus/chord) failed');
     return false;
@@ -169,7 +172,8 @@ export async function walk(ctx) {
       await fast(['chord', 'tap', 'v']);
       await waitBezelVisible(3000).catch(() => {});
     }
-    await fast(['chord', 'tap', 'right', 'pause', '0.4', 'tap', 'enter', 'pause', '0.4', 'release']);
+    await ctx.os.chordWarmup?.();
+  await fast(['chord', 'tap', 'right', 'pause', '0.4', 'tap', 'enter', 'pause', '0.4', 'release']);
     ok = await readbackMatches(ctx, expected, 4000);
   }
   await shot('bezel-open.png');
@@ -210,6 +214,7 @@ export async function searchPaste(ctx) {
       await waitBezelVisible(4000).catch(() => {});
       await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
     }
+    await ctx.os.chordWarmup?.();
     await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
     await waitTargetText('', 2000);
     if (i === 1) {
@@ -330,7 +335,7 @@ export async function imageCapture(ctx) {
   }, { timeoutMs: 30_000, intervalMs: 300 });
   ctx.record('image-capture', ok ? 'pass' : 'fail', ok
     ? 'pasteboard PNG captured and persisted in images/'
-    : `no image entry captured (front: ${JSON.stringify(store.history()[0]).slice(0, 50)})`);
+    : `no image entry captured (front: ${JSON.stringify(store.history()[0] ?? null).slice(0, 50)})`);
   return ok;
 }
 
@@ -435,7 +440,9 @@ async function cancelBeats(ctx, beats) {
     if (attempt > 0) {
       await resetTarget();
     }
-    await beats.open();
+    await ctx.os.chordWarmup?.();
+    await ctx.os.chordWarmup?.();
+  await beats.open();
     await os.waitBezelVisible(8000);
     await os.activateRipcut();
     await shot('bezel-open.png');
@@ -475,6 +482,7 @@ async function walkBeats(ctx, beats) {
     ctx.record('walk-prev-paste', 'fail', 'store lacks a second text item to step to');
     return false;
   }
+  await ctx.os.chordWarmup?.();
   await beats.open();
   await ctx.os.waitBezelVisible(8000);
   await ctx.os.activateRipcut();
@@ -507,6 +515,7 @@ async function searchBeats(ctx, beats) {
     ctx.record('search-paste', 'fail', 'no unambiguous "ab"-seeded item in the store');
     return false;
   }
+  await ctx.os.chordWarmup?.();
   await beats.open();
   await ctx.os.waitBezelVisible(8000);
   await ctx.os.activateRipcut();
@@ -541,6 +550,7 @@ async function roundTripBeats(ctx, beats) {
     ctx.record('paste-back-roundtrip', 'fail', 'store lacks a text item at position 2');
     return false;
   }
+  await ctx.os.chordWarmup?.();
   await beats.open();
   await waitBezelVisible();
   await ctx.os.activateRipcut();
@@ -583,6 +593,7 @@ async function selfPasteGuardBeats(ctx, beats) {
     ctx.record('self-paste-guard', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
+  await ctx.os.chordWarmup?.();
   await beats.open();
   await waitBezelVisible();
   await ctx.os.activateRipcut();

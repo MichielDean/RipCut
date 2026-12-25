@@ -148,6 +148,19 @@ async function fast(beats) {
 
 const chord = (inner) => ['chord', ...inner, 'release'];
 
+// cgevent delivery is dead until the session carries one injection: every
+// early chord scenario fails while identical later chords pass — so each
+// chord flow warms the channel with one harmless esc tap first (esc closes
+// nothing when no bezel is up)
+let warmed = false;
+const chordWarmup = async () => {
+  if (warmed) {
+    return;
+  }
+  warmed = true;
+  await fast(['tap', 'esc']);
+};
+
 // ── paste target: the compiled mirror-target binary, spawned at setup so
 // its compile/launch overlaps the app start; target-touching scenarios
 // block in focusTarget instead of a rigid readiness step ────────────────
@@ -479,6 +492,7 @@ const seChord = {
 const api = {
   fast,
   chord,
+  chordWarmup,
   seChord,
   seType: (text) => seType(text),
   seTapKey: (key) => seTap(key),
