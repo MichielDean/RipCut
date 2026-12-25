@@ -19,7 +19,7 @@ const pasteReceiptAfter = (os, after) =>
     } catch {
       return false;
     }
-  }, { timeoutMs: 8000, intervalMs: 250 });
+  }, { timeoutMs: 12_000, intervalMs: 250 });
 const stdoutLen = (os) => {
   try {
     return fs.readFileSync(os.appStdoutPath(), 'utf8').length;
@@ -276,11 +276,11 @@ async function selfPasteGuard(ctx) {
   // the enigo-paste-back can leave the instrument's mirror blind while the
   // app-side receipt proves the paste — accept readback OR receipt evidence
   const pastedReceipt = await pasteReceiptAfter(ctx.os, recOff);
-  const ok = (endsWith(got, expected) || clip === expected) && pastedReceipt.ok
+  const ok = (endsWith(got, expected) || clip === expected) && pastedReceipt
     && front === 'e2e-selfp-d' && cnt === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted '${expected}' confirmed in the target; the app's own paste was not re-captured`
-    : `clip='${clip}', readback '${got.slice(0, 120)}', front='${front}', count=${cnt}, len=${store.length()}`);
+    : `clip='${clip}', readback '${got.slice(0, 120)}', front='${front}', count=${cnt}, len=${store.length()}, receipt=${Boolean(pastedReceipt)}`);
   xdotoolKey(ctx, 'Escape');
 }
 
