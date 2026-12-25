@@ -121,7 +121,7 @@ async function provisionTcc(app) {
 // ── System Events channel (accessibility beats): CI runners' CGEventTaps
 // receive no synthetic events, but System Events keystrokes deliver to the
 // focused app — the same channel the app's own paste delivery uses
-const SE_CODES = { esc: 53, tab: 48, enter: 36, left: 123, right: 124, space: 49, backspace: 51, delete: 117, '0': 29, '1': 18, '2': 19, '3': 20 };
+const SE_CODES = { esc: 53, f2: 96, tab: 48, enter: 36, left: 123, right: 124, space: 49, backspace: 51, delete: 117, '0': 29, '1': 18, '2': 19, '3': 20 };
 
 const seKey = (expression) =>
   osascript('tell application "System Events" to set frontmost of (first application process whose name contains "ipcut") to true')
@@ -235,11 +235,17 @@ export async function resetTarget() {
   if (!(await focusTarget())) {
     return false;
   }
-  // the clear is unconditional and reactive: System Events bare backspace
-  // (the only delivery the runners honor) one tap per remaining char per
-  // poll cycle, until the mirror shows empty
-  let ok = await pollUntil(() => readTarget() === '', { timeoutMs: 1000, intervalMs: 100 });
-  for (let i = 0; !ok && i < 64; i += 1) {
+  // the clear rides the target's own F2 binding (clear_all) delivered as
+  // a bare System Events key with the per-tap target re-assert; the
+  // backspace loop stays as the fallback if the F2 channel misses
+  let ok = await pollUntil(() => {
+    if (readTarget() !== '') {
+      seTargetTap('f2');
+      return false;
+    }
+    return true;
+  }, { timeoutMs: 4000, intervalMs: 400 });
+  for (let i = 0; !ok && i < 8; i += 1) {
     await seTargetTap('backspace');
     ok = await pollUntil(() => readTarget() === '', { timeoutMs: 400, intervalMs: 100 });
   }

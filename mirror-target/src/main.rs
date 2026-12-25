@@ -207,6 +207,7 @@ fn main() {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed =>
             {
+                eprintln!("mirror-target: key {:?}", event.physical_key);
                 match event.physical_key {
                     KeyCode::KeyA if target.chord() => target.selected = true,
                     KeyCode::KeyV if target.chord() => {
@@ -226,6 +227,7 @@ fn main() {
                     // delivery after focusing; --window XSendEvent keys are
                     // ignored by winit)
                     KeyCode::F2 => {
+                        eprintln!("mirror-target: F2 clear received (buffer {}/{} chars)", target.text.len(), if target.selected { 1 } else { 0 });
                         target.clear_all();
                         target.mirror();
                     }

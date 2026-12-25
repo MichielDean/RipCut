@@ -198,6 +198,7 @@ async function selfPasteGuard(ctx) {
     ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
     return;
   }
+  const lenB = store.length();
   for (const c of ['a', 'b', 'c', 'd']) {
     const text = `e2e-selfp-${c}`;
     clipWrite(text);
@@ -239,7 +240,7 @@ async function selfPasteGuard(ctx) {
   // 3) the foreground proof (this copy may be captured — decided above).
   // '3' and Enter also land in the focused mirror: ends-with verdict.
   const got = readTarget();
-  const ok = clip === expected && endsWith(got, expected) && front === 'e2e-selfp-d' && cnt === 1 && store.length() === 5;
+  const ok = clip === expected && endsWith(got, expected) && front === 'e2e-selfp-d' && cnt === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted '${expected}' confirmed in the target; the app's own paste was not re-captured`
     : `clip='${clip}', readback '${got.slice(0, 120)}', front='${front}', count=${cnt}, len=${store.length()}`);

@@ -385,6 +385,7 @@ export async function selfPasteGuard(ctx) {
     ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
     return false;
   }
+  const lenB = store.length();
   for (const c of ['a', 'b', 'c', 'd']) {
     const text = `e2e-selfp-${c}`;
     await seedUntilFront(ctx, text);
@@ -416,7 +417,7 @@ export async function selfPasteGuard(ctx) {
   const front = store.frontText();
   const dup = store.occurrencesOf(expected);
   const got = readTarget();
-  const ok = clip === expected && compareReadback(ctx, got, expected) && front === 'e2e-selfp-d' && dup === 1 && store.length() === 5;
+  const ok = clip === expected && compareReadback(ctx, got, expected) && front === 'e2e-selfp-d' && dup === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted into the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)`
     : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}, len=${store.length()}`);
@@ -586,6 +587,7 @@ async function selfPasteGuardBeats(ctx, beats) {
     ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
     return false;
   }
+  const lenB = store.length();
   for (const c of ['a', 'b', 'c', 'd']) {
     const text = `e2e-selfp-${c}`;
     await seedUntilFront(ctx, text);
@@ -613,7 +615,7 @@ async function selfPasteGuardBeats(ctx, beats) {
   const front = store.frontText();
   const dup = store.occurrencesOf(expected ?? '\u0000');
   const got = readTarget();
-  const ok = clip === expected && got.endsWith(expected) && front === 'e2e-selfp-d' && dup === 1 && store.length() === 5;
+  const ok = clip === expected && got.endsWith(expected) && front === 'e2e-selfp-d' && dup === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted into the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)`
     : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}`);

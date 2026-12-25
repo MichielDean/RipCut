@@ -136,6 +136,7 @@ const focusTarget = async () => {
   }
   // observable: the target's window actually holds the focus
   await pollUntil(() => xdotool(['windowactive', TARGET_WIN]).ok, { timeoutMs: 3000, intervalMs: 100 });
+  console.error(`e2e: probe: focusTarget done window=${TARGET_WIN} active=${xdotool(['windowactive', TARGET_WIN]).ok} focus=${xdotool(['getwindowfocus', 'getwindowname']).stdout || xdotool(['getwindowfocus', 'getwindowname']).stderr}`);
 };
 
 const readTarget = () => {
