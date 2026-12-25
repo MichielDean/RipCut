@@ -253,7 +253,9 @@ public static void Key(ushort vk, bool up) {
   $hotkeyProc = Start-Process -FilePath $app -PassThru -RedirectStandardOutput $hotkeyLog -RedirectStandardError $hotkeyErr
   Wait-Until { (Test-Path $settings) -and ((Get-Item $settings).LastWriteTime -gt (Get-Date).AddSeconds(-30)) } 15 | Out-Null
 
-  Start-Sleep -Milliseconds 800
+  # reactive: tauri init takes a few seconds before the registration
+  # log line lands
+  Wait-Until { Log-Contains 'dictate="Ctrl+Alt+D"' $hotkeyLog } 20 | Out-Null
   if (Log-Contains 'dictate="Ctrl+Alt+D"' $hotkeyLog) {
     Record "dictate-hotkey-register" $true "the dictate chord is an OS-level registration (the shortcuts log names it)"
   } else {
