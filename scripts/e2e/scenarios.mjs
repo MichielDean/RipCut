@@ -283,26 +283,27 @@ export async function searchPaste(ctx) {
       await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
     }
     await ctx.os.chordWarmup?.();
-    if (ctx.os.seTapKey) {
-      // mac: search toggles on a plain Tab handled inside the app (bare SE
-      // tab with the bezel focused); the chord-dressed variant rides the
-      // macOS app switcher — the source of the pass/fail variance here
-      await ctx.os.seTapKey('tab');
-      await new Promise((r) => setTimeout(r, 400));
+    // state-verified toggle: re-issue Tab until the receipt shows
+    // searching=true, then type until the receipt shows query="ab" — a
+    // toggle or keystroke the runner drops costs one re-issue, and a
+    // search typed into the wrong surface fails with the receipt quoted
+    await keyUntilReceipt(ctx, () => (ctx.os.seTapKey ? ctx.os.seTapKey('tab') : fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release'])),
+      (line) => line.includes('searching=true'), ARM_WINDOW);
+    if (ctx.os.seType) {
+      await ctx.os.seType('ab');
     } else {
-      await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
+      await fast(['tap', 'a', 'tap', 'b']);
     }
+    await keyUntilReceipt(ctx, () => undefined, (line) => line.includes('query="ab"'), { timeoutMs: 2500, intervalMs: 250 });
     await waitTargetText('', 2000);
     if (i === 1) {
       await shot('bezel-search.png');
     }
-    // type the query: System Events keys carry the per-key frontmost
-    // re-assert (cgevent taps have none and lose the focus race)
-    if (ctx.os.seType) {
-      await ctx.os.seType('ab');
+    // the query landed per the receipt; only the Enter paste is unverified
+    if (ctx.os.seTapKey) {
       await ctx.os.seTapKey('enter');
     } else {
-      await fast(['tap', 'a', 'tap', 'b', 'tap', 'enter']);
+      await fast(['tap', 'enter']);
     }
     ok = await readbackMatches(ctx, expected, 4000);
   }
