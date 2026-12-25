@@ -184,6 +184,148 @@ try {
   } catch {}
 }
 
+# ─── hotkey-triggered legs (#196): the registered dictate chord drives
+# capture — no dev trigger. Raw SendInput for the chord (Ctrl+Alt+D,
+# hold mode): start, hold, release routes the routed stop path; Esc
+# mid-hold cancels; a silent hold discards via the gate. Observables are
+# the app log (the register line, the cancel/discard lines) and the
+# mirror readback / dictations.json slot for a delivered take.
+
+function Write-DictationSettings {
+  param([string]$mode)
+  try {
+    $existing = if (Test-Path $settings) { Get-Content $settings -Raw | ConvertFrom-Json } else { [pscustomobject]@{} }
+  } catch { $existing = [pscustomobject]@{} }
+  $existing | Add-Member -NotePropertyName hotkey_dictate -NotePropertyValue "Ctrl+Alt+D" -Force
+  $existing | Add-Member -NotePropertyName dictation_trigger_mode -NotePropertyValue $mode -Force
+  $existing | ConvertTo-Json -Depth 5 | Set-Content $settings -Encoding UTF8
+}
+
+function Log-Contains([string]$needle, [string]$log) {
+  if (-not (Test-Path $log)) { return $false }
+  return (Select-String -Path $log -Pattern ([regex]::Escape($needle)) -SimpleMatch -Quiet)
+}
+
+function Tail-Of([string]$log, [int]$take = 3) {
+  if (-not (Test-Path $log)) { return "" }
+  return ((Get-Content $log -Tail $take | Select-String "dictation" | ForEach-Object { $_.Line }) -join " ")
+}
+
+try {
+  # fresh profile state stays from the dev leg; the hotkey app keeps it
+  # and adds its own takes
+  Write-DictationSettings "hold"
+  Add-Type -MemberDefinition @'
+[DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+[StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public KEYBDINPUT ki; public uint padding; }
+[StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
+public static void Key(ushort vk, bool up) {
+  var input = new INPUT { type = 1 };
+  input.ki.wVk = vk;
+  if (up) input.ki.dwFlags = 0x0002;
+  var arr = new INPUT[1]; arr[0] = input;
+  int retries = 0;
+  while (SendInput(1, arr, System.Runtime.InteropServices.Marshal.SizeOf(typeof(INPUT))) == 0 && retries++ < 8) { System.Threading.Thread.Sleep(150); }
+}
+'@ -Name Keys2 -Namespace DictE2E2
+  [ushort]$VK_CTRL = 0x11; [ushort]$VK_ALT = 0x12; [ushort]$VK_D = 0x44; [ushort]$VK_ESC = 0x1B
+  function Send-HoldDictate([int]$ms) {
+    [DictE2E2.Keys2]::Key($VK_CTRL, $false); [DictE2E2.Keys2]::Key($VK_ALT, $false); [DictE2E2.Keys2]::Key($VK_D, $false)
+    Start-Sleep -Milliseconds $ms
+    [DictE2E2.Keys2]::Key($VK_D, $true); [DictE2E2.Keys2]::Key($VK_ALT, $true); [DictE2E2.Keys2]::Key($VK_CTRL, $true)
+    Start-Sleep -Milliseconds 400
+  }
+  Get-Process -Name ripcut -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Wait-Until { $null -eq (Get-Process -Name ripcut -ErrorAction SilentlyContinue) } 5 | Out-Null
+  Remove-Item $store -Force -ErrorAction SilentlyContinue
+  Remove-Item $dictations -Force -ErrorAction SilentlyContinue
+
+  # fresh mirror target: the focused paste address for this phase
+  $env:E2E_TARGET_OUT = Join-Path $work "tkbuffer.txt"
+  $env:E2E_TARGET_EV = Join-Path $work "tkevents.txt"
+  Remove-Item $env:E2E_TARGET_OUT -Force -ErrorAction SilentlyContinue
+  $script:target2Proc = Start-Process -FilePath $py -ArgumentList $targetScript -PassThru -RedirectStandardOutput (Join-Path $work "target2-stdout.log") -RedirectStandardError (Join-Path $work "target2-stderr.log")
+  Wait-Until { (Test-Path $env:E2E_TARGET_OUT) -and ((Get-Item $env:E2E_TARGET_OUT).Length -gt 0) } 30 | Out-Null
+
+  $hotkeyLog = Join-Path $work "app-hotkey.log"
+  $hotkeyErr = Join-Path $work "app-hotkey-stderr.log"
+  $env:RIPCUT_DICTATION_ENDPOINT = $endpoint
+  $hotkeyProc = Start-Process -FilePath $app -PassThru -RedirectStandardOutput $hotkeyLog -RedirectStandardError $hotkeyErr
+  Wait-Until { (Test-Path $settings) -and ((Get-Item $settings).LastWriteTime -gt (Get-Date).AddSeconds(-30)) } 15 | Out-Null
+
+  Start-Sleep -Milliseconds 800
+  if (Log-Contains 'dictate="Ctrl+Alt+D"' $hotkeyLog) {
+    Record "dictate-hotkey-register" $true "the dictate chord is an OS-level registration (the shortcuts log names it)"
+  } else {
+    Record "dictate-hotkey-register" $false "no dictate chord in the registration log: $((($hotkeyLog | ForEach-Object { if (Test-Path $_) { (Select-String -Path $_ -Pattern 'global shortcuts').Line } } ) -join ' '))"
+  }
+
+  function Read-Target {
+    if (Test-Path $env:E2E_TARGET_OUT) { return ((Get-Content $env:E2E_TARGET_OUT -Raw) ?? "") }
+    return ""
+  }
+  function Target-Appended([int]$offset) {
+    $t = Read-Target
+    if ($t.Length -le $offset) { return "" }
+    return ($t.Substring($offset) -replace "`r|`n", " ").Trim()
+  }
+  $targetLen = (Read-Target).Length
+
+  # leg 1 — hold-to-talk routes the real chain (Mokey's mic records the
+  # room: a silent room gate-discards, sound delivers — either proves the
+  # chord press/release drove capture, asserted on the log + state).
+  Send-HoldDictate 2600
+  $slotUpdated = (Test-Path $dictations)
+  $appended = (Target-Appended $targetLen)
+  $discarded = Log-Contains "dictation take discarded" $hotkeyLog
+  if (($appended.Length -gt 0) -or $slotUpdated) {
+    Record "dictate-hotkey-hold" $true "held Ctrl+Alt+D drove capture→stop: target got '$($appended.Substring(0, [Math]::Min(90, $appended.Length)))' (or a slot was recorded: dictations.json exists)"
+  } elseif ($discarded) {
+    Record "dictate-hotkey-hold" $true "held Ctrl+Alt+D drove capture→stop: the gate discarded the room (silent mic), no paste"
+  } else {
+    Record "dictate-hotkey-hold" $false "no paste, no slot, no discard log; log: $(Tail-Of $hotkeyLog)"
+  }
+
+  # leg 2 — the cancel gesture mid-take: ESC down while held, then release
+  $cancelLen = (Read-Target).Length
+  [DictE2E2.Keys2]::Key($VK_CTRL, $false); [DictE2E2.Keys2]::Key($VK_ALT, $false); [DictE2E2.Keys2]::Key($VK_D, $false)
+  Start-Sleep -Milliseconds 900
+  [DictE2E2.Keys2]::Key($VK_ESC, $false); Start-Sleep -Milliseconds 160; [DictE2E2.Keys2]::Key($VK_ESC, $true)
+  Start-Sleep -Milliseconds 400
+  [DictE2E2.Keys2]::Key($VK_D, $true); [DictE2E2.Keys2]::Key($VK_ALT, $true); [DictE2E2.Keys2]::Key($VK_CTRL, $true)
+  Start-Sleep -Milliseconds 400
+  $cancelled = $false
+  Wait-Until { Log-Contains "dictation take cancelled (discard gesture)" $hotkeyLog } 12 | Out-Null
+  $cancelled = Log-Contains "dictation take cancelled (discard gesture)" $hotkeyLog
+  $noPaste = -not (Wait-Until { (Target-Appended $cancelLen).Length -gt 0 } 10)
+  if ($cancelled -and $noPaste) {
+    Record "dictate-esc-cancel" $true "ESC mid-hold cancelled the take (log), the later release pasted nothing"
+  } else {
+    Record "dictate-esc-cancel" $false "cancelled=$cancelled noPaste=$noPaste; log: $(Tail-Of $hotkeyLog 2)"
+  }
+
+  # leg 3 — silent hold discards without speech
+  Send-HoldDictate 1700
+  Wait-Until { Log-Contains "dictation take discarded" $hotkeyLog } 40 | Out-Null
+  $silentDiscard = Log-Contains "dictation take discarded" $hotkeyLog
+  $silentNoPaste = -not (Wait-Until { (Target-Appended $targetLen).Length -gt 0 } 30)
+  if ($silentDiscard -and $silentNoPaste) {
+    Record "dictate-silent-discard" $true "release with no speech discards silently (gate log), no paste"
+  } elseif (-not $silentDiscard) {
+    Record "dictate-silent-discard" $false "no gate-discard log within 40 s (a delivered take means the mic gated open); log: $(Tail-Of $hotkeyLog 3)"
+  } else {
+    $junk = ((Read-Target).Substring($targetLen) -replace "`r|`n", " ").Trim()
+    Record "dictate-silent-discard" $false "discard path ran but the target received text: $($junk.Substring(0, [Math]::Min(90, $junk.Length)))"
+  }
+
+} finally {
+  try {
+    if ($hotkeyProc) { $hotkeyProc | Stop-Process -Force -ErrorAction SilentlyContinue }
+    if ($script:target2Proc) { $script:target2Proc | Stop-Process -Force -ErrorAction SilentlyContinue }
+    Get-Process -Name ripcut -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  } catch {}
+}
+
 $json = @{ os = "windows-dictation"; scenarios = $script:Results } | ConvertTo-Json -Depth 3
 $json | Set-Content (Join-Path $out "e2e-result.json") -Encoding UTF8
 $failed = @($script:Results | Where-Object { -not $_.pass })
