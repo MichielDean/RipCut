@@ -25,6 +25,27 @@ Scenarios run in a fixed order (same on every OS):
 | 11 | duplicate-launch (singleton guard) | a second app instance exits within the guard window and logs `singleton: duplicate launch exits`; the first instance keeps clipboard duty |
 | 12 | no-stray-console (Windows) | no visible console window exists while the app and its helpers run — the hook-daemon/taskkill spawn regression that flashed a command window beside the app |
 
+Dictation-pill beats (`scripts/e2e/pill-beats.mjs`) run after the paste
+chain on windows and linux, served by the harness's own dictation server
+stub (`harness/lib/dictation-server.mjs`: `/health` plus one
+deterministic transcript — `RIPCUT_DICTATION_ENDPOINT` rides the app
+spawn env, so no real server is needed). Click/drag legs branch on the
+take's own state: a live recording take asserts the cancelled/stopping
+receipts, a mic-less host's error pill self-dismisses too fast to click,
+so those legs skip honestly there (the capture-capable Mokey run
+verified them live 9/9 — see #197 comment 8061988029):
+
+| pill beat | assertion source |
+|---|---|
+| pill-idle-receipt | `pill rendered: stage=idle app=<version>` at webview load |
+| pill-window-show / pill-recording | the pill window's real map state + `stage=recording` receipt while the dictate chord is held (or the honest error state on mic-less hosts) |
+| pill-levels | `dictation level: sample=N level=…` lines (~1/s logged from the real capture callback) |
+| pill-flip-latency | the `dictation stage: stopping` emit vs the `stage=stopping` receipt, both ms-stamped in one log (budget 50 ms) |
+| pill-dismiss | the pill window unmapped on the stage timer |
+| pill-cancel-x | `stage=cancelled` receipt through `dictate_cancel` |
+| pill-click-stop | `stage=stopping` receipt through `dictate_pill_stop` (the hotkey's release path) |
+| pill-drag-persist | the pill window's rect moves and `pill-geometry.json` is written |
+
 CI runs one driver per runner (`pipeline.yml` job `e2e`, matrix
 ubuntu/windows/macos; windows and linux each run their complete chain,
 macos the core gate by default) — all three now run the shared node
