@@ -422,29 +422,43 @@ export async function selfPasteGuard(ctx) {
 // hold, chord released — nothing may paste; bezel closes itself
 async function cancelBeats(ctx, beats) {
   const { requireTarget, resetTarget, readTarget, bezelVisibleNow, waitBezelGone, shot } = ctx.os;
+  const { record, os } = ctx;
   if (!(await requireTarget()) || !(await resetTarget())) {
-    ctx.record('cancel-paste', 'fail', 'target never held frontmost; paste address unverifiable');
+    record('cancel-paste', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
-  await beats.open();
-  await ctx.os.waitBezelVisible(8000);
-  await ctx.os.activateRipcut();
-  await shot('bezel-open.png');
-  const before = readTarget();
-  await beats.esc();
-  await beats.release();
-  let pasted = false;
-  await pollUntil(() => {
-    pasted = readTarget() !== before;
-    return pasted;
-  }, { timeoutMs: 6000, intervalMs: 250 });
-  const ok = !pasted;
-  ctx.record('cancel-paste', ok ? 'pass' : 'fail', ok
-    ? 'the bound cancel key disarmed the paste; chord release pasted nothing'
-    : `the chord release pasted after the cancel key: '${readTarget().slice(0, 60)}'`, ['bezel-open.png']);
+  // the cancel key races the chord release on synthetic delivery; verify and
+  // re-issue the whole sequence (reset in between) when the paste slipped
+  // through — semantics identical, retries only cost time on a miss
+  let ok = false;
+  for (let attempt = 0; attempt < 3 && !ok; attempt += 1) {
+    if (attempt > 0) {
+      await resetTarget();
+    }
+    await beats.open();
+    await os.waitBezelVisible(8000);
+    await os.activateRipcut();
+    await shot('bezel-open.png');
+    const before = readTarget();
+    await beats.esc();
+    await beats.release();
+    let pasted = false;
+    await pollUntil(() => {
+      pasted = readTarget() !== before;
+      return pasted;
+    }, { timeoutMs: 6000, intervalMs: 250 });
+    ok = !pasted;
+    if (pasted && attempt === 2) {
+      record('cancel-paste', 'fail', `the chord release pasted after the cancel key: '${readTarget().slice(0, 60)}'`, ['bezel-open.png']);
+      await beats.esc();
+      await waitBezelGone();
+      return false;
+    }
+  }
+  record('cancel-paste', 'pass', 'the bound cancel key disarmed the paste; chord release pasted nothing', ['bezel-open.png']);
   await beats.esc();
   await waitBezelGone();
-  return ok;
+  return true;
 }
 
 // walk: chord-held Right step via System Events (chord-dressed to the

@@ -46,7 +46,7 @@ const xdotool = (args, opts = {}) => {
   if (opts.loud) {
     console.error(`e2e: xdotool ${args.join(' ')} display-env=${envD} display-var=${DISPLAY}`);
   }
-  const r = spawnSync('/usr/bin/xdotool', args, { encoding: 'utf8', env: { ...dns.env, DISPLAY } });
+  const r = spawnSync('/usr/bin/xdotool', args, { encoding: 'utf8', timeout: 10_000, env: { ...dns.env, DISPLAY } });
   if (r.status !== 0 && opts.loud) {
     console.error(`e2e: xdotool ${args.join(' ')} failed: ${r.stderr}`);
   }
@@ -74,6 +74,7 @@ const clipWrite = (text) => {
 const clipRead = () => {
   const r = spawnSync('/usr/bin/xclip', ['-selection', 'clipboard', '-out', '-d', DISPLAY], {
     encoding: 'utf8',
+    timeout: 10_000,
   });
   return r.status === 0 ? r.stdout : '';
 };
@@ -81,6 +82,7 @@ const clipRead = () => {
 const clipWritePng = (pngPath) => {
   const r = spawnSync('/usr/bin/xclip', ['-selection', 'clipboard', '-in', '-t', 'image/png', '-i', pngPath, '-d', DISPLAY], {
     encoding: 'utf8',
+    timeout: 10_000,
   });
   return r.status === 0;
 };
@@ -223,7 +225,7 @@ const killApp = async () => {
   // so a second launch never shares the store with a zombie
   spawnSync('/usr/bin/pkill', ['-f', APP]);
   // observable: the daemon and its child are actually gone
-  await pollUntil(() => spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8' }).status !== 0, { timeoutMs: 5000, intervalMs: 200 });
+  await pollUntil(() => spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8', timeout: 5000 }).status !== 0, { timeoutMs: 5000, intervalMs: 200 });
 };
 
 const startApp = async () => {
