@@ -13,6 +13,7 @@
 //! (a pill that traps clicks is worse than one that never blocks) and the
 //! on-pill stop remains the dependable cancel (decision #185).
 
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -105,12 +106,16 @@ fn save_position(app: &AppHandle<Wry>, position: &PillPosition) {
         Some(path) => path,
         None => return,
     };
-    if let Some(dir) = path.parent().map(|d| d.to_path_buf()) {
-        let _ = std::fs::create_dir_all(dir);
+    if let Some(dir) = path.parent().map(|d| d.to_path_buf())
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        log::warn!("pill geometry dir create failed: {e}");
     }
     match serde_json::to_string(position) {
         Ok(body) => {
-            let _ = std::fs::write(path, body);
+            if let Err(e) = std::fs::write(path, body) {
+                log::warn!("pill geometry persist failed: {e}");
+            }
         }
         Err(e) => log::error!("pill position serialize failed: {e}"),
     }
@@ -167,6 +172,7 @@ pub fn create(app: &AppHandle<Wry>) {
 /// monitor's bottom-right anchor (user stories 7/8: remembered start
 /// position, cursor's monitor).
 pub fn show_for_take(app: &AppHandle<Wry>) {
+    DISMISS_EPOCH.fetch_add(1, Ordering::Relaxed);
     let Some(window) = app.get_webview_window(PILL_LABEL) else {
         crate::diag::app_log(app, "pill: no pill window handle at take start");
         return;
@@ -199,7 +205,9 @@ pub fn show_for_take(app: &AppHandle<Wry>) {
     let placement = target.map(|monitor| {
         let restored = load_position(app);
         match restored {
-            Some(position) if position.monitor == monitor.name => {
+            // restore only against named monitors: a name-less record or a
+            // name-less real monitor can match the wrong screen
+            Some(position) if !position.monitor.is_empty() && position.monitor == monitor.name => {
                 clamp_into(position.x, position.y, pill_w, pill_h, &monitor)
             }
             _ => anchor_bottom_right(&monitor, pill_w, pill_h),
@@ -212,10 +220,17 @@ pub fn show_for_take(app: &AppHandle<Wry>) {
 }
 
 fn set_position_and_show(window: &tauri::WebviewWindow<Wry>, pos: Option<(i32, i32)>) {
-    // Show first, place second: a pre-show move can be preempted by the
-    // WM's initial-placement pass, while a move on a mapped window is
-    // honored (and the pill is frameless+always-on-top, so one frame at
-    // the old spot is invisible).
+    // Place before the show and again after it: the pre-show move is the
+    // honored spot whenever the window manager respects client positions,
+    // and the post-show move corrects compositors that preempt a move
+    // with their own initial-placement pass (observed on X11+openbox).
+    // One frame at a stale spot is imperceptible on a frameless
+    // always-on-top window.
+    if let Some((x, y)) = pos
+        && let Err(e) = window.set_position(PhysicalPosition::new(x, y))
+    {
+        log::warn!("pill pre-show place failed: {e}");
+    }
     if let Err(e) = window.show() {
         // A show refusal is a real degradation: log it loudly once and
         // keep going (the app's own surfaces stay functional).
@@ -228,11 +243,28 @@ fn set_position_and_show(window: &tauri::WebviewWindow<Wry>, pos: Option<(i32, i
     }
 }
 
-/// Hides the pill once, from whichever callback gets there first.
+/// Bumped on every `show_for_take`: a dismissal scheduled before the bump
+/// no longer fires on top of a newer, possibly live take (rapid
+/// re-dictation is the normal flow).
+static DISMISS_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Hides the pill once, from whichever callback gets there first — unless
+/// a newer take started first (the epoch moved) or one is live right now.
 fn hide_soon(app: &AppHandle<Wry>, delay: Duration) {
     let app = app.clone();
+    let epoch = DISMISS_EPOCH.load(Ordering::Relaxed);
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(delay).await;
+        if epoch != DISMISS_EPOCH.load(Ordering::Relaxed) {
+            return; // a newer take owns the pill
+        }
+        if app
+            .try_state::<crate::dictation::DictationState>()
+            .map(|s| s.is_recording())
+            .unwrap_or(false)
+        {
+            return; // a take went live in the window
+        }
         if let Some(window) = app.get_webview_window(PILL_LABEL) {
             let _ = window.hide();
         }
@@ -259,9 +291,18 @@ pub fn dismiss_on_stage(app: &AppHandle<Wry>, stage: &str) {
 }
 
 /// Command target (lib.rs): the frontend reports its settled physical
-/// position after a drag so the next take restores it.
+/// position after a drag so the next take restores it. The pill's center
+/// (not its drag corner) attributes the monitor, so a pill straddling a
+/// boundary remembers the monitor it is visually on.
 #[tauri::command]
 pub fn remember_position(app: AppHandle<Wry>, x: i32, y: i32) -> Result<(), String> {
+    let w = app.get_webview_window(PILL_LABEL);
+    let (width, height) = w
+        .and_then(|w| w.outer_size().ok())
+        .map(|s| (s.width as i32, s.height as i32))
+        .unwrap_or((PILL_WIDTH as i32, PILL_HEIGHT as i32));
+    let center_x = x + width / 2;
+    let center_y = y + height / 2;
     let monitors: Vec<MonitorRect> = app
         .available_monitors()
         .map_err(|e| format!("monitors unavailable: {e}"))?
@@ -274,15 +315,16 @@ pub fn remember_position(app: AppHandle<Wry>, x: i32, y: i32) -> Result<(), Stri
             height: m.size().height as i32,
         })
         .collect();
-    let monitor = monitor_for(&monitors, x, y).and_then(|idx| monitors.get(idx).cloned());
-    let monitor_name = monitor.map(|m| m.name).unwrap_or_else(|| {
-        log::warn!("pill position {x},{y} on no monitor; keeping name-less record");
-        String::new()
-    });
+    let monitor =
+        monitor_for(&monitors, center_x, center_y).and_then(|idx| monitors.get(idx).cloned());
+    // A name-less monitor can never be matched back at restore time (Linux
+    // can report empty names): record the position under an empty name and
+    // restore treats it as "anchor fresh" instead of trusting wrong
+    // coordinates.
     save_position(
         &app,
         &PillPosition {
-            monitor: monitor_name,
+            monitor: monitor.map(|m| m.name).unwrap_or_default(),
             x,
             y,
         },
@@ -295,26 +337,42 @@ pub fn remember_position(app: AppHandle<Wry>, x: i32, y: i32) -> Result<(), Stri
 /// body is the window frame inset by PADDING_PX logical pixels on each
 /// side — same constant the frontend lays out with.
 fn spawn_click_through_poll(app: AppHandle<Wry>) {
-    // A spawn failure leaves the pill in its created click-through state:
-    // never blocking, never interactive — the safe idle posture.
+    // A spawn failure leaves the pill in its created state (interactive):
+    // never blocking, never invisible-friendly — but the next take still
+    // works; the pill only ever sits over its own body during takes.
     let spawn = std::thread::Builder::new()
         .name("pill-clickthrough".into())
         .spawn(move || {
-            // Last applied mode (the window starts click-through in
-            // `create`), so each tick only issues a call on a change.
-            let mut ignored = true;
+            // The window's physical start is interactive (created visible,
+            // hidden pre-loop); tracking starts there so the first tick
+            // after a show applies the real state — including flipping to
+            // click-through when the cursor never came near the body.
+            let mut ignored = false;
+            let mut consecutive_failures: u64 = 0;
             loop {
                 std::thread::sleep(POLL_INTERVAL);
                 let Some(window) = app.get_webview_window(PILL_LABEL) else {
                     continue;
                 };
-                let visible = window.is_visible().unwrap_or(false);
-                let want_ignored = if !visible {
-                    true
+                // Toggle calls run only while the window is mapped: an
+                // input-shape request on an unrealized (hidden) window
+                // panics tao's GTK event loop. Hidden pill = no cursor to
+                // block; the state re-syncs within one tick of a show.
+                let want_ignored = if !window
+                    .is_visible()
+                    .unwrap_or(false)
+                {
+                    continue;
                 } else {
                     match (app.cursor_position(), window.outer_position()) {
                         (Ok(cursor), Ok(origin)) => {
-                            let size = window.outer_size().unwrap_or_default();
+                            let size = match window.outer_size() {
+                                Ok(size) => size,
+                                Err(e) => {
+                                    log::warn!("pill outer size unavailable: {e}");
+                                    continue;
+                                }
+                            };
                             let scale = window.scale_factor().unwrap_or(1.0);
                             let pad = (PADDING_PX as f64 * scale).round() as i32;
                             let cx = cursor.x as i32;
@@ -335,13 +393,20 @@ fn spawn_click_through_poll(app: AppHandle<Wry>) {
                     continue;
                 }
                 match window.set_ignore_cursor_events(want_ignored) {
-                    Ok(()) => ignored = want_ignored,
-                    // Wayland and uncooperative compositors: leave the
-                    // pill interactive everywhere (the decision above)
-                    // and stop the noisy retry loop.
+                    Ok(()) => {
+                        ignored = want_ignored;
+                        consecutive_failures = 0;
+                    }
+                    // Wayland and uncooperative compositors: retry on the
+                    // next ticks (a transient hiccup must not disable the
+                    // toggle for every future take), quieting the log.
                     Err(e) => {
-                        log::warn!("pill click-through toggle unavailable: {e}");
-                        break;
+                        consecutive_failures += 1;
+                        if consecutive_failures == 1 || consecutive_failures.is_multiple_of(64) {
+                            log::warn!(
+                                "pill click-through toggle unavailable (x{consecutive_failures}): {e}"
+                            );
+                        }
                     }
                 }
             }

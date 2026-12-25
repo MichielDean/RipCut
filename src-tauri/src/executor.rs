@@ -249,13 +249,23 @@ fn perform_dictate_start(app: &AppHandle<tauri::Wry>) {
     crate::pill::show_for_take(app);
     // The level tap: throttled RMS samples straight off the capture
     // callback onto the event channel. The pill's waveform consumes it.
+    // One log line per ~1s of samples rides along in the same debug log,
+    // so the e2e drivers can assert the waveform fed off real levels.
     let level_app = app.clone();
+    let sample_seq = std::sync::atomic::AtomicU32::new(0);
     let sink: crate::dictation::capture::LevelSink = Box::new(move |level: f32| {
         // a failed emit drops one sample; the next one lands 33ms later
         let _ = level_app.emit(
             crate::events::DICTATION_LEVEL_EVENT,
             serde_json::json!({ "level": level }),
         );
+        let n = sample_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n.is_multiple_of(30) {
+            crate::diag::app_log(
+                &level_app,
+                &format!("dictation level: sample={n} level={level:.3}"),
+            );
+        }
     });
     match state.start_take(Some(sink)) {
         Ok(token) => {
@@ -336,8 +346,15 @@ pub fn report_pill(app: AppHandle, stage: String) {
 }
 
 fn perform_dictate_cancel(app: &AppHandle<tauri::Wry>) {
-    app.state::<crate::dictation::DictationState>()
-        .cancel_take();
+    // A cancel with nothing live (a release already in flight) is a
+    // no-op: emitting `cancelled` after `stopping` would flip the pill
+    // backwards through its stages.
+    let state = app.state::<crate::dictation::DictationState>();
+    if !state.is_recording() {
+        log::info!("dictation: cancel with no live take (nothing to cancel)");
+        return;
+    }
+    state.cancel_take();
     log::info!("dictation take cancelled (discard gesture)");
     emit_dictation(app, "cancelled", None);
     crate::pill::dismiss_on_stage(app, "cancelled");

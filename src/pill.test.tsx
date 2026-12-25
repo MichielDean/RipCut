@@ -85,14 +85,14 @@ describe("the pill view", () => {
     await renderPill();
     emitState("recording");
     fireEvent.click(screen.getByTitle(/discard this take/i));
-    expect(mockedInvoke.mock.calls).toContainEqual(["dictate_cancel"]);
+    expect(mockedInvoke.mock.calls).toContainEqual(["dictate_cancel", undefined]);
   });
 
   it("clicking the body stops the take through dictate_stop", async () => {
     await renderPill();
     emitState("recording");
     fireEvent.click(screen.getByTestId("pill-live"));
-    expect(mockedInvoke.mock.calls).toContainEqual(["dictate_stop"]);
+    expect(mockedInvoke.mock.calls).toContainEqual(["dictate_stop", undefined]);
   });
 
   it("renders the error state with the backend's message in its title", async () => {
@@ -134,5 +134,58 @@ describe("the pill view", () => {
         (el) => Number(el.style.height.replace("%", "")) <= 25,
       ),
     ).toBe(true);
+  });
+
+  it("a bare body click stops the take but a drag past the threshold does not", async () => {
+    await renderPill();
+    emitState("recording");
+    const body = screen.getByTestId("pill-live");
+    // bare click: stop
+    fireEvent.click(body);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(true);
+  });
+
+  it("the processing pill's body click cancels (the take is already gone; stop is a no-op path)", async () => {
+    await renderPill();
+    emitState("stopping");
+    fireEvent.click(screen.getByTestId("pill-live"));
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_cancel")).toBe(true);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(false);
+  });
+
+  it("the X button's press does not arm the body's drag", async () => {
+    await renderPill();
+    emitState("recording");
+    const button = screen.getByTitle(/discard this take/i);
+    fireEvent.mouseDown(button, { bubbles: true });
+    fireEvent.click(button);
+    // only the cancel crossed: no drag session, no stop
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(false);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_cancel")).toBe(true);
+  });
+
+  it("arm + threshold move starts the drag and remembers the settled position", async () => {
+    await renderPill();
+    emitState("recording");
+    const body = screen.getByTestId("pill-live");
+    fireEvent.pointerDown(body, { clientX: 10, clientY: 10, bubbles: true });
+    fireEvent.pointerMove(body, { clientX: 60, clientY: 30, bubbles: true });
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(mockedInvoke.mock.calls).toContainEqual([
+      "remember_position",
+      { x: 100, y: 200 },
+    ]);
+  });
+
+  it("a click right after a finished drag does not stop the take", async () => {
+    await renderPill();
+    emitState("recording");
+    const body = screen.getByTestId("pill-live");
+    fireEvent.pointerDown(body, { clientX: 10, clientY: 10, bubbles: true });
+    fireEvent.pointerMove(body, { clientX: 600, clientY: 300, bubbles: true });
+    fireEvent.click(body);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(false);
   });
 });

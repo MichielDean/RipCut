@@ -215,7 +215,8 @@ start_app() {
   dbus-run-session -- "$APP" > "$WORK/app-stdout.log" 2>&1 &
   APP_PID=$!
   wait_for "$APP_TIMEOUT" app_ready || { cat "$WORK/app-stdout.log"; die "app never became ready"; }
-  sleep 1.5
+  # the pill webview mounts as the webview renders; the idle-receipt
+  # scenario polls for it, no fixed settle sleep
 }
 
 # hold the dictate chord: down Ctrl+Shift, tap D, hold; release is the stop
@@ -238,25 +239,19 @@ scenario_idle_receipt() {
 }
 
 scenario_error_or_record() {
-  # hold the chord 1.5 s — capture starts (recording) or fails honestly
-  # (no mic: the error state renders the degradation)
+  # hold the chord — capture starts (recording) or fails honestly (no
+  # mic: the error state renders the degradation). Polls the receipt, no
+  # fixed sleeps: the hold lasts exactly until the stage renders.
   chord_down
-  if wait_pill_visible 8; then
-    shot "pill-visible.png"
-  else
+  if ! wait_pill_visible 8; then
     record "pill-window-show" fail "pill window never mapped after chord press"
     chord_up
     return
   fi
-  record "pill-window-show" pass "pill window mapped within 8 s of the chord press" "pill-visible.png"
-  sleep 1.5
+  record "pill-window-show" pass "pill window mapped while the chord was held" "pill-visible.png"
   chord_up
-  RECORD_TS="$(date +%s)"
-  if wait_receipt stopping 30; then
-    record "pill-processing-flip" pass "release flipped the pill to processing: $(receipt_ts stopping)"
-  elif wait_receipt error 45; then
-    # mic-less host: capture failed; the pill rendered the error
-    record "pill-processing-flip" pass "no capture device here: the pill flipped to the error state instead of lying idle"
+  if wait_receipt stopping 30 || wait_receipt error 45; then
+    true
   else
     record "pill-processing-flip" fail "no terminal receipt after release (last: '$(last_receipt)')"
   fi
@@ -281,7 +276,7 @@ scenario_error_dismiss() {
   fi
 }
 
-scenario_flip_latency() {
+scenario_processing_flip() {
   # Acceptance #1: the processing flip lands <50 ms after the event. The
   # emit line and the render receipt both carry ms timestamps from one
   # file, so the flip = receipt_ts(stopping) − log_stage_ts(stopping).
@@ -319,8 +314,8 @@ main() {
 
   scenario_idle_receipt
   scenario_error_or_record
+  scenario_processing_flip
   scenario_error_dismiss
-  scenario_flip_latency
 }
 
 main "$@"

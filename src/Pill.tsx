@@ -37,7 +37,8 @@ interface DictationStatePayload {
 /** Waveform bars live in the pill: one level sample per bar. */
 const WAVE_BARS = 20;
 /** The running-peak floor: donor auto-gain lifts quiet mics so speech is
- * visible, with the peak decaying back down between phrases. */
+ * visible, with the peak decaying back down between phrases (~3%/s at the
+ * ~30 sample/s pace). */
 const PEAK_FLOOR = 0.25;
 const PEAK_DECAY = 0.999;
 
@@ -72,6 +73,8 @@ export default function Pill() {
             level,
           );
           levels.current = [...levels.current.slice(-(WAVE_BARS - 1)), level];
+          // one render per sample (~30/s of a tiny tree — cheap to paint,
+          // and the bars stay in lockstep with the audio)
           setWaveTick((t) => t + 1);
         }),
       );
@@ -82,7 +85,7 @@ export default function Pill() {
 
   useEffect(() => {
     // render receipt: one logged line per rendered stage, the e2e seam
-    void invoke(commands.reportPill, { stage }).catch(() => {});
+    fire(commands.reportPill, { stage });
     if (stage === "recording") {
       setWaveTick(0);
     }
@@ -90,29 +93,63 @@ export default function Pill() {
 
   const webview = getCurrentWebviewWindow();
 
-  /** Pill body click while recording: the dependable stop (decision #185).
-   * Errors are swallowed: the backend already surfaced the real failure on
-   * the state event. */
-  const stopTake = () => {
-    if (stage === "recording" || stage === "stopping") {
-      void invoke(commands.dictateStop).catch(() => {});
+  /** Fires whenever an invoke is too important to fail silently: the
+   * receipt chain is the e2e seam, so a broken call is visible noise,
+   * never a swallowed no-op. */
+  const fire = (cmd: string, args?: Record<string, unknown>) => {
+    void invoke(cmd, args).catch((error) =>
+      console.error(`pill invoke ${cmd} failed:`, error),
+    );
+  };
+
+  /** The pill body's click: the dependable gesture (decision #185). While
+   * recording it stops and sends like the hotkey release; on the
+   * processing stages (the take already ended) it cancels — the honest
+   * no-op path. A just-finished drag suppresses the trailing click. */
+  const bodyClick = () => {
+    if (dragged.current) {
+      dragged.current = false;
+      return;
+    }
+    if (stage === "recording") {
+      fire(commands.dictateStop);
+    } else {
+      fire(commands.dictateCancel);
     }
   };
 
-  /** Hover X: the cancel gesture, same path the hotkey's cancel uses. */
+  /** Hover X: the cancel gesture, same path the hotkey's cancel uses.
+   * mousedown stops propagating so the drag arm never swallows the click
+   * with a native drag session. */
   const cancelTake = (e: React.MouseEvent) => {
     e.stopPropagation();
-    void invoke(commands.dictateCancel).catch(() => {});
+    e.preventDefault();
+    fire(commands.dictateCancel);
   };
 
-  /** Drag start: Tauri's native drag, then the settled position persists
-   * (remembered start position). Buttons opt out via stopPropagation. */
-  const startDrag = () => {
+  /** Drag after a real move (the donor pattern): a bare click must stay
+   * a click (stop-the-take), so pointerdown only arms a threshold; the
+   * native drag starts once the pointer moves past a few pixels, and the
+   * settled position is remembered for the next take. */
+  const drag = useRef<{ x: number; y: number } | null>(null);
+  const dragged = useRef(false);
+  const armDrag = (e: React.PointerEvent) => {
+    drag.current = { x: e.clientX, y: e.clientY };
+    dragged.current = false;
+  };
+  const moveDrag = (e: React.PointerEvent) => {
+    const d = drag.current;
+    if (!d || dragged.current) return;
+    if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) <= 6) return;
+    dragged.current = true;
     void webview
       .startDragging()
       .then(() => webview.outerPosition())
       .then((pos) => invoke(commands.rememberPillPosition, { x: pos.x, y: pos.y }))
-      .catch(() => {});
+      .catch((error) => console.error("pill drag remember failed:", error));
+  };
+  const endDrag = () => {
+    drag.current = null;
   };
 
   const wave = (): number[] => {
@@ -132,14 +169,17 @@ export default function Pill() {
     return (
       <div
         className={`pill-body pill-live pill-${stage}`}
-        onClick={stopTake}
-        onMouseDown={startDrag}
-        title={processing ? "Cancel the take and paste nothing" : "Click to stop and transcribe"}
+        onClick={bodyClick}
+        onPointerDown={armDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        title={processing ? "Click to cancel — nothing is pasted" : "Click to stop and transcribe"}
         data-testid="pill-live"
       >
         <button
           className="pill-cancel"
           title="Cancel: discard this take"
+          onMouseDown={(e) => e.stopPropagation()}
           onClick={cancelTake}
         >
           ✕
@@ -156,10 +196,17 @@ export default function Pill() {
         data-testid="pill-error"
         title={error ?? "dictation error"}
       >
-        <button className="pill-cancel" title="Dismiss: discard this take" onClick={cancelTake}>
+        <button
+          className="pill-cancel"
+          title="Dismiss: discard this take"
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={cancelTake}
+        >
           ✕
         </button>
-        <span className="pill-error-text">mic error</span>
+        <span className="pill-error-text">
+          {(error ?? "dictation error").slice(0, 60)}
+        </span>
       </div>
     );
   }

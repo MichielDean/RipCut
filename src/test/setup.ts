@@ -38,9 +38,16 @@ export { windowMock };
 
 // label is "main" for the bezel, "settings", or "pill";
 // tests switch it with setWebviewLabel().
+// label is "main" for the bezel, "settings", or "pill";
 let webviewLabel = "main";
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
-  getCurrentWebviewWindow: () => ({ label: webviewLabel }),
+  getCurrentWebviewWindow: () => ({
+    label: webviewLabel,
+    // the pill's drag path needs these; the settled position is what the
+    // remember_position contract test asserts against
+    startDragging: () => Promise.resolve(),
+    outerPosition: () => Promise.resolve({ x: 100, y: 200 }),
+  }),
 }));
 
 export function setWebviewLabel(label: string) {

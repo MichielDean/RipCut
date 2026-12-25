@@ -435,12 +435,11 @@ body.win {
 }
 
 /* ── 7. dictation pill (dedicated window, ticket #197) ───────────── */
-/* The pill webview is transparent: only the body paints, the frame
-   edges stay click-through (the Rust poll owns the OS toggle; this
-   layout defines the same 12px inset). The `win` class makes the body
-   opaque where WebView2 renders transparency black. */
-body.pill,
-body.pill-win {
+/* The dictation pill's window: Windows (WebView2) and Linux without a
+   compositor render transparent windows black — the same fact the main
+   bezel carries — so the body paints a dark frame (the last rule in the
+   pill section at the bottom); macOS keeps it transparent. */
+body.pill {
   background: transparent;
 }
 
@@ -539,11 +538,11 @@ body.pill-win {
   50% { transform: scale(1.04); }
 }
 
-/* The pill's window is opaque on Windows (WebView2) and Linux (WebKitGTK
-   without a compositor) — a dark body keeps the pill readable inside its
-   solid frame. macOS keeps the transparent window: the body paints only
-   the pill itself and the frame edge stays truly click-through-looking
-   invisible. */
+/* The pill's window is opaque everywhere except macOS (see the first
+   comment in the section): a dark body keeps the pill readable inside
+   its solid frame. macOS keeps the transparent window: the body paints
+   only the pill itself and the frame edge stays invisible. The `mac`
+   class is set in main.tsx from the user agent. */
 body.pill {
   background: #111827;
 }

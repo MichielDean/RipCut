@@ -46,9 +46,9 @@ struct CaptureFeed {
     started_at: Instant,
     first_buffer: Option<Duration>,
     failed: Option<String>,
-    /// Live-level tap: RMS of each buffer, throttled, forwarded to the
-    /// pill (see `LEVEL_PERIOD`). None when no listener was wired.
-    sink: Option<LevelSink>,
+    /// Live-level tap enabled: RMS of each buffer, throttled, forwarded
+    /// to the pill (see `LEVEL_PERIOD`) by the caller after the lock.
+    level_enabled: bool,
     next_level_at: Instant,
     level_skipped: u32,
 }
@@ -59,17 +59,19 @@ struct CaptureFeed {
 const LEVEL_PERIOD: Duration = Duration::from_millis(33);
 
 /// One RMS sample forwarded to the pill's waveform. Called at most ~30
-/// times a second, off no lock (the sink runs outside the feed mutex —
-/// `on_mono` takes the lock; the sink is invoked by the stream thread
-/// after it returns).
-pub type LevelSink = Box<dyn Fn(f32) + Send>;
+/// times a second, always outside the capture-feed mutex (the throttle
+/// and RMS compute under the lock in `on_mono`; the sink runs after).
+pub type LevelSink = Box<dyn Fn(f32) + Send + Sync>;
 
 impl CaptureFeed {
     /// Callback-side feed: one mono PCM16 buffer. Subject to the silence
-    /// gate and the generation token.
-    fn on_mono(&mut self, mono: &[i16]) {
+    /// gate and the generation token. Returns the throttled level sample
+    /// to forward to the pill, if one is due — the caller invokes the
+    /// sink AFTER this guard drops, so the (potentially slow) event write
+    /// never runs on the realtime thread while holding the capture mutex.
+    fn on_mono(&mut self, mono: &[i16]) -> Option<f32> {
         if !self.generations.is_current(self.generation_token) {
-            return;
+            return None;
         }
         if let Some(kept) = self.gate.feed(mono) {
             self.samples.extend_from_slice(kept);
@@ -77,24 +79,21 @@ impl CaptureFeed {
         if self.first_buffer.is_none() {
             self.first_buffer = Some(self.started_at.elapsed());
         }
-        self.emit_level(mono);
+        self.take_level_sample(mono)
     }
 
-    /// The level tap: RMS normalized to 0.0..1.0, delivered through the
-    /// sink at most once per LEVEL_PERIOD. Throttling decisions stay pure
-    /// and unit-tested via `level_due`.
-    fn emit_level(&mut self, buffer: &[i16]) {
-        if self.sink.is_none() {
-            return;
+    /// The level tap: RMS normalized to 0.0..1.0, produced at most once
+    /// per LEVEL_PERIOD. Throttling decisions stay pure and unit-tested
+    /// via `level_due`.
+    fn take_level_sample(&mut self, buffer: &[i16]) -> Option<f32> {
+        if !self.level_enabled {
+            return None;
         }
         if !level_due(&mut self.next_level_at, Instant::now()) {
             self.level_skipped += 1;
-            return;
+            return None;
         }
-        let level = rms_level(buffer);
-        if let Some(sink) = self.sink.as_ref() {
-            sink(level);
-        }
+        Some(rms_level(buffer))
     }
 }
 
@@ -177,14 +176,33 @@ impl Recording {
             started_at: Instant::now(),
             first_buffer: None,
             failed: None,
-            sink,
+            level_enabled: sink.is_some(),
             next_level_at: Instant::now() + LEVEL_PERIOD,
             level_skipped: 0,
         }));
+        let sink_arc: Option<Arc<LevelSink>> = sink.map(Arc::new);
         let stream = match config.sample_format() {
-            SampleFormat::I16 => build_stream::<i16>(&device, stream_config, &feed, i16_convert)?,
-            SampleFormat::F32 => build_stream::<f32>(&device, stream_config, &feed, f32_convert)?,
-            SampleFormat::U16 => build_stream::<u16>(&device, stream_config, &feed, u16_convert)?,
+            SampleFormat::I16 => build_stream::<i16>(
+                &device,
+                stream_config,
+                &feed,
+                sink_arc.as_ref(),
+                i16_convert,
+            )?,
+            SampleFormat::F32 => build_stream::<f32>(
+                &device,
+                stream_config,
+                &feed,
+                sink_arc.as_ref(),
+                f32_convert,
+            )?,
+            SampleFormat::U16 => build_stream::<u16>(
+                &device,
+                stream_config,
+                &feed,
+                sink_arc.as_ref(),
+                u16_convert,
+            )?,
             other => return Err(format!("unsupported input sample format {other:?}")),
         };
         stream
@@ -247,20 +265,29 @@ fn build_stream<T: SizedSample + Copy + 'static>(
     device: &cpal::Device,
     stream_config: cpal::StreamConfig,
     feed: &Arc<Mutex<CaptureFeed>>,
+    sink: Option<&Arc<LevelSink>>,
     convert: fn(T) -> i64,
 ) -> Result<cpal::Stream, String> {
     let channels = stream_config.channels;
     let feed_data = Arc::clone(feed);
     let err_feed = Arc::clone(feed);
+    let level_sink = sink.cloned();
     let stream = device
         .build_input_stream(
             stream_config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
                 let mono = downmix(data, channels, convert);
-                feed_data
+                // the throttle + RMS decision run under the feed mutex;
+                // the (potentially slow) sink invocation runs after the
+                // guard drops — the realtime audio thread never waits on
+                // an event write
+                let level = feed_data
                     .lock()
                     .expect("capture feed poisoned")
                     .on_mono(&mono);
+                if let (Some(level), Some(sink)) = (level, level_sink.as_ref()) {
+                    sink(level);
+                }
             },
             move |err: cpal::Error| {
                 // stream-level failures mark the take failed without
@@ -356,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn feed_without_sink_emits_nothing() {
+    fn feed_without_level_tap_emits_nothing() {
         let gens = Generation::default();
         let mut feed = CaptureFeed {
             generation_token: gens.begin(),
@@ -366,12 +393,37 @@ mod tests {
             started_at: Instant::now(),
             first_buffer: None,
             failed: None,
-            sink: None,
+            level_enabled: false,
             next_level_at: Instant::now(),
             level_skipped: 0,
         };
-        feed.on_mono(&[100i16; 64]); // must not panic, must not emit
+        // must not panic, must not produce a sample
+        assert!(feed.on_mono(&[100i16; 64]).is_none());
         assert!(feed.first_buffer.is_some());
+    }
+
+    #[test]
+    fn on_mono_throttles_level_samples() {
+        let gens = Generation::default();
+        let mut feed = CaptureFeed {
+            generation_token: gens.begin(),
+            generations: gens,
+            samples: Vec::new(),
+            gate: SilenceGate::default(),
+            started_at: Instant::now(),
+            first_buffer: None,
+            failed: None,
+            level_enabled: true,
+            next_level_at: Instant::now(),
+            level_skipped: 0,
+        };
+        // first call within the window: no sample (the pre-advanced
+        // next_level_at), then past the window one sample comes through
+        feed.next_level_at = Instant::now() - LEVEL_PERIOD;
+        assert!(feed.on_mono(&[100i16; 64]).is_some());
+        assert!(feed.on_mono(&[100i16; 64]).is_none(), "inside the window");
+        feed.next_level_at = Instant::now() - LEVEL_PERIOD;
+        assert!(feed.on_mono(&[100i16; 64]).is_some(), "past the window");
     }
 
     #[test]
