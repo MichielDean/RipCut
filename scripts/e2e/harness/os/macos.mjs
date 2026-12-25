@@ -580,17 +580,15 @@ const api = {
   // pasteboard privacy formats after the concealed write (JXA, no swift
   // compile): the dictation write carries org.nspasteboard.ConcealedType
   clipboardConcealMarkers: async () => {
-    const types = (await runCmd('/bin/sh', [
-      '-c',
-      `echo 'import AppKit; print(NSPasteboard.general.types().joined(separator: "\\u000A"))' | /usr/bin/swift -`,
-    ], { must: false }));
-    const markers = types
-      ? ['org.nspasteboard.ConcealedType'].filter((m) => types.includes(m))
-      : [];
-    if (markers.length === 0) {
-      console.error(`e2e: warn: pasteboard types probe returned: ${types.slice(0, 200)}`);
+    const r = spawnSync('/usr/bin/osascript', [
+      '-e',
+      'ObjC.import("AppKit"); JSON.stringify(ObjC.deepUnwrap($.NSPasteboard.generalPasteboard.types) || [])',
+    ], { encoding: 'utf8', timeout: 30_000 });
+    const types = r.status === 0 ? r.stdout.trim() : '';
+    if (!types) {
+      console.error(`e2e: warn: pasteboard types probe failed: ${r.stderr.trim().slice(0, 200)}`);
     }
-    return markers;
+    return types.includes('org.nspasteboard.ConcealedType') ? ['org.nspasteboard.ConcealedType'] : [];
   },
   seType: (text) => seType(text),
   seTapKey: (key) => seTap(key),

@@ -534,6 +534,12 @@ export async function run(ctx) {
     await startXvfb();
     writeSettings(5, true);
     await startTarget();
+    // a clipboard seed before the first app instance: the CI linux runner
+    // takes its first capture only when the pasteboard already has an
+    // owner when the watcher comes online (windows does the same seed;
+    // bare Xvfb leaves the clipboard ownerless and the instance's poller
+    // read "not available" for its whole life)
+    clipWrite(`e2e-startup-seed-${dns.pid}`);
     await startApp();
     ctx.os = api;
     ctx.os.store = ctx.store; // late-bound store (api snapshots at load)
