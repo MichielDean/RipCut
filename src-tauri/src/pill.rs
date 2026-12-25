@@ -176,12 +176,10 @@ pub fn show_for_take(app: &AppHandle<Wry>) {
         crate::diag::app_log(app, "pill: no pill window handle at take start");
         return;
     };
-    // The show and every stale dismissal serialize: the epoch bump and
-    // show happen inside the lifecycle lock, so a dismissal's check+hide
-    // (same lock, main loop) can never land between the bump and the
-    // visible pill.
-    let _guard = PILL_LIFECYCLE.lock();
-    DISMISS_EPOCH.fetch_add(1, Ordering::Relaxed);
+    // All main-loop-blocking getters (cursor, sizes, monitors) resolve
+    // BEFORE the lifecycle lock: the lock holder must never wait on the
+    // event loop, or a dismissal running there waits for the holder in a
+    // lock-order inversion that freezes the loop for good.
     let cursor = match app.cursor_position() {
         Ok(p) => p,
         Err(e) => {
@@ -218,6 +216,12 @@ pub fn show_for_take(app: &AppHandle<Wry>) {
             _ => anchor_bottom_right(&monitor, pill_w, pill_h),
         }
     });
+    // The show and every stale dismissal serialize (lock held only for
+    // the epoch bump and the fire-and-forget dispatches): a dismissal's
+    // check+hide on the main loop can never land between the bump and
+    // the visible pill.
+    let _guard = crate::sync::lock(&PILL_LIFECYCLE);
+    DISMISS_EPOCH.fetch_add(1, Ordering::Relaxed);
     match placement {
         Some((x, y)) => set_position_and_show(&window, Some((x, y))),
         None => set_position_and_show(&window, None),
@@ -268,7 +272,7 @@ fn hide_soon(app: &AppHandle<Wry>, delay: Duration) {
         tokio::time::sleep(delay).await;
         let task_app = app.clone();
         let _ = app.run_on_main_thread(move || {
-            let _guard = PILL_LIFECYCLE.lock();
+            let _guard = crate::sync::lock(&PILL_LIFECYCLE);
             if epoch != DISMISS_EPOCH.load(Ordering::Relaxed) {
                 return; // a newer take owns the pill
             }
@@ -307,11 +311,21 @@ pub fn dismiss_on_stage(app: &AppHandle<Wry>, stage: &str) {
 
 /// The terminal states (error, stopping, transcribing) have no live take
 /// to cancel — their dismiss gesture hides the pill itself; an upload
-/// already in flight finishes or fails on its own path.
+/// already in flight finishes or fails on its own path. The lifecycle
+/// lock and the live-take recheck are the server-side guard behind a
+/// possibly stale frontend stage.
 #[tauri::command]
 pub fn dismiss_pill(app: AppHandle<Wry>) {
+    let _guard = crate::sync::lock(&PILL_LIFECYCLE);
     // stale dismissal timers become no-ops on top of a hidden pill
     DISMISS_EPOCH.fetch_add(1, Ordering::Relaxed);
+    if app
+        .try_state::<crate::dictation::DictationState>()
+        .map(|s| s.is_recording())
+        .unwrap_or(false)
+    {
+        return; // a live take owns the pill; the stale click must not hide it
+    }
     if let Some(window) = app.get_webview_window(PILL_LABEL) {
         let _ = window.hide();
     }
@@ -378,6 +392,10 @@ fn spawn_click_through_poll(app: AppHandle<Wry>) {
             // (inside the toggle closure), the tick reads it here.
             let ignored = Arc::new(AtomicBool::new(false));
             let consecutive_failures = Arc::new(AtomicU64::new(0));
+            // Re-apply the input mode after every show: an X11 shape can
+            // be dropped by a WM reparent without the cached state
+            // noticing, so the first visible tick forces one application.
+            let need_resync = AtomicBool::new(true);
             loop {
                 std::thread::sleep(POLL_INTERVAL);
                 let Some(window) = app.get_webview_window(PILL_LABEL) else {
@@ -386,10 +404,13 @@ fn spawn_click_through_poll(app: AppHandle<Wry>) {
                 // Toggle calls run only while the window is mapped: an
                 // input-shape request on an unrealized (hidden) window
                 // panics tao's GTK event loop. Hidden pill = no cursor to
-                // block; the state re-syncs within one tick of a show.
-                let want_ignored = if !window.is_visible().unwrap_or(false) {
+                // block; the state re-syncs on the first tick of a show.
+                let visible = window.is_visible().unwrap_or(false);
+                if !visible {
+                    need_resync.store(true, Ordering::Relaxed);
                     continue;
-                } else {
+                }
+                let want_ignored = {
                     match (app.cursor_position(), window.outer_position()) {
                         (Ok(cursor), Ok(origin)) => {
                             let size = match window.outer_size() {
@@ -415,7 +436,8 @@ fn spawn_click_through_poll(app: AppHandle<Wry>) {
                         (Err(_), _) | (_, Err(_)) => false,
                     }
                 };
-                if want_ignored == ignored.load(Ordering::Relaxed) {
+                let resync = need_resync.swap(false, Ordering::Relaxed);
+                if want_ignored == ignored.load(Ordering::Relaxed) && !resync {
                     continue;
                 }
                 // The toggle dispatches onto the main loop next to the

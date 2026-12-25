@@ -171,6 +171,10 @@ try {
   # than a fail)
   $recordingBase   = @(Log-Lines "pill rendered: stage=recording").Count
   $levelBase       = @(Log-Lines "dictation level: sample=").Count
+  # the flip leg's take-pair guard: a sentinel the leg-1 release stamp
+  # always overwrites when the pill showed; a never-visible run leaves it
+  # far future so no stale pair can ever pass the `-ge $release` compare
+  $script:releaseOfDaySec = [double]::MaxValue
 
   # 1 — idle receipt (the pill webview's first beat at load)
   $receipt = Log-Lines "pill rendered: stage=idle"
@@ -242,7 +246,7 @@ try {
       Record "pill-flip-latency" $false "event → rendered flip = $flip ms (budget 50 ms)"
     }
   } else {
-    Record "pill-flip-latency" $false "no stopping-stage emit/receipt pair after this take's release"
+    Record "pill-flip-latency" $false "no stopping-stage emit/receipt pair after this take's release (release stamp: $script:releaseOfDaySec)"
   }
 
   # 8 — the pill dismisses after the take ends
@@ -261,7 +265,7 @@ try {
       $cancelledNow = Wait-Until { (Log-Lines "pill rendered: stage=cancelled").Count -gt $cancelReceiptBefore } 3
     }
     if ($cancelledNow) {
-      Record "pill-cancel-x" $true "the ✕ cancelled the take after $attempt click(s) (receipt + same cancel path as the hotkey)"
+      Record "pill-cancel-x" $true "the ✕ cancelled the take after $($attempt + 1) click(s) (receipt + same cancel path as the hotkey)"
     } else {
       Record "pill-cancel-x" $false "clicks ok=$ok, no cancelled receipt; log: $((Log-Lines 'pill rendered')[-1])"
     }
@@ -282,7 +286,7 @@ try {
       $stoppedNow = Wait-Until { (Log-Lines "dictation stage: stopping").Count -gt $stopBefore } 3
     }
     if ($stoppedNow) {
-      Record "pill-click-stop" $true "a body click stopped the take after $attempt click(s) (stopping stage through the hotkey's stop path)"
+      Record "pill-click-stop" $true "a body click stopped the take after $($attempt + 1) click(s) (stopping stage through the hotkey's stop path)"
     } else {
       Record "pill-click-stop" $false "clicks ok=$ok, no stopping stage; log: $((Log-Lines 'pill rendered')[-1])"
     }

@@ -253,8 +253,15 @@ scenario_error_or_record() {
   if wait_receipt stopping 30; then
     record "pill-processing-flip" pass "release flipped the pill to processing: $(receipt_ts stopping)"
   elif wait_receipt error 45; then
-    # mic-less host: capture failed; the pill rendered the error instead
-    record "pill-processing-flip" pass "mic-less degradation: the pill flipped to the error state instead of lying idle"
+    if [[ -n "$(log_stage_ts recording)" ]]; then
+      # the mic worked (a recording stage emitted earlier in this take):
+      # an error at release is a genuine regression, not a degradation
+      record "pill-processing-flip" fail "release errored on a host whose capture started (take was recording); log: $(log_stage_ts error)"
+    else
+      # mic-less host: capture failed at start; the pill rendered the
+      # degradation instead of lying idle
+      record "pill-processing-flip" pass "mic-less degradation: the pill flipped to the error state instead of lying idle"
+    fi
   else
     record "pill-processing-flip" fail "no terminal receipt after release (last: '$(last_receipt)')"
   fi
