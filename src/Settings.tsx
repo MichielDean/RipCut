@@ -22,15 +22,24 @@ export type {
 export { FIELD_PATCH_TAGS } from "./settingsFields";
 
 
-const HOTKEY_ROWS: Array<[string, "hotkey" | "hotkey_prev" | "hotkey_next"]> = [
+const HOTKEY_ROWS: Array<[string, "hotkey" | "hotkey_prev" | "hotkey_next" | "hotkey_dictate"]> = [
   ["Paste hotkey", "hotkey"],
   ["Walk-back hotkey", "hotkey_prev"],
   ["Walk-forward hotkey", "hotkey_next"],
+  ["Dictation hotkey", "hotkey_dictate"],
 ];
 
 const CHECK_ROWS: Array<["start_minimized" | "move_pasted_to_top", string]> = [
   ["start_minimized", "Start minimized (bezel hidden; tray icon only)"],
   ["move_pasted_to_top", "Move pasted item to top of history"],
+];
+
+// How the dictation hotkey nests: hold-to-talk (press to talk, release to
+// send) or tap-toggle (each press flips). See DICTATION_TRIGGER_MODES in
+// settings.rs.
+const DICTATION_MODE_OPTIONS: Array<[string, string]> = [
+  ["hold", "Hold: press to talk, release to send"],
+  ["toggle", "Toggle: each press flips"],
 ];
 
 // One exclusion rule per editor line: `regex | process` (the process part
@@ -74,10 +83,12 @@ export default function SettingsPage() {
     hotkey: "Ctrl+Shift+V",
     hotkey_prev: "Ctrl+Shift+Left",
     hotkey_next: "Ctrl+Shift+Right",
+    hotkey_dictate: "Ctrl+Shift+D",
     history_limit: 100,
     start_minimized: false,
     move_pasted_to_top: true,
     cancel_key: "escape",
+    dictation_trigger_mode: "hold",
     exclusionsText: "",
   });
   const [status, setStatus] = useState("");
@@ -291,6 +302,25 @@ export default function SettingsPage() {
         >
           <option value="escape">Escape</option>
           <option value="space">Space</option>
+        </select>
+      </label>
+
+      <label>
+        Dictation trigger{" "}
+        <span className="hint">(how the dictation key nests)</span>
+        <select
+          value={draft.dictation_trigger_mode}
+          onChange={(e) => {
+            const v = e.target.value;
+            setDraft((d) => ({ ...d, dictation_trigger_mode: v }));
+            void applyField("dictation_trigger_mode", v);
+          }}
+        >
+          {DICTATION_MODE_OPTIONS.map(([value, label]) => (
+            <option key={value} value={value}>
+              {label}
+            </option>
+          ))}
         </select>
       </label>
 

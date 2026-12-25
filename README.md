@@ -60,6 +60,14 @@ the update button in Settings.
 - Tap <kbd>V</kbd> again to step back an item.
 - Walk with the arrow keys (or the prev/next chord) while holding the chord.
 - **Let go** → it pastes where you are.
+- **Dictate** with the dictation hotkey (default <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> on
+  macOS, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> elsewhere):
+  hold it to talk and release to send polished text into the focused app, or
+  switch the trigger to toggle mode in settings. Esc (or the bound cancel
+  key) mid-take discards silently; a take with no speech never pastes;
+  an unreleased take auto-stops after 5 minutes. Requires a dictation
+  server configured (the `RIPCUT_DICTATION_ENDPOINT` env var until the
+  settings slice ships its field UI).
 
 ### Bezel keys
 
@@ -80,12 +88,18 @@ the update button in Settings.
 Cancel key is configurable: `Escape` (default on macOS/Linux) or `Space`
 (default on Windows — Ctrl+Shift+Esc belongs to Task Manager). Space always
 aborts the chord; with Space bound, plain Space cancels too and Esc does
-nothing in browse view.
+nothing in browse view. During a live dictation take the cancel gesture —
+Esc on every platform, plus the bound key — discards the take silently,
+globally (bezel open or closed).
 
 ### Settings
 
-Tray icon → preferences. Set hotkeys (main, prev, next), cancel key,
-move-pasted-to-top, launch-at-login, exclusion rules. Changes apply instantly
+Tray icon → preferences. Set hotkeys (main, prev, next, dictation), the
+dictation trigger mode (hold: press to talk, release to send — default;
+toggle: each press flips), cancel key, move-pasted-to-top, launch-at-login,
+exclusion rules. The dictation hotkey registers globally on every platform;
+macOS asks for microphone access the first time a take starts (denial
+degrades to a logged dictation error, not a crash). Changes apply instantly
 — no Save button, no restart. Invalid values snap back and show the error.
 Window size is remembered live. Hotkeys also live in the settings JSON in the
 app config dir (`hotkey` field, e.g. `"Ctrl+Alt+B"`).

@@ -57,7 +57,10 @@ function sampleSettings() {
     hotkey: "Ctrl+Shift+V",
     hotkey_prev: "Ctrl+Shift+Left",
     hotkey_next: "Ctrl+Shift+Right",
+    hotkey_dictate: "Ctrl+Shift+D",
+    dictation_trigger_mode: "hold",
     history_limit: 100,
+    cancel_key: "escape",
     start_minimized: false,
     move_pasted_to_top: true,
   };
@@ -92,9 +95,14 @@ async function exerciseAllInvokes() {
   // commit one field of every commit-point type so each FieldPatch tag
   // round-trips the backend contract at least once
   await userEvent.click(screen.getByLabelText(/Move pasted item to top/i));
+  // Two selects now (cancel key, dictation trigger): target by label.
   await userEvent.selectOptions(
-    screen.getByRole("combobox"),
+    screen.getByLabelText(/Cancel key/i),
     screen.getByRole("option", { name: "Space" }),
+  );
+  await userEvent.selectOptions(
+    screen.getByLabelText(/Dictation trigger/i),
+    screen.getByRole("option", { name: /^Toggle/ }),
   );
   fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "300" } });
   fireEvent.blur(screen.getByRole("spinbutton"));
