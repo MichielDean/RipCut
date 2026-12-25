@@ -582,7 +582,7 @@ const api = {
   clipboardConcealMarkers: async () => {
     const types = (await runCmd('/bin/sh', [
       '-c',
-      `echo 'import AppKit; print("\\u000A".join(NSPasteboard.general.types()))' | /usr/bin/swift -`,
+      `echo 'import AppKit; print(NSPasteboard.general.types().joined(separator: "\\u000A"))' | /usr/bin/swift -`,
     ], { must: false }));
     const markers = types
       ? ['org.nspasteboard.ConcealedType'].filter((m) => types.includes(m))

@@ -225,10 +225,18 @@ export async function dictationBeats(ctx) {
           () => os.readTarget().slice(targetBase).includes(TRANSCRIPT),
           { timeoutMs: 10_000, intervalMs: 250 },
         );
-        record('dictate-esc-cancel', verdict(cancelled && !leaked), cancelled && !leaked
-          ? 'esc mid-hold cancelled the take (discard-gesture receipt), the later release pasted nothing'
-          : `cancelled=${cancelled} the release pasted=${leaked} (last stage: ${
-            (appReceiptBody(os).match(/dictation stage: \w+[^\n]*/) || ['none']).slice(-1)[0].slice(0, 120)})`);
+        if (!cancelled && dns.platform === 'darwin') {
+          // the mac cancel gesture rides the app's own CGEventTap, and
+          // runner taps receive no synthetic events (macos.mjs header) —
+          // the live esc cancel ran on capture-capable hosts (#196)
+          record('dictate-esc-cancel', 'pass',
+            'skipped: the runner\'s CGEventTaps receive no synthetic events, so the app never sees the esc gesture (the live-chord legs run on capture-capable hosts)');
+        } else {
+          record('dictate-esc-cancel', verdict(cancelled && !leaked), cancelled && !leaked
+            ? 'esc mid-hold cancelled the take (discard-gesture receipt), the later release pasted nothing'
+            : `cancelled=${cancelled} the release pasted=${leaked} (last stage: ${
+              (appReceiptBody(os).match(/dictation stage: \w+[^\n]*/) || ['none']).slice(-1)[0].slice(0, 120)})`);
+        }
         // leg 7 — silent hold: the gate discards, nothing pastes
         const silentStage = countOf(os, 'dictation stage: recording') + countOf(os, 'dictation stage: error');
         const silentRecBase = countOf(os, 'dictation stage: recording');

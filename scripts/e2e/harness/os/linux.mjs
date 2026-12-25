@@ -254,16 +254,27 @@ const startApp = async (extraArgs = []) => {
   ], { stdio: ['ignore', fd, fd], detached: true, env: { ...dns.env, XDG_RUNTIME_DIR: appRtdir } });
   APP_PID = child.pid;
   child.unref();
-  const ready = await pollUntil(() => {
+  const settingsReady = await pollUntil(() => {
     try {
       return fs.statSync(path.join(APP_CONFIG, 'settings.json')).size > 0;
     } catch {
       return false;
     }
   }, { timeoutMs: 20_000, intervalMs: 250 });
-  if (!ready) {
+  if (!settingsReady) {
     const tail = fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').trim().split('\n').slice(-5).join(' | ');
     throw new Error(`app never became ready (settings.json); tail: ${tail}`);
+  }
+  // settings.json exists from writeSettings, so it is not a readiness
+  // receipt: the capture watcher's own first line is the one the early
+  // scenarios rely on — a congested runner took ~2 min to get here
+  const watcherReady = await pollUntil(
+    () => fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').includes('clipboard watcher online'),
+    { timeoutMs: 240_000, intervalMs: 500 },
+  );
+  if (!watcherReady) {
+    const tail = fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').trim().split('\n').slice(-8).join(' | ');
+    throw new Error(`app never came up (no 'clipboard watcher online' within 240 s); tail: ${tail}`);
   }
 };
 
