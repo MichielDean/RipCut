@@ -202,8 +202,11 @@ function Write-DictationSettings {
 }
 
 function Log-Contains([string]$needle, [string]$log) {
+  # -SimpleMatch with the RAW needle: regex::Escape escapes spaces and
+  # quotes on .NET 9, and an escaped needle never matches a literal
+  # SimpleMatch probe.
   if (-not (Test-Path $log)) { return $false }
-  return (Select-String -Path $log -Pattern ([regex]::Escape($needle)) -SimpleMatch -Quiet)
+  return (Select-String -Path $log -Pattern $needle -SimpleMatch -Quiet)
 }
 
 function Tail-Of([string]$log, [int]$take = 3) {
@@ -253,7 +256,9 @@ public static void Key(ushort vk, bool up) {
   $hotkeyProc = Start-Process -FilePath $app -PassThru -RedirectStandardOutput $hotkeyLog -RedirectStandardError $hotkeyErr
   Wait-Until { (Test-Path $settings) -and ((Get-Item $settings).LastWriteTime -gt (Get-Date).AddSeconds(-30)) } 15 | Out-Null
 
-  Start-Sleep -Milliseconds 800
+  # reactive: tauri init takes a few seconds before the registration
+  # log line lands
+  Wait-Until { Log-Contains 'dictate="Ctrl+Alt+D"' $hotkeyLog } 20 | Out-Null
   if (Log-Contains 'dictate="Ctrl+Alt+D"' $hotkeyLog) {
     Record "dictate-hotkey-register" $true "the dictate chord is an OS-level registration (the shortcuts log names it)"
   } else {
