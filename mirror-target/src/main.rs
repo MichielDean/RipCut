@@ -99,6 +99,10 @@ impl Target {
             }
         }
     }
+    fn clear_all(&mut self) {
+        self.text.clear();
+        self.selected = false;
+    }
     fn insert(&mut self, s: &str) {
         if self.selected {
             self.text.clear();
@@ -216,6 +220,13 @@ fn main() {
                     }
                     KeyCode::Delete if !target.chord() => {
                         target.clear_or_pop();
+                        target.mirror();
+                    }
+                    // the adapter's resetTarget clears with F2 (XTEST
+                    // delivery after focusing; --window XSendEvent keys are
+                    // ignored by winit)
+                    KeyCode::F2 => {
+                        target.clear_all();
                         target.mirror();
                     }
                     KeyCode::Enter | KeyCode::NumpadEnter if !target.chord() => {

@@ -151,8 +151,12 @@ const waitTargetText = (text, timeoutMs = 10_000) =>
 
 async function resetTarget() {
   await focusTarget();
-  // F2 is the mirror target's own clear binding, delivered window-targeted
-  xdotool(['key', '--window', TARGET_WIN, 'F2']);
+  // F2 is the mirror target's own clear binding. Delivered as a bare
+  // XTEST key to the focused window: `key --window` rides XSendEvent and
+  // winit windows ignore synthetic events, so a window-targeted F2 is
+  // silently dropped (the Linux buffer never cleared and every exact
+  // readback carried the 'start' seed).
+  xdotool(['key', 'F2']);
   // observable: the buffer mirrors the clear
   await pollUntil(() => readTarget() === '', { timeoutMs: 3000, intervalMs: 100 });
 }
