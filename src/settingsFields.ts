@@ -13,8 +13,10 @@ export interface SettingsSnapshot {
   hotkey: string;
   hotkey_prev: string;
   hotkey_next: string;
+  hotkey_dictate: string;
   history_limit: number;
   cancel_key: string;
+  dictation_trigger_mode: string;
   start_minimized: boolean;
   move_pasted_to_top: boolean;
   exclusions: ExclusionRuleInput[];
@@ -25,8 +27,10 @@ export interface Draft {
   hotkey: string;
   hotkey_prev: string;
   hotkey_next: string;
+  hotkey_dictate: string;
   history_limit: number;
   cancel_key: string;
+  dictation_trigger_mode: string;
   start_minimized: boolean;
   move_pasted_to_top: boolean;
   exclusionsText: string;
@@ -47,6 +51,8 @@ export const FIELD_PATCH_TAGS = [
   "hotkey",
   "hotkey_prev",
   "hotkey_next",
+  "hotkey_dictate",
+  "dictation_trigger_mode",
   "history_limit",
   "cancel_key",
   "start_minimized",

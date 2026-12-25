@@ -44,6 +44,8 @@ const fullSettings = {
   hotkey: "Ctrl+Alt+V",
   hotkey_prev: "Ctrl+Shift+Left",
   hotkey_next: "Ctrl+Shift+Right",
+    hotkey_dictate: "Ctrl+Shift+D",
+    dictation_trigger_mode: "hold",
   history_limit: 100,
   start_minimized: false,
   move_pasted_to_top: true,

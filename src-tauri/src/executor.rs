@@ -63,6 +63,11 @@ pub(crate) fn dispatch_key(app: &AppHandle<tauri::Wry>, event: KeyEvent) {
     };
     let bezel_visible = bezel_visible(app);
     let searching = bezel_visible && app.state::<AppState>().view().searching;
+    // The dictating fact is the live-take state at dispatch time: the
+    // cancel gesture discards a take even while the bezel is hidden.
+    let dictating = app
+        .state::<crate::dictation::DictationState>()
+        .is_recording();
     // The run-time settings facts ride the input: one snapshot read, so a
     // rebinding is in effect for the very next dispatch, with no
     // refresh-before-consult choreography the callers must keep straight.
@@ -75,6 +80,7 @@ pub(crate) fn dispatch_key(app: &AppHandle<tauri::Wry>, event: KeyEvent) {
             searching,
             chord_uses_ctrl: facts.chord_uses_ctrl,
             cancel_is_space: facts.cancel_is_space,
+            dictating,
         })
     });
 }
@@ -207,6 +213,90 @@ fn save_composed(state: &AppState, with_shift: bool) -> Option<PathBuf> {
 /// decision triggers, in order. Whether decisions live in the router
 /// core; which actions publish a view snapshot lives on the Action type
 /// itself.
+/// The dictation-chord dispatch entry point (press and release, from the
+/// shortcut handler or the Wayland portal): snapshot the mode and the
+/// recording fact, run the core's dictation latch, execute.
+pub(crate) fn dispatch_dictate(app: &AppHandle<tauri::Wry>, is_press: bool) {
+    let mode = app
+        .state::<crate::settings::SettingsCell>()
+        .with(|s| s.dictation_mode());
+    run_locked(app, |core| core.dictate(is_press, mode));
+}
+
+/// The dictation state emit helper: one payload shape (events.rs), used
+/// by every dictation action so the frontend consumes one event.
+fn emit_dictation(app: &AppHandle<tauri::Wry>, stage: &str, error: Option<&str>) {
+    let payload = serde_json::json!({ "stage": stage, "error": error });
+    if let Err(e) = app.emit(events::DICTATION_STATE_EVENT, payload) {
+        log::error!("dictation-state emit failed: {e}");
+    }
+}
+
+/// The five-minute auto-stop: a release that never arrives must end the
+/// take (spec #193). The watchdog holds the starting generation token;
+/// by the time it fires the token may be superseded or the take done —
+/// both make it a no-op.
+const DICTATION_AUTO_STOP: std::time::Duration = std::time::Duration::new(5 * 60, 0);
+
+fn perform_dictate_start(app: &AppHandle<tauri::Wry>) {
+    let state = app.state::<crate::dictation::DictationState>();
+    match state.start_take() {
+        Ok(token) => {
+            emit_dictation(app, "recording", None);
+            // The watchdog: one lightweight runtime task per take, not a
+            // parked OS thread. It only acts while its take is still the
+            // live one; a stale watchdog no-ops.
+            let watchdog = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(DICTATION_AUTO_STOP).await;
+                if let Err(e) = crate::dictation::auto_stop(&watchdog, token).await {
+                    log::error!("dictation auto-stop after 5 min failed: {e}");
+                }
+            });
+        }
+        Err(e) => {
+            // Mic TCC denial, no device, stream failure: visibly degraded
+            // (the event is the degradation surface; the pill slice will
+            // render it), never a crash.
+            log::error!("dictation start failed: {e}");
+            emit_dictation(app, "error", Some(&e));
+        }
+    }
+}
+
+fn perform_dictate_stop(app: &AppHandle<tauri::Wry>) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<crate::dictation::DictationState>();
+        // The latch can outrun reality (a failed start leaves no take);
+        // a release with nothing live stays silent instead of erroring
+        // twice for one failure.
+        if !state.is_recording() {
+            log::info!("dictation: release with no live take (nothing to stop)");
+            return;
+        }
+        emit_dictation(&handle, "stopping", None);
+        match crate::dictation::release_take_and_deliver(&handle, &state).await {
+            Ok(Some(_)) => emit_dictation(&handle, "delivered", None),
+            Ok(None) => {
+                log::info!("dictation take discarded silently (no speech)");
+                emit_dictation(&handle, "discarded", None);
+            }
+            Err(e) => {
+                log::error!("dictation stop/transcribe failed: {e}");
+                emit_dictation(&handle, "error", Some(&e));
+            }
+        }
+    });
+}
+
+fn perform_dictate_cancel(app: &AppHandle<tauri::Wry>) {
+    app.state::<crate::dictation::DictationState>()
+        .cancel_take();
+    log::info!("dictation take cancelled (discard gesture)");
+    emit_dictation(app, "cancelled", None);
+}
+
 pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[keyrouter::Action]) {
     if actions.is_empty() {
         return;
@@ -251,6 +341,9 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
             keyrouter::Action::DeleteSelected => {
                 state.delete_selected();
             }
+            keyrouter::Action::DictateStart => perform_dictate_start(app),
+            keyrouter::Action::DictateStop => perform_dictate_stop(app),
+            keyrouter::Action::DictateCancel => perform_dictate_cancel(app),
         }
     }
     // The one emit rule: mutation publishes its own snapshot.
@@ -504,8 +597,13 @@ pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
     let searching = app.state::<AppState>().view().searching;
     // One snapshot, same as the hook path. The chord fact is inert here
     // (the webview never delivers modifier keys) but reading it costs
-    // nothing; the cancel fact is the live settings value the core needs.
+    // nothing; the cancel fact is the live settings value the core needs,
+    // and the dictating fact keeps a webview-delivered Esc discarding a
+    // live take like any other Esc.
     let facts = router_facts(&app);
+    let dictating = app
+        .state::<crate::dictation::DictationState>()
+        .is_recording();
     run_locked(&app, |core| {
         core.key(keyrouter::KeyInput {
             code,
@@ -514,6 +612,7 @@ pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
             searching,
             chord_uses_ctrl: facts.chord_uses_ctrl,
             cancel_is_space: facts.cancel_is_space,
+            dictating,
         })
     });
 }

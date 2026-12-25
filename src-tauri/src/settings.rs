@@ -10,7 +10,7 @@ use tauri::Manager;
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
 
 use crate::exclusions::ExclusionRules;
-use crate::keyrouter::Role;
+use crate::keyrouter::{DictateMode, Role};
 
 impl Settings {
     /// The main hotkey as a parsed Hotkey: the one structured read every
@@ -27,7 +27,14 @@ impl Settings {
             Role::Main => &self.hotkey,
             Role::Prev => &self.hotkey_prev,
             Role::Next => &self.hotkey_next,
+            Role::Dictate => &self.hotkey_dictate,
         }
+    }
+
+    /// The dictation latch mode as the router core reads it: an
+    /// unrecognized stored value falls back to the donor default (hold).
+    pub fn dictation_mode(&self) -> DictateMode {
+        DictateMode::parse(&self.dictation_trigger_mode).unwrap_or(DictateMode::Hold)
     }
 }
 
@@ -73,6 +80,14 @@ pub struct Settings {
     pub hotkey_prev: String,
     /// Walk forward through history (global), e.g. "Ctrl+Shift+Right".
     pub hotkey_next: String,
+    /// Dictation chord (global, every platform): hold-to-talk or
+    /// tap-toggle per `dictation_trigger_mode`. Release (or the toggle
+    /// press) transcribes; Esc during a take discards it silently.
+    pub hotkey_dictate: String,
+    /// How the dictation chord nests: "hold" (press to talk, release to
+    /// send) or "toggle" (press flips). Default "hold" — the donor
+    /// rhythm (Wispr Flow / OpenWispr hold).
+    pub dictation_trigger_mode: String,
     pub history_limit: usize,
     /// Key that cancels the bezel (closes it and consumes the pending
     /// paste) while the chord is held: "escape" (mac/linux default) or
@@ -167,6 +182,16 @@ impl Default for Settings {
             },
             hotkey_prev: "Ctrl+Shift+Left".to_string(),
             hotkey_next: "Ctrl+Shift+Right".to_string(),
+            // The dictate default stays clear of the clipboard
+            // shift-chord family and of OpenWispr's Ctrl+Space hold
+            // (#188 coexistence): Cmd+Shift+D on macOS, Ctrl+Alt+D
+            // elsewhere.
+            hotkey_dictate: if cfg!(target_os = "macos") {
+                "Cmd+Shift+D".to_string()
+            } else {
+                "Ctrl+Alt+D".to_string()
+            },
+            dictation_trigger_mode: "hold".to_string(),
             start_minimized: true,
             move_pasted_to_top: true,
             dictation_keep_in_history: false,
@@ -342,6 +367,8 @@ pub enum FieldPatch {
     Hotkey(String),
     HotkeyPrev(String),
     HotkeyNext(String),
+    HotkeyDictate(String),
+    DictationTriggerMode(String),
     HistoryLimit(usize),
     CancelKey(String),
     StartMinimized(bool),
@@ -376,6 +403,7 @@ pub struct HotkeySet {
     pub hotkey: String,
     pub hotkey_prev: String,
     pub hotkey_next: String,
+    pub hotkey_dictate: String,
 }
 
 impl HotkeySet {
@@ -386,6 +414,7 @@ impl HotkeySet {
             Role::Main => &self.hotkey,
             Role::Prev => &self.hotkey_prev,
             Role::Next => &self.hotkey_next,
+            Role::Dictate => &self.hotkey_dictate,
         }
     }
 }
@@ -396,6 +425,7 @@ impl Settings {
             hotkey: self.hotkey.clone(),
             hotkey_prev: self.hotkey_prev.clone(),
             hotkey_next: self.hotkey_next.clone(),
+            hotkey_dictate: self.hotkey_dictate.clone(),
         }
     }
 }
@@ -490,6 +520,22 @@ fn commit(updated: &mut Settings, patch: FieldPatch) -> Result<Option<EffectKind
             parse_hotkey(&next).ok_or_else(|| format!("unrecognized hotkey {:?}", next))?;
             updated.hotkey_next = next;
             hotkey_change = true;
+        }
+        FieldPatch::HotkeyDictate(next) => {
+            parse_hotkey(&next).ok_or_else(|| format!("unrecognized hotkey {:?}", next))?;
+            updated.hotkey_dictate = next;
+            hotkey_change = true;
+        }
+        FieldPatch::DictationTriggerMode(mode) => {
+            const MODES: [&str; 2] = ["hold", "toggle"];
+            let mode = mode.trim().to_lowercase();
+            if !MODES.contains(&mode.as_str()) {
+                return Err(format!(
+                    "unrecognized dictation trigger mode {:?} (expected hold or toggle)",
+                    mode
+                ));
+            }
+            updated.dictation_trigger_mode = mode;
         }
         FieldPatch::HistoryLimit(new_limit) => {
             updated.history_limit = new_limit.max(1);
@@ -940,6 +986,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn dictate_field_patches_follow_the_commit_protocol() {
+        let mut effects = RecordingEffects::default();
+        let cell = SettingsCell::new(Settings::default());
+        let dir = std::env::temp_dir()
+            .join("ripcut-settings-test-apply")
+            .join("dictate");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+
+        // The dictate hotkey patch validates like any hotkey: a valid
+        // chord commits and re-registers; a garbage one rejects
+        // all-or-nothing. The mode validates against its two values and
+        // never re-registers.
+        for (patch, ok) in [
+            (FieldPatch::HotkeyDictate("Ctrl+Shift+K".into()), true),
+            (FieldPatch::HotkeyDictate("Nope+Phone".into()), false),
+            (FieldPatch::DictationTriggerMode("toggle".into()), true),
+            (FieldPatch::DictationTriggerMode("hold".into()), true),
+            (FieldPatch::DictationTriggerMode("banana".into()), false),
+        ] {
+            let result = apply(
+                &cell,
+                &RulesCell::new(ExclusionRules::none()),
+                Some(&path),
+                patch,
+                &mut effects,
+            );
+            if result.is_ok() != ok {
+                panic!("patch ok mismatch: {result:?} (expected ok={ok})");
+            }
+        }
+        // The committed state: the valid dictate chord and the last
+        // applied mode are live; nothing else moved.
+        let snap = cell.snapshot();
+        assert_eq!(snap.hotkey_dictate, "Ctrl+Shift+K");
+        assert_eq!(snap.dictation_trigger_mode, "hold");
+        assert!(snap.dictation_mode() == DictateMode::Hold);
+        // exactly one re-register effect — the valid dictate chord
+        assert_eq!(effects.hotkeys.len(), 1);
+        assert_eq!(effects.hotkeys[0].hotkey_dictate, "Ctrl+Shift+K");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Records the effects apply() runs, standing in for the OS adapter.
     #[derive(Default)]
     struct RecordingEffects {
@@ -1107,6 +1197,8 @@ mod tests {
             hotkey: "Ctrl+Alt+B".into(),
             hotkey_prev: "Ctrl+Shift+Left".into(),
             hotkey_next: "Ctrl+Shift+Right".into(),
+            hotkey_dictate: "Ctrl+Shift+K".into(),
+            dictation_trigger_mode: "toggle".into(),
             history_limit: 42,
             cancel_key: "space".into(),
             start_minimized: true,

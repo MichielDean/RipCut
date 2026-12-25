@@ -915,45 +915,72 @@ mod tests {
     fn role_shortcuts_parse_in_declared_order() {
         let s = settings_with("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
         let parsed = hotkey_registry::shortcuts_for(&s.hotkey_set());
-        assert_eq!(parsed.len(), 3);
-        let mods_v = Modifiers::CONTROL | Modifiers::ALT;
+        // The dictate chord registers everywhere (default Cmd+Shift+D on
+        // macOS, Ctrl+Alt+D elsewhere); its default rides the Default fill.
         let mods_lr = Modifiers::CONTROL | Modifiers::SHIFT;
-        assert_eq!(
-            role_keys(&parsed),
-            vec![
-                (Code::KeyV, mods_v),
-                (Code::ArrowLeft, mods_lr),
-                (Code::ArrowRight, mods_lr),
-            ]
-        );
+        let mods_d = if cfg!(target_os = "macos") {
+            Modifiers::SUPER | Modifiers::SHIFT
+        } else {
+            Modifiers::CONTROL | Modifiers::ALT
+        };
+        let expected = vec![
+            (Code::KeyV, Modifiers::CONTROL | Modifiers::ALT),
+            (Code::ArrowLeft, mods_lr),
+            (Code::ArrowRight, mods_lr),
+            (Code::KeyD, mods_d),
+        ];
+        #[cfg(target_os = "windows")]
+        let expected = vec![
+            (Code::KeyV, Modifiers::CONTROL | Modifiers::ALT),
+            (Code::KeyD, mods_d),
+        ];
+        assert_eq!(parsed.len(), expected.len());
+        assert_eq!(role_keys(&parsed), expected);
     }
 
     #[test]
     fn unparseable_hotkey_drops_its_role_and_keeps_the_rest() {
         let s = settings_with("Ctrl+Alt+V", "not-a-hotkey", "Ctrl+Shift+Right");
-        let parsed = hotkey_registry::shortcuts_for(&s.hotkey_set());
-        assert_eq!(parsed.len(), 2);
-        let mods_lr = Modifiers::CONTROL | Modifiers::SHIFT;
-        assert_eq!(
-            role_keys(&parsed),
-            vec![
-                (Code::KeyV, Modifiers::CONTROL | Modifiers::ALT),
-                (Code::ArrowRight, mods_lr)
-            ]
-        );
+        let mut parsed = hotkey_registry::shortcuts_for(&s.hotkey_set());
+        // A dropped walk role leaves the main chord and the dictate
+        // default registered (3 on Windows: main + prev/next dropped from
+        // an already-unregistered pair; 4 → 3 elsewhere).
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(role_keys(&parsed).len(), 2);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            assert_eq!(parsed.len(), 3);
+            // the dictate entry is last: drop nothing else, but drop it
+            // here to compare the walk pair directly
+            let _ = parsed.pop();
+            let mods_lr = Modifiers::CONTROL | Modifiers::SHIFT;
+            assert_eq!(
+                role_keys(&parsed),
+                vec![
+                    (Code::KeyV, Modifiers::CONTROL | Modifiers::ALT),
+                    (Code::ArrowRight, mods_lr)
+                ]
+            );
+        }
     }
 
-    // Windows registers only the main chord (see Role::os_registered):
-    // the walk roles would be OS-level grabs that eat Ctrl+Shift+Arrow
-    // system-wide for chords the router discards while the bezel is closed.
+    // Windows registers the main chord and the dictation chord (see
+    // Role::os_registered): the walk roles would be OS-level grabs that eat
+    // Ctrl+Shift+Arrow system-wide for chords the router discards while the
+    // bezel is closed, while the dictate chord acts with no bezel beneath it.
     #[cfg(target_os = "windows")]
     #[test]
-    fn windows_registers_only_the_main_chord() {
+    fn windows_registers_main_and_dictate_only() {
         let s = settings_with("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
         let parsed = hotkey_registry::shortcuts_for(&s.hotkey_set());
         assert_eq!(
             role_keys(&parsed),
-            vec![(Code::KeyV, Modifiers::CONTROL | Modifiers::ALT)]
+            vec![
+                (Code::KeyV, Modifiers::CONTROL | Modifiers::ALT),
+                (Code::KeyD, Modifiers::CONTROL | Modifiers::ALT),
+            ]
         );
     }
 }

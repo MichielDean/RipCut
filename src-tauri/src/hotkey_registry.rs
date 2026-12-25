@@ -157,15 +157,25 @@ pub fn install(
     status_cell: platform::StatusCell,
 ) -> tauri::Result<Vec<String>> {
     // The plugin owns the OS-facing handler before any registration: the
-    // shortcut source routes through the keyrouter core (ADR 0001).
+    // shortcut source routes through the keyrouter core (ADR 0001). The
+    // dictation chord dispatches both states — its press starts (or
+    // toggles) and its release stops — while the walk roles stay
+    // press-only, as before.
     app.handle().plugin(
         tauri_plugin_global_shortcut::Builder::new()
             .with_handler(move |app, fired, event| {
-                log::debug!("shortcut handler fired: {fired:?} {event:?}");
-                if event.state() != tauri_plugin_global_shortcut::ShortcutState::Pressed {
-                    return;
+                let pressed = event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed;
+                log::debug!("shortcut handler fired: {fired:?} pressed={pressed}");
+                let role = app
+                    .state::<settings::SettingsCell>()
+                    .with(|current| crate::resolve_role(fired, current));
+                match role {
+                    Some(keyrouter::Role::Dictate) => {
+                        crate::executor::dispatch_dictate(app, pressed)
+                    }
+                    Some(_) if pressed => crate::shortcut_to_router(app, fired),
+                    _ => {}
                 }
-                crate::shortcut_to_router(app, fired);
             })
             .build(),
     )?;
@@ -312,10 +322,12 @@ mod tests {
         assert_eq!(*adapter.calls.borrow(), "UR");
         #[cfg(target_os = "windows")]
         // Windows: the walk roles hold no OS registration (the daemon
-        // stream owns those keys); only the main chord is a grab.
-        assert_eq!(*adapter.registered.borrow(), 1);
+        // stream owns those keys); the main chord and the dictation
+        // chord are grabs — the dictate chord acts with no bezel beneath
+        // it, exactly like Main.
+        assert_eq!(*adapter.registered.borrow(), 2);
         #[cfg(not(target_os = "windows"))]
-        assert_eq!(*adapter.registered.borrow(), 3);
+        assert_eq!(*adapter.registered.borrow(), 4);
     }
 
     #[test]
@@ -356,23 +368,31 @@ mod tests {
     #[test]
     fn shortcuts_for_covers_every_role_in_declared_order() {
         let set = set("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
-        assert_eq!(Role::ALL.len(), 3);
+        assert_eq!(Role::ALL.len(), 4);
         let parsed = shortcuts_for(&set);
         let keys: Vec<(Code, Modifiers)> = parsed.iter().map(|s| (s.key, s.mods)).collect();
         let mods_lr = Modifiers::CONTROL | Modifiers::SHIFT;
+        // The dictate default is a D chord (Cmd+Shift on macOS,
+        // Ctrl+Alt elsewhere), registered on every platform — the walk
+        // roles keep their Windows exemption (the daemon stream owns
+        // those keys).
+        let dictate_mods = if cfg!(target_os = "macos") {
+            Modifiers::SUPER | Modifiers::SHIFT
+        } else {
+            Modifiers::CONTROL | Modifiers::ALT
+        };
         #[cfg(target_os = "windows")]
-        assert_eq!(
-            keys,
-            vec![(Code::KeyV, Modifiers::CONTROL | Modifiers::ALT)]
-        );
+        let expected = vec![
+            (Code::KeyV, Modifiers::CONTROL | Modifiers::ALT),
+            (Code::KeyD, dictate_mods),
+        ];
         #[cfg(not(target_os = "windows"))]
-        assert_eq!(
-            keys,
-            vec![
-                (Code::KeyV, Modifiers::CONTROL | Modifiers::ALT),
-                (Code::ArrowLeft, mods_lr),
-                (Code::ArrowRight, mods_lr),
-            ]
-        );
+        let expected = vec![
+            (Code::KeyV, Modifiers::CONTROL | Modifiers::ALT),
+            (Code::ArrowLeft, mods_lr),
+            (Code::ArrowRight, mods_lr),
+            (Code::KeyD, dictate_mods),
+        ];
+        assert_eq!(keys, expected);
     }
 }

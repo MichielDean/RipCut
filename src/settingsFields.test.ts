@@ -9,6 +9,8 @@ const updated = {
   hotkey: "Ctrl+Shift+V",
   hotkey_prev: "Ctrl+Shift+Left",
   hotkey_next: "Ctrl+Shift+Right",
+    hotkey_dictate: "Ctrl+Shift+D",
+    dictation_trigger_mode: "hold",
   history_limit: 42,
   cancel_key: "space",
   start_minimized: true,
