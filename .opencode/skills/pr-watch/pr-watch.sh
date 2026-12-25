@@ -15,6 +15,7 @@ REPO_URL="$(git -C "$(pwd)" remote get-url origin 2>/dev/null || true)"
 REPO="${REPO_URL:-https://github.com/MichielDean/RipCut}"
 REPO="${REPO#https://github.com/}"; REPO="${REPO%.git}"
 DEADLINE=$(( $(date +%s) + MAX_MIN * 60 ))
+HEAD_SHA="$(gh_pr pr view "$PR" --json headRefOid --jq .headRefOid 2>/dev/null | cut -c1-40)"
 
 gh_pr() { gh "$@" --repo "$REPO"; }
 say() { echo "-- pr-watch: $*"; }
@@ -30,8 +31,8 @@ branch() { gh_pr pr view "$PR" --json headRefName -q .headRefName 2>/dev/null; }
 latest_run() {
   local br; br="$(branch)"; [ -n "$br" ] || { echo "none / none / none"; return; }
   gh run list --repo "$REPO" --branch "$br" --limit 1 \
-    --json databaseId,status,conclusion \
-    -q '.[0] | (.databaseId|tostring) + " / " + .status + " / " + (.conclusion // "-")' \
+    --json databaseId,headSha,status,conclusion \
+    -q '.[0] | (.databaseId|tostring) + " / " + .status + " / " + (.conclusion // "-") + " / " + .headSha' \
     2>/dev/null | head -1 || echo "none / none / none"
 }
 
@@ -95,7 +96,10 @@ while :; do
         for jid in $(echo "$FAILED_JOBS" | cut -f1); do
           is_flake "$jid" && FLAKY=yes && break
         done
-        if [ -n "$FLAKY" ] && [ "$RETRIES_DONE" -lt "$RERUNS" ]; then
+        # reruns of an old-head run poison the current head run (job reruns
+        # share the PR's ref concurrency group and cancel it) — only rerun
+        # the run that carries the PR's current head
+        if [ -n "$FLAKY" ] && [ "$RETRIES_DONE" -lt "$RERUNS" ] && [ "$(echo "$RUN" | cut -d'/' -f4 | tr -d ' ')" = "$HEAD_SHA" ]; then
           RETRIES_DONE=$((RETRIES_DONE + 1))
           rerun_failed "$RUN_ID"
           sleep 60
