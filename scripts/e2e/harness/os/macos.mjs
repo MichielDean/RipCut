@@ -178,7 +178,7 @@ async function startTarget() {
   targetBufferPath = path.join(WORK, 'target-buffer.txt');
   const child = spawn(resolved, [], {
     cwd: WORK,
-    env: { ...dns.env, E2E_TARGET_OUT: targetBufferPath, E2E_TARGET_FRONTMOST: 'keep' },
+    env: { ...dns.env, E2E_TARGET_OUT: targetBufferPath, E2E_TARGET_CTRL: `${targetBufferPath}.ctrl`, E2E_TARGET_FRONTMOST: 'keep' },
     stdio: ['ignore', 'ignore', fs.openSync(path.join(OUT, 'logs', 'target.log'), 'a')],
   });
   targetPid = child.pid;
@@ -235,11 +235,14 @@ export async function resetTarget() {
   if (!(await focusTarget())) {
     return false;
   }
-  // the clear rides the target's own F2 binding (clear_all) delivered as
-  // a bare System Events key with the per-tap target re-assert; the
-  // backspace loop stays as the fallback if the F2 channel misses
+  // the clear is commanded over the control file the target pumps on its
+  // own 300ms tick — no injection, no delivery race; F2 and the backspace
+  // loop stay as fallbacks
   let ok = await pollUntil(() => {
     if (readTarget() !== '') {
+      if (targetBufferPath) {
+        try { fs.writeFileSync(`${targetBufferPath}.ctrl`, 'clear'); } catch { /* retried */ }
+      }
       seTargetTap('f2');
       return false;
     }

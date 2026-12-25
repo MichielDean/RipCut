@@ -105,8 +105,8 @@ async function startTarget() {
   fs.mkdirSync(targetRtdir, { recursive: true, mode: 0o700 });
   const child = spawn('/bin/sh', [
     '-c',
-    `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
-  ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, XDG_RUNTIME_DIR: targetRtdir } });
+    `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
+  ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), XDG_RUNTIME_DIR: targetRtdir } });
   child.unref();
   // the binary mirrors its startup buffer before window creation; on X11
   // readiness is the MAPPED WINDOW (windowactivate needs it)
@@ -136,7 +136,6 @@ const focusTarget = async () => {
   }
   // observable: the target's window actually holds the focus
   await pollUntil(() => xdotool(['windowactive', TARGET_WIN]).ok, { timeoutMs: 3000, intervalMs: 100 });
-  console.error(`e2e: probe: focusTarget done window=${TARGET_WIN} active=${xdotool(['windowactive', TARGET_WIN]).ok} focus=${xdotool(['getwindowfocus', 'getwindowname']).stdout || xdotool(['getwindowfocus', 'getwindowname']).stderr}`);
 };
 
 const readTarget = () => {
@@ -152,14 +151,17 @@ const waitTargetText = (text, timeoutMs = 10_000) =>
 
 async function resetTarget() {
   await focusTarget();
-  // F2 is the mirror target's own clear binding. Delivered as a bare
-  // XTEST key to the focused window: `key --window` rides XSendEvent and
-  // winit windows ignore synthetic events, so a window-targeted F2 is
-  // silently dropped (the Linux buffer never cleared and every exact
-  // readback carried the 'start' seed).
-  xdotool(['key', 'F2']);
+  // clear via the control file: on CI's Xvfb/tao stack the instrument
+  // receives only ReceivedImeText (zero KeyboardInput events, target.log
+  // histogram), so key delivery of any kind — F2 through System Events,
+  // bare XTEST, --window XSendEvent — is undeliverable there. The
+  // instrument pumps E2E_TARGET_CTRL on its own 300ms tick; the paste
+  // coverage is unaffected (pastes arrive through the app's real
+  // paste-back, verified by the run's readbacks).
+  fs.rmSync(path.join(WORK, 'target-clear'), { force: true });
+  fs.writeFileSync(path.join(WORK, 'target-clear'), 'clear');
   // observable: the buffer mirrors the clear
-  await pollUntil(() => readTarget() === '', { timeoutMs: 3000, intervalMs: 100 });
+  await pollUntil(() => readTarget() === '', { timeoutMs: 5000, intervalMs: 150 });
 }
 
 // ── chord beats (chord release IS the paste on the stream model) ──────

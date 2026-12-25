@@ -85,12 +85,28 @@ struct Target {
     focused: bool,
     modifiers: ModifiersState,
     out_path: String,
+    ctrl_path: Option<String>,
     keep_front: bool,
     clipboard: Option<Clipboard>,
     mirror_error_logged: bool,
 }
 
 impl Target {
+    // the 300ms tick doubles as the control-file pump: on CI's Xvfb/tao
+    // stack no KeyboardInput ever reaches the window (text arrives only
+    // through ReceivedImeText), so the adapter's F2 reset is dead there —
+    // a 'clear' sentinel in E2E_TARGET_CTRL is the delivery-proof reset
+    fn pump_ctrl(&mut self) {
+        let Some(p) = &self.ctrl_path else { return };
+        let Ok(body) = std::fs::read_to_string(p) else { return };
+        let want = body.trim().eq_ignore_ascii_case("clear");
+        let _ = std::fs::remove_file(p);
+        if want && !(self.text.is_empty() && !self.selected) {
+            self.clear_all();
+            self.mirror();
+            eprintln!("mirror-target: ctrl clear applied");
+        }
+    }
     fn mirror(&mut self) {
         if let Err(e) = std::fs::write(&self.out_path, self.text.as_bytes()) {
             if !self.mirror_error_logged {
@@ -145,6 +161,7 @@ fn main() {
             std::process::exit(2);
         }
     };
+    let ctrl_path = std::env::var("E2E_TARGET_CTRL").ok().filter(|p| !p.is_empty());
     // readiness observable: mirror the startup buffer before any window
     // work, mirroring the Tk target's startup-mirror contract
     let mut target = Target {
@@ -153,6 +170,7 @@ fn main() {
         focused: false,
         modifiers: ModifiersState::empty(),
         out_path,
+        ctrl_path,
         keep_front: (std::env::var("E2E_TARGET_FRONTMOST").unwrap_or_default()) == "keep",
         clipboard: Clipboard::new().ok(),
         mirror_error_logged: false,
@@ -183,6 +201,7 @@ fn main() {
                 activate_app();
             }
             if event_time_to_ping(&mut next_ping) {
+                target.pump_ctrl();
                 target.mirror();
             }
             *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(300));
@@ -207,7 +226,6 @@ fn main() {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed =>
             {
-                eprintln!("mirror-target: key {:?}", event.physical_key);
                 match event.physical_key {
                     KeyCode::KeyA if target.chord() => target.selected = true,
                     KeyCode::KeyV if target.chord() => {
@@ -223,11 +241,7 @@ fn main() {
                         target.clear_or_pop();
                         target.mirror();
                     }
-                    // the adapter's resetTarget clears with F2 (XTEST
-                    // delivery after focusing; --window XSendEvent keys are
-                    // ignored by winit)
                     KeyCode::F2 => {
-                        eprintln!("mirror-target: F2 clear received (buffer {}/{} chars)", target.text.len(), if target.selected { 1 } else { 0 });
                         target.clear_all();
                         target.mirror();
                     }
