@@ -243,15 +243,16 @@ const startApp = async (extraArgs = []) => {
   // setsid shell detach: apps spawned in node's process group die ~1s
   // after spawn (same reaping that killed an unsetsid'd Xvfb and the
   // xclip daemon) — the setsid'd class survives (proven: the Xvfb)
-  // array-form: dev args (--dictate-dev <wav>) ride argv, never a shell
   const appRtdir = path.join(WORK, 'rtdir-app');
   fs.mkdirSync(appRtdir, { recursive: true });
-  const child = spawn('/usr/bin/setsid', [
-    '/usr/bin/dbus-run-session',
-    '--',
-    APP,
-    ...extraArgs,
-  ], { stdio: ['ignore', fd, fd], detached: true, env: { ...dns.env, XDG_RUNTIME_DIR: appRtdir } });
+  // the proven-good spawn chain (runner runs green 2026-12-25 11:09):
+  // a shell that appends stdout/stderr itself; dev args (--dictate-dev)
+  // are adapter-built paths in the run's work dir, so the join is safe
+  const devArgs = extraArgs.map((a) => a.replace(/[^A-Za-z0-9@%+=:,./-]/g, (c) => `\\${c}`)).join(' ');
+  const child = spawn('/bin/sh', [
+    '-c',
+    `exec setsid env XDG_RUNTIME_DIR=${appRtdir} /usr/bin/dbus-run-session -- ${APP}${extraArgs.length > 0 ? ` ${devArgs}` : ''} >> ${path.join(WORK, 'app-stdout.log')} 2>&1`,
+  ], { stdio: 'ignore', detached: true, env: { ...dns.env, XDG_RUNTIME_DIR: appRtdir } });
   APP_PID = child.pid;
   child.unref();
   const settingsReady = await pollUntil(() => {

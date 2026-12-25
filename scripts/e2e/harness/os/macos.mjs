@@ -580,7 +580,11 @@ const api = {
   // pasteboard privacy formats after the concealed write (JXA, no swift
   // compile): the dictation write carries org.nspasteboard.ConcealedType
   clipboardConcealMarkers: async () => {
+    // JXA needs -l JavaScript: plain osascript parses these lines as
+    // AppleScript and every probe before this one failed on the syntax
+    // error before it ever reached the pasteboard
     const r = spawnSync('/usr/bin/osascript', [
+      '-l', 'JavaScript',
       '-e', 'ObjC.import("AppKit")',
       '-e', 'JSON.stringify(ObjC.deepUnwrap($.NSPasteboard.generalPasteboard.types) || [])',
     ], { encoding: 'utf8', timeout: 30_000 });
