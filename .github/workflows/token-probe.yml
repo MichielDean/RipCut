@@ -28,6 +28,10 @@ jobs:
           echo "## whoami (git ls-remote)"
           git ls-remote "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/MichielDean/RipCut.git" refs/heads/main
           echo "## real bypass push test"
+          # strip the checkout-injected GITHUB_TOKEN Authorization header;
+          # it overrides the URL credential and pushes as
+          # github-actions[bot], which holds no ruleset bypass
+          git config --name-only --get-regexp '^http\..*\.extraheader$' | xargs -r -n1 git config --unset-all
           git config user.name ci-probe
           git config user.email ci-probe@users.noreply.github.com
           date -u +%s > .github/probe-marker
