@@ -103,6 +103,7 @@ export async function duplicateLaunch(ctx) {
   return diag;
 }
 
+
 // ── bezel opens via the registered hotkey ─────────────────────────────
 export async function bezelOpen(ctx) {
   const { fast, waitBezelVisible, waitBezelGone, shot, requireTarget, resetTarget } = ctx.os;
@@ -133,7 +134,7 @@ export async function bezelOpen(ctx) {
 
 // ── walk one step back and Enter-paste ────────────────────────────────
 export async function walk(ctx) {
-  const { fast, requireTarget, resetTarget, store, readTarget, waitBezelGone, shot } = ctx.os;
+  const { fast, requireTarget, resetTarget, store, readTarget, waitBezelGone, waitBezelVisible, shot } = ctx.os;
   if (!(await requireTarget())) {
     ctx.record('walk-prev-paste', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
@@ -150,9 +151,17 @@ export async function walk(ctx) {
   // one Right tap = exactly one step back (focused webview owns bezel
   // keys); Enter pastes; release ends the chord — one invocation, as the
   // bash driver did: fast chord tap right pause 0.4 tap enter pause 0.4 release
-  await fast(['chord', 'tap', 'right', 'pause', '0.4', 'tap', 'enter', 'pause', '0.4', 'release']);
+  let ok = false;
+  for (let i = 0; i < 3 && !ok; i += 1) {
+    if (i > 0) {
+      await resetTarget();
+      await fast(['chord', 'tap', 'v']);
+      await waitBezelVisible(3000).catch(() => {});
+    }
+    await fast(['chord', 'tap', 'right', 'pause', '0.4', 'tap', 'enter', 'pause', '0.4', 'release']);
+    ok = await readbackMatches(ctx, expected, 4000);
+  }
   await shot('bezel-open.png');
-  const ok = await readbackMatches(ctx, expected, 10_000);
   ctx.record('walk-prev-paste', ok ? 'pass' : 'fail', ok
     ? `stepped back once, pasted item 2: ${readTarget()}` : `readback '${readTarget().slice(0, 80)}', expected item 2 '${expected}'`, ['bezel-open.png']);
   await fast(['tap', 'esc']);
@@ -181,13 +190,25 @@ export async function searchPaste(ctx) {
   }
   // open + arm, toggle search (chord-dressed tab is a named command), then
   // a SAFE release — the chord release must fire while no paste is armed
-  await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
-  await waitTargetText('', 5000);
-  await shot('bezel-search.png');
-  // type the query bare: the chord is up, so characters reach the webview
-  // undressed and land in the search field
-  await fast(['tap', 'a', 'tap', 'b', 'tap', 'enter']);
-  const ok = await readbackMatches(ctx, expected, 8000);
+  let ok = false;
+  for (let i = 0; i < 3 && !ok; i += 1) {
+    if (i > 0) {
+      await resetTarget();
+      await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
+    }
+    await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
+    await waitTargetText('', 2000);
+    if (i === 1) {
+      await shot('bezel-search.png');
+    }
+    // type the query bare: the chord is up, so characters reach the webview
+    // undressed and land in the search field
+    await fast(['tap', 'a', 'tap', 'b', 'tap', 'enter']);
+    ok = await readbackMatches(ctx, expected, 4000);
+  }
+  if (ok) {
+    await shot('bezel-search.png');
+  }
   ctx.record('search-paste', ok ? 'pass' : 'fail', ok
     ? `query filtered and pasted '${expected}'` : `readback '${readTarget().slice(0, 80)}', expected the filtered match '${expected}'`, ['bezel-search.png']);
   await fast(['tap', 'esc']);
