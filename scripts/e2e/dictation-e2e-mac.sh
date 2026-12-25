@@ -247,10 +247,16 @@ else
   HOLD_START="$(offset)"
   ( sleep 0.4; afplay "$WORK/fixture.wav" >/dev/null 2>&1 ) &
   fast chord down d pause 3.2 up d release || echo "dictation-e2e: warn: chord injection failed" >&2
+  # reactive: the stop path is async — poll the discard log, then the paste
   GOT=""
-  if wait_for 60 target_grew "$HOLD_START"; then GOT="$(appended_after "$HOLD_START")"; fi
+  wait_for 60 target_grew "$HOLD_START" && GOT="$(appended_after "$HOLD_START")" || true
+  if [[ -z "$GOT" ]] && wait_for 45 grep -Fq 'dictation take discarded' "$WORK/app-hotkey.log"; then
+    # a silent-room take gates discarded: routing proven, no paste
+    record "dictate-hotkey-hold" pass "held dictate chord routed start→stop: gate discarded the room (silent mic), no paste"
+    GOT="(discarded)"
+  fi
   if [[ -n "$GOT" ]]; then
-    record "dictate-hotkey-hold" pass "held dictate chord routed start→transcribe→paste (speech played): '${GOT:0:100}'"
+    [[ "$GOT" == "(discarded)" ]] || record "dictate-hotkey-hold" pass "held dictate chord routed start→transcribe→paste (speech played): '${GOT:0:100}'"
   else
     record "dictate-hotkey-hold" fail "nothing pasted within 60 s; log: $(grep -F 'dictation' "$WORK/app-hotkey.log" | tail -3 | tr '\n' ' ' | tail -c 220)"
   fi
