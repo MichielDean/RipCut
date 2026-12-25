@@ -30,6 +30,9 @@ export const commands = {
   dictateCancel: "dictate_cancel",
   reportPill: "report_pill",
   rememberPillPosition: "remember_position",
+  // the terminal states' dismiss gesture: their take is gone, only the
+  // pill hides (pill.rs dismiss_pill)
+  dismissPill: "dismiss_pill",
 } as const;
 
 export const events = {

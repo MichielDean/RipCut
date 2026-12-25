@@ -38,7 +38,6 @@ export { windowMock };
 
 // label is "main" for the bezel, "settings", or "pill";
 // tests switch it with setWebviewLabel().
-// label is "main" for the bezel, "settings", or "pill";
 let webviewLabel = "main";
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({

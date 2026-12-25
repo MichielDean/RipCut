@@ -59,8 +59,10 @@ export default function Pill() {
           setError(event.payload.error ?? null);
           setStage(event.payload.stage);
           if (event.payload.stage === "recording") {
-            // a fresh take starts its waveform empty
+            // a fresh take starts its waveform empty, auto-gain reset: a
+            // stale loud peak from the last take must not flatten it
             levels.current = [];
+            peak.current = PEAK_FLOOR;
           }
         }),
       );
@@ -103,9 +105,10 @@ export default function Pill() {
   };
 
   /** The pill body's click: the dependable gesture (decision #185). While
-   * recording it stops and sends like the hotkey release; on the
-   * processing stages (the take already ended) it cancels — the honest
-   * no-op path. A just-finished drag suppresses the trailing click. */
+   * recording it stops and sends like the hotkey release; the terminal
+   * stages (the take already ended) dismiss the pill — an upload in
+   * flight is not abortable, so cancel would be a silent no-op. A
+   * just-finished drag suppresses the trailing click. */
   const bodyClick = () => {
     if (dragged.current) {
       dragged.current = false;
@@ -114,17 +117,25 @@ export default function Pill() {
     if (stage === "recording") {
       fire(commands.dictateStop);
     } else {
-      fire(commands.dictateCancel);
+      fire(commands.dismissPill);
     }
   };
 
-  /** Hover X: the cancel gesture, same path the hotkey's cancel uses.
-   * mousedown stops propagating so the drag arm never swallows the click
-   * with a native drag session. */
+  /** Hover X: the same cancel path the hotkey's cancel uses while a take
+   * is live; the terminal stages dismiss the pill itself. mousedown and
+   * pointerdown both stop propagating so the drag arm never swallows the
+   * click with a native drag session. */
   const cancelTake = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
-    fire(commands.dictateCancel);
+    if (stage === "recording") {
+      fire(commands.dictateCancel);
+    } else {
+      fire(commands.dismissPill);
+    }
+  };
+  const stopDragArm = (e: React.MouseEvent) => {
+    e.stopPropagation();
   };
 
   /** Drag after a real move (the donor pattern): a bare click must stay
@@ -146,7 +157,12 @@ export default function Pill() {
       .startDragging()
       .then(() => webview.outerPosition())
       .then((pos) => invoke(commands.rememberPillPosition, { x: pos.x, y: pos.y }))
-      .catch((error) => console.error("pill drag remember failed:", error));
+      .catch((error) => {
+        // a refused drag (Wayland best-effort, platform refusal) never
+        // moved the pill: the gesture goes back to being a click
+        dragged.current = false;
+        console.error("pill drag remember failed:", error);
+      });
   };
   const endDrag = () => {
     drag.current = null;
@@ -160,7 +176,8 @@ export default function Pill() {
         (l) => Math.max(0.08, Math.min(1, l / peak.current)),
       );
     }
-    // processing wave: a fixed idle shimmer while the orange state runs
+    // processing bars: static heights (no level events arrive while the
+    // upload runs; the orange state itself is the feedback)
     return Array.from({ length: WAVE_BARS }, (_, i) => 0.2 + 0.18 * (1 + Math.sin(i / 2)));
   };
 
@@ -173,13 +190,14 @@ export default function Pill() {
         onPointerDown={armDrag}
         onPointerMove={moveDrag}
         onPointerUp={endDrag}
-        title={processing ? "Click to cancel — nothing is pasted" : "Click to stop and transcribe"}
+        title={processing ? "Click to dismiss — the transcribe continues" : "Click to stop and transcribe"}
         data-testid="pill-live"
       >
         <button
           className="pill-cancel"
           title="Cancel: discard this take"
-          onMouseDown={(e) => e.stopPropagation()}
+          onMouseDown={stopDragArm}
+          onPointerDown={stopDragArm}
           onClick={cancelTake}
         >
           ✕
@@ -199,7 +217,8 @@ export default function Pill() {
         <button
           className="pill-cancel"
           title="Dismiss: discard this take"
-          onMouseDown={(e) => e.stopPropagation()}
+          onMouseDown={stopDragArm}
+          onPointerDown={stopDragArm}
           onClick={cancelTake}
         >
           ✕

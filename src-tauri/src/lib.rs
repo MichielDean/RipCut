@@ -818,6 +818,7 @@ pub fn run() {
             dictation::dictate_stop,
             executor::dictate_cancel,
             executor::report_pill,
+            pill::dismiss_pill,
             pill::remember_position,
             updates::check_update,
             updates::install_update,

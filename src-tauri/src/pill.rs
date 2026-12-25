@@ -13,10 +13,10 @@
 //! (a pill that traps clicks is worse than one that never blocks) and the
 //! on-pill stop remains the dependable cancel (decision #185).
 
-use std::sync::atomic::Ordering;
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, Wry};
 
 pub const PILL_LABEL: &str = "pill";
@@ -172,11 +172,16 @@ pub fn create(app: &AppHandle<Wry>) {
 /// monitor's bottom-right anchor (user stories 7/8: remembered start
 /// position, cursor's monitor).
 pub fn show_for_take(app: &AppHandle<Wry>) {
-    DISMISS_EPOCH.fetch_add(1, Ordering::Relaxed);
     let Some(window) = app.get_webview_window(PILL_LABEL) else {
         crate::diag::app_log(app, "pill: no pill window handle at take start");
         return;
     };
+    // The show and every stale dismissal serialize: the epoch bump and
+    // show happen inside the lifecycle lock, so a dismissal's check+hide
+    // (same lock, main loop) can never land between the bump and the
+    // visible pill.
+    let _guard = PILL_LIFECYCLE.lock();
+    DISMISS_EPOCH.fetch_add(1, Ordering::Relaxed);
     let cursor = match app.cursor_position() {
         Ok(p) => p,
         Err(e) => {
@@ -245,29 +250,39 @@ fn set_position_and_show(window: &tauri::WebviewWindow<Wry>, pos: Option<(i32, i
 
 /// Bumped on every `show_for_take`: a dismissal scheduled before the bump
 /// no longer fires on top of a newer, possibly live take (rapid
-/// re-dictation is the normal flow).
+/// re-dictation is the normal flow). Every show and every dismissal's
+/// check+hide pair serialize through PILL_LIFECYCLE, so a just-started
+/// take can never be hidden by a stale dismissal.
 static DISMISS_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static PILL_LIFECYCLE: Mutex<()> = Mutex::new(());
 
 /// Hides the pill once, from whichever callback gets there first — unless
 /// a newer take started first (the epoch moved) or one is live right now.
+/// The decision runs on the main loop inside the lifecycle lock, the same
+/// lock `show_for_take` holds, so the check and the hide observe the
+/// state one show sees.
 fn hide_soon(app: &AppHandle<Wry>, delay: Duration) {
     let app = app.clone();
     let epoch = DISMISS_EPOCH.load(Ordering::Relaxed);
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(delay).await;
-        if epoch != DISMISS_EPOCH.load(Ordering::Relaxed) {
-            return; // a newer take owns the pill
-        }
-        if app
-            .try_state::<crate::dictation::DictationState>()
-            .map(|s| s.is_recording())
-            .unwrap_or(false)
-        {
-            return; // a take went live in the window
-        }
-        if let Some(window) = app.get_webview_window(PILL_LABEL) {
-            let _ = window.hide();
-        }
+        let task_app = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let _guard = PILL_LIFECYCLE.lock();
+            if epoch != DISMISS_EPOCH.load(Ordering::Relaxed) {
+                return; // a newer take owns the pill
+            }
+            if task_app
+                .try_state::<crate::dictation::DictationState>()
+                .map(|s| s.is_recording())
+                .unwrap_or(false)
+            {
+                return; // a take went live in the window
+            }
+            if let Some(window) = task_app.get_webview_window(PILL_LABEL) {
+                let _ = window.hide();
+            }
+        });
     });
 }
 
@@ -287,6 +302,18 @@ pub fn stage_dismissal(stage: &str) -> Option<Duration> {
 pub fn dismiss_on_stage(app: &AppHandle<Wry>, stage: &str) {
     if let Some(delay) = stage_dismissal(stage) {
         hide_soon(app, delay);
+    }
+}
+
+/// The terminal states (error, stopping, transcribing) have no live take
+/// to cancel — their dismiss gesture hides the pill itself; an upload
+/// already in flight finishes or fails on its own path.
+#[tauri::command]
+pub fn dismiss_pill(app: AppHandle<Wry>) {
+    // stale dismissal timers become no-ops on top of a hidden pill
+    DISMISS_EPOCH.fetch_add(1, Ordering::Relaxed);
+    if let Some(window) = app.get_webview_window(PILL_LABEL) {
+        let _ = window.hide();
     }
 }
 
@@ -347,8 +374,10 @@ fn spawn_click_through_poll(app: AppHandle<Wry>) {
             // hidden pre-loop); tracking starts there so the first tick
             // after a show applies the real state — including flipping to
             // click-through when the cursor never came near the body.
-            let mut ignored = false;
-            let mut consecutive_failures: u64 = 0;
+            // Arc atomics: the applied state changes on the main loop
+            // (inside the toggle closure), the tick reads it here.
+            let ignored = Arc::new(AtomicBool::new(false));
+            let consecutive_failures = Arc::new(AtomicU64::new(0));
             loop {
                 std::thread::sleep(POLL_INTERVAL);
                 let Some(window) = app.get_webview_window(PILL_LABEL) else {
@@ -358,10 +387,7 @@ fn spawn_click_through_poll(app: AppHandle<Wry>) {
                 // input-shape request on an unrealized (hidden) window
                 // panics tao's GTK event loop. Hidden pill = no cursor to
                 // block; the state re-syncs within one tick of a show.
-                let want_ignored = if !window
-                    .is_visible()
-                    .unwrap_or(false)
-                {
+                let want_ignored = if !window.is_visible().unwrap_or(false) {
                     continue;
                 } else {
                     match (app.cursor_position(), window.outer_position()) {
@@ -389,26 +415,42 @@ fn spawn_click_through_poll(app: AppHandle<Wry>) {
                         (Err(_), _) | (_, Err(_)) => false,
                     }
                 };
-                if want_ignored == ignored {
+                if want_ignored == ignored.load(Ordering::Relaxed) {
                     continue;
                 }
-                match window.set_ignore_cursor_events(want_ignored) {
-                    Ok(()) => {
-                        ignored = want_ignored;
-                        consecutive_failures = 0;
+                // The toggle dispatches onto the main loop next to the
+                // hide/show requests: the closure's own is_visible check
+                // and the input-shape call observe the loop's window
+                // state, so a hide that raced this tick turns the toggle
+                // into a no-op instead of an input-shape on an
+                // unrealized window (which panics tao's GTK event loop).
+                let toggle_app = app.clone();
+                let toggle_ignored = want_ignored;
+                let ignored_state = Arc::clone(&ignored);
+                let failure_count = Arc::clone(&consecutive_failures);
+                let _ = app.run_on_main_thread(move || {
+                    let Some(window) = toggle_app.get_webview_window(PILL_LABEL) else {
+                        return;
+                    };
+                    if !window.is_visible().unwrap_or(false) {
+                        return; // hidden under us: the next tick re-syncs
                     }
-                    // Wayland and uncooperative compositors: retry on the
-                    // next ticks (a transient hiccup must not disable the
-                    // toggle for every future take), quieting the log.
-                    Err(e) => {
-                        consecutive_failures += 1;
-                        if consecutive_failures == 1 || consecutive_failures.is_multiple_of(64) {
-                            log::warn!(
-                                "pill click-through toggle unavailable (x{consecutive_failures}): {e}"
-                            );
+                    match window.set_ignore_cursor_events(toggle_ignored) {
+                        Ok(()) => {
+                            ignored_state.store(toggle_ignored, Ordering::Relaxed);
+                            failure_count.store(0, Ordering::Relaxed);
+                        }
+                        // Wayland and uncooperative compositors: retry
+                        // quietly on later ticks (a transient hiccup must
+                        // not disable the toggle for every future take).
+                        Err(e) => {
+                            let n = failure_count.fetch_add(1, Ordering::Relaxed) + 1;
+                            if n == 1 || n.is_multiple_of(64) {
+                                log::warn!("pill click-through toggle unavailable (x{n}): {e}");
+                            }
                         }
                     }
-                }
+                });
             }
         });
     if let Err(e) = spawn {

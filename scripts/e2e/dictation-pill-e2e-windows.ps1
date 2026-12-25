@@ -136,7 +136,9 @@ function Click-Pill([double]$xFrac) {
 
 $version = ""
 try {
-  Get-Process -Name ripcut, python -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  # Kill only the app instance (never a blanket python kill — the
+  # deployment's dictation endpoint may be running here).
+  Get-Process -Name ripcut -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Wait-Until { $null -eq (Get-Process -Name ripcut -ErrorAction SilentlyContinue) } 5 | Out-Null
 
   New-Item -ItemType Directory -Force -Path $appData | Out-Null
@@ -158,11 +160,19 @@ try {
   # keyboard while the take runs
   $appLog = Join-Path $work "app-pill.log"
   $appProc = Start-Process -FilePath $app -PassThru -RedirectStandardOutput $appLog -RedirectStandardError (Join-Path $work "app-pill-err.log")
-  Wait-Until { (Test-Path $settings) -and ((Get-Item $settings).LastWriteTime -gt (Get-Date).AddSeconds(-40)) } 20 | Out-Null
-  Start-Sleep -Seconds 2
+  # the app is ready when the pill webview's idle receipt lands (the log
+  # was cleared above; the receipt is the webview-mounted fact)
+  $appUp = Wait-Until { Log-Matches "pill rendered: stage=idle app=" } 30
+  if (-not $appUp) { throw "app never rendered the pill webview (no idle receipt in $debugLog)" }
+  Start-Sleep -Milliseconds 500
+
+  # receipts are asserted per leg against leg-local baselines: take-1
+  # receipts can never vouch for a later leg (stale positives are worse
+  # than a fail)
+  $recordingBase   = @(Log-Lines "pill rendered: stage=recording").Count
+  $levelBase       = @(Log-Lines "dictation level: sample=").Count
 
   # 1 — idle receipt (the pill webview's first beat at load)
-  $version = ""
   $receipt = Log-Lines "pill rendered: stage=idle"
   if ($receipt.Count -gt 0) {
     if ($receipt[$receipt.Count - 1] -match "app=([\d.]+)") { $version = $Matches[1] }
@@ -176,61 +186,63 @@ try {
     Record "pill-idle-receipt" $false "no pill render receipt in $debugLog"
   }
 
-  # 2+3 — hold the chord: pill maps, recording stage renders
-  Send-HoldDictate 3000
-  # the hold above already released; the window-visible check needs the
-  # pill during a hold — run a second hold and probe inside it
+  # 2,3,4 — hold the chord: pill maps, a NEW recording receipt renders,
+  # NEW level samples flow (all vs the baselines above)
+  Send-HoldStart
+  $holdDeadline = (Get-Date).AddSeconds(8)
   $sawVisible = $false
-  $sawRecording = $false
-  $holdLenBefore = 0
-  [ushort]$VK_CTRL = 0x11; [ushort]$VK_ALT = 0x12; [ushort]$VK_D = 0x44
-  [DictPillE2E2.Keys]::Key($VK_CTRL, $false); [DictPillE2E2.Keys]::Key($VK_ALT, $false); [DictPillE2E2.Keys]::Key($VK_D, $false)
-  $visibleDeadline = (Get-Date).AddSeconds(8)
-  while ((Get-Date) -lt $visibleDeadline) {
+  while ((Get-Date) -lt $holdDeadline) {
     if (Pill-Visible) { $sawVisible = $true; break }
     Start-Sleep -Milliseconds 200
   }
-  if ($sawVisible) {
-    Start-Sleep -Milliseconds 700
-    $sawRecording = Log-Matches "pill rendered: stage=recording"
-    # 4 — levels flowing while recording (real mic levels, ~1/s samples)
-    Start-Sleep -Milliseconds 1200
-    $levels = @(Log-Lines "dictation level: sample=")
-    $levelOk = $levels.Count -gt 0
-    if ($sawRecording) {
-      Record "pill-window-show" $true "the pill window was visible and mapped during the hold (FindWindow + IsWindowVisible)"
-    } else {
-      Record "pill-window-show" $false "pill visible but no recording receipt; log: $((Log-Lines 'pill rendered')[-1])"
-    }
-    if ($levelOk) {
-      Record "pill-levels" $true "waveform fed off real levels: $($levels[-1]) (+$($levels.Count - 1) more samples)"
-    } else {
-      Record "pill-levels" $false "no `dictation level:` samples while recording"
-    }
-  } else {
+  if (-not $sawVisible) {
     Record "pill-window-show" $false "the pill window never became visible during the hold"
     Record "pill-levels" $false "skipped: the pill never showed"
+    Send-HoldEnd
+  } else {
+    # hold until this take's recording receipt and fresh level samples
+    # land (reactive: the take itself decides how long the hold lasts)
+    Wait-Until {
+      ((@(Log-Lines "pill rendered: stage=recording").Count) -gt $recordingBase) -and
+      ((@(Log-Lines "dictation level: sample=").Count) -gt $levelBase)
+    } 10 | Out-Null
+    $recordingNew = @(Log-Lines "pill rendered: stage=recording").Count -gt $recordingBase
+    if ($recordingNew) {
+      Record "pill-window-show" $true "the pill window was visible and mapped during the hold; this take rendered recording (FindWindow + IsWindowVisible + new receipt)"
+    } else {
+      Record "pill-window-show" $false "pill visible but no recording receipt for this take; log: $((Log-Lines 'pill rendered')[-1])"
+    }
+    $levelsNew = @(Log-Lines "dictation level: sample=").Count - $levelBase
+    if ($levelsNew -gt 0) {
+      $levels = @(Log-Lines "dictation level: sample=")
+      Record "pill-levels" $true "waveform fed off real levels: $($levels[-1]) ($levelsNew new samples this take)"
+    } else {
+      Record "pill-levels" $false "no new `dictation level:` samples during this recording take"
+    }
+    Start-Sleep -Milliseconds 800
+    $script:releaseOfDaySec = [double](Get-Date).TimeOfDay.TotalSeconds - 0.2
+    Send-HoldEnd
   }
 
-  # 5 — release flips to processing; measure emit→receipt flip
-  $releaseStart = Get-Date
-  [DictPillE2E2.Keys]::Key($VK_D, $true); [DictPillE2E2.Keys]::Key($VK_ALT, $true); [DictPillE2E2.Keys]::Key($VK_CTRL, $true)
-  $flipped = Wait-Until { Log-Matches "pill rendered: stage=(stopping|transcribing|delivered|discarded|error|cancelled)" } 30
+  # 5 — release flips to processing; measure emit→receipt flip, only for
+  # this take's pair (both stamps are time-of-day seconds; a pair before
+  # the release stamp belongs to an earlier take and never counts)
+  $flipped = Wait-Until {
+    $emit = Log-LatestTs "dictation stage: stopping"
+    $render = Log-LatestTs "pill rendered: stage=stopping"
+    ($null -ne $emit) -and ($null -ne $render) -and ($emit -ge $script:releaseOfDaySec) -and ($render -ge $script:releaseOfDaySec)
+  } 30
   if ($flipped) {
     $emitTs = Log-LatestTs "dictation stage: stopping"
     $renderTs = Log-LatestTs "pill rendered: stage=stopping"
-    if ($null -ne $emitTs -and $null -ne $renderTs) {
-      $flip = [math]::Round(($renderTs - $emitTs) * 1000)
-      if ($flip -le 50 -and $flip -ge 0) {
-        Record "pill-flip-latency" $true "event → rendered flip = $flip ms (≤50 ms budget)"
-      } else {
-        Record "pill-flip-latency" $false "event → rendered flip = $flip ms (budget 50 ms)"
-      }
+    $flip = [math]::Round(($renderTs - $emitTs) * 1000)
+    if ($flip -le 50 -and $flip -ge 0) {
+      Record "pill-flip-latency" $true "event → rendered flip = $flip ms (≤50 ms budget)"
     } else {
-      Record "pill-flip-latency" $false "stopping stage emit/receipt pair missing (emit=$emitTs render=$renderTs)"
+      Record "pill-flip-latency" $false "event → rendered flip = $flip ms (budget 50 ms)"
     }
   } else {
-    Record "pill-flip-latency" $false "no terminal-stage receipt within 30 s of the release"
+    Record "pill-flip-latency" $false "no stopping-stage emit/receipt pair after this take's release"
   }
 
   # 8 — the pill dismisses after the take ends
@@ -240,15 +252,18 @@ try {
   # 7 — the cancel X: click at ~12% across the body while a fresh take records
   $cancelReceiptBefore = (Log-Lines "pill rendered: stage=cancelled").Count
   Send-HoldStart
-  Start-Sleep -Milliseconds 1500
-  if (Pill-Visible) {
-    $ok = Click-Pill 0.12
-    Wait-Until { (Log-Lines "pill rendered: stage=cancelled").Count -gt $cancelReceiptBefore } 10 | Out-Null
-    $cancelledNow = (Log-Lines "pill rendered: stage=cancelled").Count -gt $cancelReceiptBefore
-    if ($ok -and $cancelledNow) {
-      Record "pill-cancel-x" $true "the hover ✕ cancelled the take (receipt + same cancel path as the hotkey)"
+  if (Wait-Until { Pill-Visible } 6) {
+    # click and re-click on a short poll: the click-through poll needs a
+    # tick to flip the pill interactive, so one click may arrive early
+    $cancelledNow = $false
+    for ($attempt = 0; $attempt -lt 4 -and -not $cancelledNow; $attempt++) {
+      $ok = Click-Pill 0.12
+      $cancelledNow = Wait-Until { (Log-Lines "pill rendered: stage=cancelled").Count -gt $cancelReceiptBefore } 3
+    }
+    if ($cancelledNow) {
+      Record "pill-cancel-x" $true "the ✕ cancelled the take after $attempt click(s) (receipt + same cancel path as the hotkey)"
     } else {
-      Record "pill-cancel-x" $false "click ok=$ok cancelled receipt=$cancelledNow; log: $((Log-Lines 'pill rendered')[-1])"
+      Record "pill-cancel-x" $false "clicks ok=$ok, no cancelled receipt; log: $((Log-Lines 'pill rendered')[-1])"
     }
   } else {
     Record "pill-cancel-x" $false "the pill did not show for the cancel leg"
@@ -256,18 +271,20 @@ try {
   Send-HoldEnd
   Start-Sleep -Seconds 2
 
-  # 6 — click-to-stop: a fresh take, a click on the body center stops it
+  # 6 — click-to-stop: a fresh take, a body-center click stops it. Same
+  # click-poll discipline: one click may arrive before the mode flip.
   $stopBefore = (Log-Lines "dictation stage: stopping").Count
   Send-HoldStart
-  Start-Sleep -Milliseconds 1500
-  if (Pill-Visible) {
-    $ok = Click-Pill 0.6
-    Wait-Until { (Log-Lines "dictation stage: stopping").Count -gt $stopBefore } 10 | Out-Null
-    $stoppedNow = (Log-Lines "dictation stage: stopping").Count -gt $stopBefore
-    if ($ok -and $stoppedNow) {
-      Record "pill-click-stop" $true "a body click stopped the take (stopping stage fired through the hotkey's stop path)"
+  if (Wait-Until { Pill-Visible } 6) {
+    $stoppedNow = $false
+    for ($attempt = 0; $attempt -lt 4 -and -not $stoppedNow; $attempt++) {
+      $ok = Click-Pill 0.6
+      $stoppedNow = Wait-Until { (Log-Lines "dictation stage: stopping").Count -gt $stopBefore } 3
+    }
+    if ($stoppedNow) {
+      Record "pill-click-stop" $true "a body click stopped the take after $attempt click(s) (stopping stage through the hotkey's stop path)"
     } else {
-      Record "pill-click-stop" $false "click ok=$ok stopping receipt=$stoppedNow; log: $((Log-Lines 'pill rendered')[-1])"
+      Record "pill-click-stop" $false "clicks ok=$ok, no stopping stage; log: $((Log-Lines 'pill rendered')[-1])"
     }
   } else {
     Record "pill-click-stop" $false "the pill did not show for the click-stop leg"

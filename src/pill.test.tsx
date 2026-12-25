@@ -145,12 +145,39 @@ describe("the pill view", () => {
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(true);
   });
 
-  it("the processing pill's body click cancels (the take is already gone; stop is a no-op path)", async () => {
+  it("the processing pill's body click dismisses (its take is gone; cancel would be a no-op)", async () => {
     await renderPill();
     emitState("stopping");
     fireEvent.click(screen.getByTestId("pill-live"));
-    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_cancel")).toBe(true);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dismiss_pill")).toBe(true);
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(false);
+  });
+
+  it("the error pill's ✕ dismisses itself (nothing live to cancel)", async () => {
+    await renderPill();
+    emitState("error", "boom");
+    fireEvent.click(screen.getByTitle(/discard this take/i));
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dismiss_pill")).toBe(true);
+  });
+
+  it("the ✕ button's press does not arm the body's drag (pointerdown never reaches the body)", async () => {
+    await renderPill();
+    emitState("recording");
+    const button = screen.getByTitle(/discard this take/i);
+    // pointer + mouse press at an offset big enough to pass the drag
+    // threshold, then the click: only the cancel crosses
+    fireEvent.pointerDown(button, { bubbles: true, clientX: 10, clientY: 10 });
+    fireEvent.mouseDown(button, { bubbles: true, clientX: 10, clientY: 10 });
+    // the body would have seen the pointerdown only if propagation ran
+    fireEvent.pointerMove(screen.getByTestId("pill-live"), {
+      clientX: 500,
+      clientY: 400,
+      bubbles: true,
+    });
+    fireEvent.click(button, { bubbles: true });
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(false);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "remember_position")).toBe(false);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_cancel")).toBe(true);
   });
 
   it("the X button's press does not arm the body's drag", async () => {

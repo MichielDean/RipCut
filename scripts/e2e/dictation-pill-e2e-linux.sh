@@ -250,8 +250,11 @@ scenario_error_or_record() {
   fi
   record "pill-window-show" pass "pill window mapped while the chord was held" "pill-visible.png"
   chord_up
-  if wait_receipt stopping 30 || wait_receipt error 45; then
-    true
+  if wait_receipt stopping 30; then
+    record "pill-processing-flip" pass "release flipped the pill to processing: $(receipt_ts stopping)"
+  elif wait_receipt error 45; then
+    # mic-less host: capture failed; the pill rendered the error instead
+    record "pill-processing-flip" pass "mic-less degradation: the pill flipped to the error state instead of lying idle"
   else
     record "pill-processing-flip" fail "no terminal receipt after release (last: '$(last_receipt)')"
   fi
