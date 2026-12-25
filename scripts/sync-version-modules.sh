@@ -20,6 +20,19 @@ done
 REPOSITORY="${REPOSITORY:-${GITHUB_REPOSITORY:?no repository context}}"
 REMOTE="https://x-access-token:${PUSH_TOKEN}@github.com/${REPOSITORY}.git"
 
+# Drop the checkout-injected GITHUB_TOKEN credential include. Its
+# Authorization header outranks the URL-embedded PAT on push, which would
+# push as github-actions[bot] and lose the ruleset bypass (found
+# 2026-12-25). Locally there is nothing to remove, so this is a no-op.
+while IFS= read -r entry; do
+  key="${entry%%=*}"
+  value="${entry#*=}"
+  case "$value" in *git-credentials-*.config)
+    git config --local --unset-all "$key";;
+  esac
+done < <(git config --local --list)
+
+
 # assert_versions <value> — fail loudly when a version module does not
 # hold <value>. with the index argument, asserts the staged content so an
 # interpolation bug in the rewrite can never become a pushed commit.

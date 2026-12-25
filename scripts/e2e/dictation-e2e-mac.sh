@@ -6,6 +6,11 @@
 #   dictation paste plan → concealed clipboard write → Cmd+V into the
 #   focused mirror target.
 #
+# #196 adds the hotkey-triggered section at the end: a fresh app
+# instance driven by the registered dictate chord (Cmd+Shift+D, hold
+# mode) — hold-with-speech routes start → transcribe → paste through
+# the real trigger, Esc mid-hold discards, and a silent hold discards.
+#
 # Asserted on externally observable state:
 #   1. the transcript pasted into the mirror target
 #   2. the same text recorded as the last-dictation slot (dictations.json)
@@ -185,6 +190,99 @@ print(len([h for h in store.get('history', []) if isinstance(h, str) and h.strip
     || record "dictation-suppressed" fail "history holds $HITS copies of the take"
 else
   record "dictation-suppressed" fail "store read failed: $(tail -2 "$WORK/store-read-err.log" 2>/dev/null | tr '\n' ' ')"
+fi
+
+# ── key injection (osascript System Events) ──────────────────────────
+# Raw HID CGEvents, reused here for the #196 hotkey section: registered
+# hotkeys and the daemon tap see exactly the events hardware would post.
+wait_for() { # wait_for <secs> <predicate...>
+  local deadline=$((SECONDS + $1)); shift
+  while (( SECONDS < deadline )); do "$@" && return 0; sleep 0.3; done
+  return 1
+}
+fast() { python3 "$SCRIPT_DIR/cgevent.py" "$@"; }
+offset() { [[ -f "$WORK/tkbuffer.txt" ]] && wc -c < "$WORK/tkbuffer.txt" || echo 0; }
+appended_after() { # appended_after <byte offset> — what arrived since
+  [[ -f "$WORK/tkbuffer.txt" ]] || return 0
+  tail -c +"$(( $1 + 1 ))" "$WORK/tkbuffer.txt" | tr '\r\n' ' ' | sed 's/^ *//;s/ *$//'
+}
+target_grew() { [[ -n "$(appended_after "$1")" ]]; }
+
+# ── hotkey-triggered take (#196): the chord itself drives capture ────
+# A fresh app instance, no dev trigger: the registered dictate chord
+# (Cmd+Shift+D, hold mode) starts the take, its release stops it, and the
+# routed stop path uploads → slots → delivers into the focused target.
+# Speech arrives through the speakers (afplay fixture); the mic records
+# the room — the full platform chain, mic TCC included. A failure cites
+# the app log, so a TCC denial or a registration failure is legible.
+
+# deterministic dictation settings for the hotkey run: explicit chord +
+# hold mode (the rest of the user's settings stay untouched)
+python3 - "$APP_DATA/settings.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+try:
+    settings = json.load(open(path))
+except FileNotFoundError:
+    settings = {}
+settings["hotkey_dictate"] = "Cmd+Shift+D"
+settings["dictation_trigger_mode"] = "hold"
+json.dump(settings, open(path, "w"), indent=1)
+PY
+
+"$APP" >"$WORK/app-hotkey.log" 2>&1 &
+APP_PID=$!
+if ! wait_for 25 -f "$SETTINGS"; then
+  record "dictate-hotkey-setup" fail "hotkey app never became ready (settings.json missing)"
+else
+  if wait_for 15 grep -Fq 'dictate="Cmd+Shift+D"' "$WORK/app-hotkey.log"; then
+    record "dictate-hotkey-register" pass "the dictate chord is an OS-level registration (the shortcuts log names it)"
+  else
+    record "dictate-hotkey-register" fail "no dictate chord in the registration log: $(grep -m1 'global shortcuts' "$WORK/app-hotkey.log" | tail -c 160)"
+  fi
+
+  focus_target || echo "dictation-e2e: warn: mirror target not frontmost for hotkey legs" >&2
+
+  # leg 1 — hold-to-talk with speech through the speakers
+  HOLD_START="$(offset)"
+  ( sleep 0.4; afplay "$WORK/fixture.wav" >/dev/null 2>&1 ) &
+  fast chord down d pause 3.2 up d release || echo "dictation-e2e: warn: chord injection failed" >&2
+  GOT=""
+  if wait_for 60 target_grew "$HOLD_START"; then GOT="$(appended_after "$HOLD_START")"; fi
+  if [[ -n "$GOT" ]]; then
+    record "dictate-hotkey-hold" pass "held dictate chord routed start→transcribe→paste (speech played): '${GOT:0:100}'"
+  else
+    record "dictate-hotkey-hold" fail "nothing pasted within 60 s; log: $(grep -F 'dictation' "$WORK/app-hotkey.log" | tail -3 | tr '\n' ' ' | tail -c 220)"
+  fi
+
+  # leg 2 — Esc mid-hold discards: cancel gesture globally, and the chord
+  # release after the discard stops nothing (the latch cleared with the
+  # take).
+  CANCEL_START="$(offset)"
+  fast chord down d pause 0.9 || true
+  fast tap esc || true
+  CANCELLED=false
+  wait_for 12 grep -Fq 'dictation take cancelled (discard gesture)' "$WORK/app-hotkey.log" && CANCELLED=true
+  fast up d release || true
+  if grep -Fq 'dictation take cancelled (discard gesture)' "$WORK/app-hotkey.log" \
+     && wait_for 8 ! target_grew "$CANCEL_START"; then
+    record "dictate-esc-cancel" pass "Esc mid-hold cancelled the take (log + no paste); the later release pasted nothing"
+  else
+    record "dictate-esc-cancel" fail "cancelled=$CANCELLED appended='$(appended_after "$CANCEL_START" | tail -c 80)' log=$(grep -F 'dictation' "$WORK/app-hotkey.log" | tail -2 | tail -c 160)"
+  fi
+
+  # leg 3 — silent hold: no speech, the gate discards, nothing pastes.
+  # The take records the room; a busy mic can gate open and deliver, and
+  # a delivered take fails this leg — the app log says what happened.
+  SILENT_START="$(offset)"
+  fast chord down d pause 1.6 up d release || true
+  wait_for 40 grep -Fq 'dictation take discarded' "$WORK/app-hotkey.log" || true
+  if grep -Fq 'dictation take discarded' "$WORK/app-hotkey.log" \
+     && wait_for 3 ! target_grew "$SILENT_START"; then
+    record "dictate-silent-discard" pass "release with no speech discards silently (gate log), no paste"
+  else
+    record "dictate-silent-discard" fail "no gate-discard log within 40 s; appended='$(appended_after "$SILENT_START" | tail -c 80)' log=$(grep -F 'dictation' "$WORK/app-hotkey.log" | tail -3 | tail -c 160)"
+  fi
 fi
 
 # result json
