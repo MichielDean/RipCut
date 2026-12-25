@@ -166,7 +166,6 @@ fn pump(shared: &Arc<Mutex<Shared>>, out_path: &str, ctrl_path: Option<String>) 
         // arm a requested paste from this thread so the arm-time snapshot
         // and the tick reads use the same clipboard instance
         if shared.paste_arm_pending {
-            eprintln!("mirror-target: arm pending seen");
             shared.paste_arm_pending = false;
             shared.paste_clip_at_arm = clipboard
                 .as_mut()
@@ -189,7 +188,6 @@ fn pump(shared: &Arc<Mutex<Shared>>, out_path: &str, ctrl_path: Option<String>) 
                 .as_mut()
                 .and_then(|cb| cb.get_text().ok())
                 .unwrap_or_default();
-            eprintln!("mirror-target: pump paste tick clip={:?} snapshot={:?} expired={}", cur, shared.paste_clip_at_arm, expired);
             if !cur.is_empty() && cur != shared.paste_clip_at_arm {
                 shared.insert(&cur);
                 shared.paste_armed_at = None;
