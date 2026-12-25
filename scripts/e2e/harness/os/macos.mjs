@@ -364,6 +364,13 @@ export const bezelVisible = () =>
     .then((v) => v === 'true')
     .catch(() => false);
 
+// window names of the ripcut process, for a failure detail that names what
+// the verdict saw (a config regression surfaces as e.g. a "Tauri App" title)
+export const bezelWindowNames = () =>
+  osascript('tell application "System Events" to (name of windows of (first application process whose name contains "ipcut")) as string')
+    .then((v) => v || '(none)')
+    .catch(() => '(none)');
+
 export const waitBezelVisible = (timeoutMs = 8000) => pollUntil(bezelVisible, { timeoutMs, intervalMs: 250 });
 export const waitBezelGone = (timeoutMs = 3000) =>
   pollUntil(async () => !(await bezelVisible()), { timeoutMs, intervalMs: 250 });
@@ -516,6 +523,7 @@ const api = {
   clipWritePng,
   bezelVisible,
   bezelVisibleNow: bezelVisible,
+  bezelWindowNames,
   waitBezelVisible,
   waitBezelGone,
   lastViewLine,

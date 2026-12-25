@@ -120,6 +120,7 @@ async function seedUntilFront(ctx, text, timeoutMs = 9000) {
 // ── bezel opens via the registered hotkey ─────────────────────────────
 export async function bezelOpen(ctx) {
   const { fast, waitBezelVisible, waitBezelGone, shot, requireTarget, resetTarget } = ctx.os;
+  const windowNames = ctx.os.bezelWindowNames ?? (async () => '');
   if (!(await requireTarget())) {
     ctx.record('bezel-open', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
@@ -138,9 +139,10 @@ export async function bezelOpen(ctx) {
     ok = await waitBezelVisible(4000);
   }
   await shot('bezel-open.png');
+  const seen = await windowNames();
   ctx.record('bezel-open', ok ? 'pass' : 'fail', ok
     ? 'a visible RipCut bezel window was confirmed after the chord (registered hotkey opened it)'
-    : 'no visible RipCut bezel window after the chord (see ripcut-tap.log)', ['bezel-open.png']);
+    : `no visible RipCut bezel window after the chord — ripcut windows seen: ${seen} (see ripcut-tap.log)`, ['bezel-open.png']);
   await fast(['tap', 'esc']); // close the bezel; no paste claimed
   await waitBezelGone();
   return ok;
