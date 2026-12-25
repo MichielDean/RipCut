@@ -51,7 +51,10 @@ run-gate waits there so the two bounded scripts stay single-purpose.
 ## Script mechanics (what it survives, and what it never does)
 
 - A cancelled run re-arms the watch on the newest branch run; it never
-  interprets a cancellation as a failure.
+  interprets a cancellation as a failure. An all-green branch run with a
+  BEHIND branch updates the branch once (the bot goes idle), and an all-green
+  unmerged PR re-arms the squash auto-merge (GitHub clears it whenever the
+  head moves) — both watched live in #206/#211 before the behavior landed.
 - `BEHIND` is left to the branch bot (it owns those updates); `DIRTY` gets
   exactly one `origin/main` merge-in and push, and a conflicting merge aborts
   with exit 3 — the script resolves nothing by hand and never force-pushes.
