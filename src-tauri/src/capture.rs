@@ -110,6 +110,18 @@ pub trait ClipSource {
     fn source_process(&mut self) -> Option<String> {
         None
     }
+    /// Whether the clipboard content currently carries a history-exclusion
+    /// marker (the cross-manager conceal conventions: Windows
+    /// ExcludeClipboardContentFromMonitorProcessing, the ns pasteboard
+    /// ConcealedType type). A carrying write is invisible to clipboard
+    /// history by definition, so the capture poller skips it instead of
+    /// racing the 1.5 s self-paste mark window — a dictation write sits in
+    /// the clipboard for many seconds after delivery, far past the window.
+    /// Default false: platforms and tests without a marker read skip
+    /// capture the mark-window way.
+    fn carries_history_exclude(&mut self) -> bool {
+        false
+    }
     /// Log macOS pasteboard-gate transitions once and report whether the
     /// watcher should keep attempting reads. Always allows on platforms
     /// without the gate.
@@ -214,6 +226,34 @@ impl ClipSource for TauriClip {
     fn source_process(&mut self) -> Option<String> {
         frontmost_process()
     }
+
+    /// The marker check carries on Windows only: the registered
+    /// ExcludeClipboardContentFromMonitorProcessing format, the marker our
+    /// own concealed dictation writes carry. macOS history-exclusion
+    /// markers (org.nspasteboard.ConcealedType) stay at status quo — the
+    /// mac-side read lands when the mac dictation legs resume (see #196's
+    /// verification notes). Linux has no marker convention on this path
+    /// (its plain write is deliberate), so the trait default holds.
+    #[cfg(target_os = "windows")]
+    fn carries_history_exclude(&mut self) -> bool {
+        use std::sync::OnceLock;
+        use windows::Win32::System::DataExchange::{
+            IsClipboardFormatAvailable, RegisterClipboardFormatA,
+        };
+        use windows::core::PCSTR;
+        static HISTORY_EXCLUDE: OnceLock<u32> = OnceLock::new();
+        static NAME: OnceLock<Vec<u8>> = OnceLock::new();
+        // The one marker that means "no clipboard manager may record
+        // this" (our own dictation writes it, as do password managers).
+        // The ANSI literal builds from a null-terminated byte buffer —
+        // the same PWSTR-from-buffer shape the rest of this file uses,
+        // since the w! macro's string types resolve across two `windows`
+        // crate versions in this dependency tree.
+        let name = NAME.get_or_init(|| b"ExcludeClipboardContentFromMonitorProcessing\0".to_vec());
+        let format = HISTORY_EXCLUDE
+            .get_or_init(|| unsafe { RegisterClipboardFormatA(PCSTR(name.as_ptr())) });
+        unsafe { IsClipboardFormatAvailable(*format).is_ok() }
+    }
 }
 
 /// What the caller should do after one poll: the normal cadence sleeps,
@@ -284,6 +324,17 @@ impl<C: ClipSource> Watcher<C> {
             Ok(current) => {
                 let text = current.trim().to_string();
                 let html = self.clip.read_html();
+                // the marker check rides its own poll: a concealed write
+                // (our own dictation delivers, or any other manager's)
+                // skips capture while the signature still dedupes
+                if self.clip.carries_history_exclude() {
+                    self.last = Some(Self::signature(&text, &html));
+                    log::debug!(
+                        "clipboard content carries a history-exclusion marker; not captured ({} bytes)",
+                        text.len()
+                    );
+                    return Tick::Sleep;
+                }
                 let changed = self.last.as_ref() != Some(&Self::signature(&text, &html));
                 if changed {
                     log::debug!("watcher read: {} bytes", text.len());
@@ -524,6 +575,7 @@ mod tests {
         html: OptionDeque,
         raw: Option<RawImage>,
         gate_denied: bool,
+        conceal: bool,
         process: Option<String>,
     }
 
@@ -540,8 +592,16 @@ mod tests {
                 html: VecDeque::new(),
                 raw: None,
                 gate_denied: false,
+                conceal: false,
                 process: None,
             }
+        }
+
+        /// Mark the write as dressed with the history-exclusion marker.
+        #[allow(dead_code)] // read only through carries_history_exclude
+        fn conceal(mut self) -> Self {
+            self.conceal = true;
+            self
         }
 
         fn with_process(mut self, process: &str) -> Self {
@@ -601,6 +661,10 @@ mod tests {
         fn source_process(&mut self) -> Option<String> {
             self.process.clone()
         }
+
+        fn carries_history_exclude(&mut self) -> bool {
+            self.conceal
+        }
     }
 
     fn state() -> AppState {
@@ -632,6 +696,30 @@ mod tests {
         let mut watcher = Watcher::new(
             MockClip::text(vec![Ok("hunter2".into()), Ok("hunter2".into())])
                 .with_process("1Password"),
+        );
+        let (mut cb, captured) = counter();
+
+        watcher.poll_one(&state, &rules, &mut cb);
+        watcher.poll_one(&state, &rules, &mut cb);
+
+        assert_eq!(captured.get(), 0);
+        assert!(state.view_items_of(Store::History).is_empty());
+    }
+
+    #[test]
+    fn marker_dressed_writes_skip_capture_regardless_of_the_mark_window() {
+        // The poller consults the history-exclusion markers directly: a
+        // concealed dictation write sits in the clipboard far past the
+        // 1.5 s self-paste mark window, and a marker-carrying read must
+        // never land in the history on any poll.
+        let state = state();
+        let rules = no_rules();
+        let mut watcher = Watcher::new(
+            MockClip::text(vec![
+                Ok("dictated transcript".into()),
+                Ok("dictated transcript".into()),
+            ])
+            .conceal(),
         );
         let (mut cb, captured) = counter();
 
