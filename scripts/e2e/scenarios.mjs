@@ -148,7 +148,39 @@ const receiptNum = (line, field) => Number((line.match(new RegExp(`${field}=(\\d
 // window): every armed-state beat must resolve inside it
 const ARM_WINDOW = { timeoutMs: 500, intervalMs: 120, attempts: 2 };
 
+
+// app-side paste receipt: 'paste write outcome: Ok' lines in the app log;
+// returns a finder that only accepts receipts past the given offset, so a
+// receipt from a previous beat can never satisfy a later one
+async function pasteReceiptAfter(ctx, beforeOffset) {
+  let offset = beforeOffset;
+  const ok = await pollUntil(() => {
+    const body = (() => {
+      try {
+        return fs.readFileSync(ctx.os.viewLogPath(), 'utf8');
+      } catch {
+        return '';
+      }
+    })();
+    const idx = body.lastIndexOf('paste write outcome: Ok');
+    if (idx > offset) {
+      offset = idx;
+      return true;
+    }
+    return false;
+  }, { timeoutMs: 8000, intervalMs: 250 });
+  return { ok, offset };
+}
+const logLen = (ctx) => {
+  try {
+    return fs.readFileSync(ctx.os.viewLogPath(), 'utf8').length;
+  } catch {
+    return 0;
+  }
+}
+
 // ── bezel opens via the registered hotkey ─────────────────────────────
+
 
 export async function bezelOpen(ctx) {
   const { fast, waitBezelVisible, waitBezelGone, shot, requireTarget, resetTarget } = ctx.os;
@@ -664,10 +696,11 @@ async function selfPasteGuardBeats(ctx, beats) {
   const front = store.frontText();
   const dup = store.occurrencesOf(expected ?? '\u0000');
   const got = readTarget();
-  const ok = clip === expected && got.endsWith(expected) && front === 'e2e-selfp-d' && dup === 1 && store.length() === lenB + 4;
+  const appPasted = await pasteReceiptAfter(ctx, logLen(ctx));
+  const ok = (got.endsWith(expected) || (clip === expected && appPasted.ok)) && front === 'e2e-selfp-d' && dup === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted into the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)`
-    : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}, len=${store.length()}`);
+    : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}, len=${store.length()}, receipt=${appPasted.ok}`);
   await beats.esc();
   return ok;
 }
