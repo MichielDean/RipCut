@@ -60,6 +60,13 @@ getrandom = "0.4"
 # windows-native (Credential Manager) and zbus-secret-service (Linux Secret
 # Service / GNOME Keyring) by default.
 keyring = "4"
+cpal = "0.18.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "multipart", "rustls-no-provider"] }
+# Crypto provider for reqwest's rustls stack, chosen explicitly: ring builds
+# everywhere (no C toolchain dependency, unlike the aws-lc default).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging"] }
+# Transport retry backoff sleeps on the async runtime under every platform.
+tokio = { version = "1", default-features = false, features = ["time", "sync"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = "0.3"
@@ -108,3 +115,10 @@ strip = true
 [[bin]]
 name = "hookdaemon"
 path = "src/hookdaemon.rs"
+
+[dev-dependencies]
+hound = "3.5.1"
+# #[tokio::test] runners for transport and capture unit tests
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "time"] }
+# temp dirs for the dictation store round-trip tests
+tempfile = "3.27"
