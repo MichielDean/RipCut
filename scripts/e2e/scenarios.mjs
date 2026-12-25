@@ -217,7 +217,15 @@ export async function searchPaste(ctx) {
       await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
     }
     await ctx.os.chordWarmup?.();
-    await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
+    if (ctx.os.seTapKey) {
+      // mac: search toggles on a plain Tab handled inside the app (bare SE
+      // tab with the bezel focused); the chord-dressed variant rides the
+      // macOS app switcher — the source of the pass/fail variance here
+      await ctx.os.seTapKey('tab');
+      await new Promise((r) => setTimeout(r, 400));
+    } else {
+      await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
+    }
     await waitTargetText('', 2000);
     if (i === 1) {
       await shot('bezel-search.png');
@@ -618,7 +626,7 @@ async function selfPasteGuardBeats(ctx, beats) {
   const ok = clip === expected && got.endsWith(expected) && front === 'e2e-selfp-d' && dup === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted into the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)`
-    : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}`);
+    : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}, len=${store.length()}`);
   await beats.esc();
   return ok;
 }
