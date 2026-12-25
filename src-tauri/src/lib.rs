@@ -326,7 +326,10 @@ fn e2e_watch_release(app: &tauri::App) {
                             &app_handle,
                             &format!(
                                 "e2e core snapshot: searching={} selection={} items={} query={:?}",
-                                v.searching, v.selection, v.items, v.query
+                                v.searching,
+                                v.selection,
+                                v.items.len(),
+                                v.query
                             ),
                         );
                     } else {
