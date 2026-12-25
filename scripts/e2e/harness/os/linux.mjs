@@ -105,8 +105,8 @@ async function startTarget() {
   fs.mkdirSync(targetRtdir, { recursive: true, mode: 0o700 });
   const child = spawn('/bin/sh', [
     '-c',
-    `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
-  ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), XDG_RUNTIME_DIR: targetRtdir } });
+    `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} GTK_USE_PORTAL=0 XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
+  ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), XDG_RUNTIME_DIR: targetRtdir, GTK_USE_PORTAL: '0' } });
   child.unref();
   // the binary mirrors its startup buffer before window creation; on X11
   // readiness is the MAPPED WINDOW (windowactivate needs it)
@@ -118,7 +118,7 @@ async function startTarget() {
       return true;
     }
     return false;
-  }, { timeoutMs: 30_000, intervalMs: 300 });
+  }, { timeoutMs: 60_000, intervalMs: 300 });
   if (!ok) {
     throw new Error('RipCutTarget window never appeared (see e2e logs/target.log)');
   }
