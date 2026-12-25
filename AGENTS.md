@@ -73,6 +73,10 @@ selection, and the pre-push dry run
 live in `.opencode/skills/conventional-commits/SKILL.md`.
 Load that skill whenever writing or reviewing a commit message in this repo.
 
+Monitoring an open PR (branch bot churn cancels runs; artifact uploads flake)
+goes through `.opencode/skills/pr-watch/pr-watch.sh` — never a hand-rolled
+sleep loop; the skill's bounded exits are the report.
+
 ## Releases
 
 Release procedure (version bumps, tag flow, signing artifacts, update-feed
