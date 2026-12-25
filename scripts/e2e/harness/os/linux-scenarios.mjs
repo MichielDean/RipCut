@@ -208,19 +208,31 @@ async function selfPasteGuard(ctx) {
     return;
   }
   await focusTarget();
-  await resetTarget();
-  chordOpen();
-  await waitBezelVisible();
-  xdotoolKey(ctx, '3'); // chord-held digit: counter position 3
-  xdotoolKey(ctx, 'Return');
+  // digit/Return misdelivery races: verify and re-issue the whole open +
+  // counter + paste sequence (reset in between) until the clipboard holds
+  // the pasted item — retry only pays on a miss
+  let clip = '';
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) {
+      await resetTarget();
+    }
+    chordOpen();
+    await waitBezelVisible();
+    xdotoolKey(ctx, '3'); // chord-held digit: counter position 3
+    xdotoolKey(ctx, 'Return');
+    const expected0 = store.textAt(2);
+    await pollUntil(() => clipRead() === expected0, { timeoutMs: 4000, intervalMs: 400 });
+    clip = clipRead();
+    if (clip === expected0 && expected0 !== null) {
+      break;
+    }
+  }
   // the 1.5s self-paste window is watched, never slept: a re-capture
   // flips the store front and the assertion below fails on the flip
   await pollUntil(() => store.frontText() !== 'e2e-selfp-d', { timeoutMs: 2500, intervalMs: 200 }).catch(() => {});
   await chordRelease(); // after the Return paste the arm is consumed
   // 1) passive first: clipboard holds the paste — polled, not sampled
   const expected = store.textAt(2);
-  await pollUntil(() => clipRead() === expected, { timeoutMs: 4000, intervalMs: 400 });
-  const clip = clipRead();
   // 2) the store, read BEFORE any readback copy pollutes it
   const front = store.frontText();
   const cnt = store.occurrencesOf(expected ?? '\u0000');

@@ -136,11 +136,16 @@ const seTap = (key, mods = '') => seKey(`key code ${SE_CODES[key]}${mods ? ` usi
 const seType = (text) => seKey(`keystroke "${text.replaceAll('"', '\\"')}"`);
 
 // ── key injection: one cgevent.py invocation posts a whole beat sequence
+let cgeventTap = 0;
 async function fast(beats) {
   // PATH python (the former driver's resolution): the runner's brew
   // python3 loads the CGEvent bindings the way the passing runs did;
   // /usr/bin/python3 under the same image silently failed to post events
-  const r = spawnSync('python3', [path.join(scriptDir, 'cgevent.py'), ...beats], { encoding: 'utf8' });
+  const r = spawnSync('python3', [path.join(scriptDir, 'cgevent.py'), ...beats], {
+    encoding: 'utf8',
+    env: { ...process.env, CGEVENT_TAP: String(cgeventTap) },
+  });
+  cgeventTap = cgeventTap ? 0 : 1;
   if (r.status !== 0 || r.signal) {
     console.error(`e2e: warn: cgevent beat failed (${r.stderr || ''}${r.signal || ''})`);
   }

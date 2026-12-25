@@ -414,10 +414,10 @@ export async function selfPasteGuard(ctx) {
   const front = store.frontText();
   const dup = store.occurrencesOf(expected);
   const got = readTarget();
-  const ok = clip === expected && compareReadback(ctx, got, expected) && front === 'e2e-selfp-d' && dup === 1;
+  const ok = clip === expected && compareReadback(ctx, got, expected) && front === 'e2e-selfp-d' && dup === 1 && store.length() === 5;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted into the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)`
-    : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}`);
+    : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}, len=${store.length()}`);
   await fast(['tap', 'esc']);
   return ok;
 }
