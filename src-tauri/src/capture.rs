@@ -227,42 +227,32 @@ impl ClipSource for TauriClip {
         frontmost_process()
     }
 
-    /// The marker check per platform: Windows reads the exclude formats
-    /// by registered format name; macOS reads the pasteboard's types for
-    /// the ns pasteboard ConcealedType convention. Linux has no marker
-    /// convention on this path (the plain write is deliberate there), so
-    /// the trait default holds.
+    /// The marker check carries on Windows only: the registered
+    /// ExcludeClipboardContentFromMonitorProcessing format, the marker our
+    /// own concealed dictation writes carry. macOS history-exclusion
+    /// markers (org.nspasteboard.ConcealedType) stay at status quo — the
+    /// mac-side read lands when the mac dictation legs resume (see #196's
+    /// verification notes). Linux has no marker convention on this path
+    /// (its plain write is deliberate), so the trait default holds.
     #[cfg(target_os = "windows")]
     fn carries_history_exclude(&mut self) -> bool {
         use std::sync::OnceLock;
         use windows::Win32::System::DataExchange::{
             IsClipboardFormatAvailable, RegisterClipboardFormatA,
         };
+        use windows::core::PCSTR;
         static HISTORY_EXCLUDE: OnceLock<u32> = OnceLock::new();
+        static NAME: OnceLock<Vec<u8>> = OnceLock::new();
         // The one marker that means "no clipboard manager may record
         // this" (our own dictation writes it, as do password managers).
-        let format = HISTORY_EXCLUDE.get_or_init(|| unsafe {
-            RegisterClipboardFormatA(windows::core::w!(
-                "ExcludeClipboardContentFromMonitorProcessing"
-            ))
-        });
+        // The ANSI literal builds from a null-terminated byte buffer —
+        // the same PWSTR-from-buffer shape the rest of this file uses,
+        // since the w! macro's string types resolve across two `windows`
+        // crate versions in this dependency tree.
+        let name = NAME.get_or_init(|| b"ExcludeClipboardContentFromMonitorProcessing\0".to_vec());
+        let format = HISTORY_EXCLUDE
+            .get_or_init(|| unsafe { RegisterClipboardFormatA(PCSTR(name.as_ptr())) });
         unsafe { IsClipboardFormatAvailable(*format).is_ok() }
-    }
-
-    #[cfg(target_os = "macos")]
-    fn carries_history_exclude(&mut self) -> bool {
-        use objc2_app_kit::NSPasteboard;
-        use objc2_foundation::NSString;
-        let concealed = NSString::from_str("org.nspasteboard.ConcealedType");
-        let Some(types) = NSPasteboard::generalPasteboard().types() else {
-            return false;
-        };
-        (0..types.count()).any(|i| unsafe {
-            types
-                .objectAtIndex(i)
-                .isEqualToString(&NSString::from_str("org.nspasteboard.ConcealedType"))
-                || &*types.objectAtIndex(i) == &*concealed
-        })
     }
 }
 
