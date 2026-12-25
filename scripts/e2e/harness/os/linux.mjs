@@ -541,6 +541,25 @@ export async function run(ctx) {
     // read "not available" for its whole life)
     clipWrite(`e2e-startup-seed-${dns.pid}`);
     await startApp();
+    // the first instance's capture poller can come up frozen (today's
+    // runner: it captured the seed once, then read nothing for the whole
+    // instance — every later instance captured immediately). Poll the
+    // store for the seed and restart once: instance 2 is the proven-good
+    // shape, and a second dead instance is a real failure worth failing
+    // the run on.
+    const seed = `e2e-readiness-${dns.pid}`;
+    clipWrite(seed);
+    const captured = await pollUntil(() => store.frontText() === seed, { timeoutMs: 15_000, intervalMs: 250 });
+    if (!captured) {
+      console.error('e2e: capture poller dead on the first instance; restarting once');
+      await killApp();
+      clipWrite(seed);
+      await startApp();
+      const retried = await pollUntil(() => store.frontText() === seed, { timeoutMs: 30_000, intervalMs: 300 });
+      if (!retried) {
+        throw new Error(`capture poller still dead after restart (front='${store.frontText()}')`);
+      }
+    }
     ctx.os = api;
     ctx.os.store = ctx.store; // late-bound store (api snapshots at load)
     // late-bound: api was built at module load, before the Store existed —

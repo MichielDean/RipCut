@@ -581,8 +581,8 @@ const api = {
   // compile): the dictation write carries org.nspasteboard.ConcealedType
   clipboardConcealMarkers: async () => {
     const r = spawnSync('/usr/bin/osascript', [
-      '-e',
-      'ObjC.import("AppKit"); JSON.stringify(ObjC.deepUnwrap($.NSPasteboard.generalPasteboard.types) || [])',
+      '-e', 'ObjC.import("AppKit")',
+      '-e', 'JSON.stringify(ObjC.deepUnwrap($.NSPasteboard.generalPasteboard.types) || [])',
     ], { encoding: 'utf8', timeout: 30_000 });
     const types = r.status === 0 ? r.stdout.trim() : '';
     if (!types) {
