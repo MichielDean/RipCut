@@ -22,8 +22,10 @@ using System.Text;
 public static class WinE2E {
   static WinE2E() {
     // physical pixels everywhere: an unaware server virtualizes
-    // GetWindowRect/SetCursorPos and clicks land outside the pill
-    try { _ = SetProcessDPIAware(); } catch {}
+    // GetWindowRect/SetCursorPos and clicks land outside the pill. Plain
+    // statement form: the CI server runs Windows PowerShell 5.1, whose
+    // Add-Type compiler is C# 5 (no discard assignments)
+    try { SetProcessDPIAware(); } catch {}
   }
 
   [StructLayout(LayoutKind.Sequential)]
