@@ -242,15 +242,16 @@ try {
 
   # 1 — idle receipt (the pill webview's first beat at load)
   $receipt = Log-Lines "pill rendered: stage=idle"
+  $verHit = Select-String -Path $debugLog -Pattern "pill rendered: stage=idle app=([0-9.]+)" | Select-Object -Last 1
+  $version = ""
+  if ($verHit) { $version = $verHit.Matches[0].Groups[1].Value }
   if ($receipt.Count -gt 0) {
     $lastIdle = $receipt[$receipt.Count - 1]
-    $mv = [regex]::Match($lastIdle, "app=([\d.]+)")
-    if ($mv.Success) { $version = $mv.Groups[1].Value }
     $exeVersion = (Get-Item $app).VersionInfo.ProductVersion
     if ($version -eq $exeVersion) {
       Record "pill-idle-receipt" $true "idle mic beat rendered at webview load (app=$version matches the binary)"
     } else {
-      Record "pill-idle-receipt" $false "receipt app=$version but binary is $exeVersion (stale frontend)"
+      Record "pill-idle-receipt" $false "receipt app=$version but binary is $exeVersion (stale frontend); count=$($receipt.Count) elements=[$(($receipt | ForEach-Object { "'$_'" }) -join ' ')]"
     }
   } else {
     Record "pill-idle-receipt" $false "no pill render receipt in $debugLog"
@@ -361,6 +362,40 @@ try {
     }
   } else {
     Record "pill-click-stop" $false "the pill did not show for the click-stop leg"
+  }
+  Send-HoldEnd
+  Start-Sleep -Seconds 2
+
+  # 9 — drag persists: drag the pill +80px right while recording, then the
+  # remembered position applies at the next take (pill-geometry.json +
+  # the moved rect assert both the move and the persistence)
+  Send-HoldStart
+  if (Wait-Until { Pill-Visible } 6) {
+    $h = Pill-Window
+    $rBefore = New-Object DictPillE2E.WinApi+RECT
+    [void][DictPillE2E.WinApi]::GetWindowRect($h, [ref]$rBefore)
+    [void][DictPillE2E.WinApi]::SetCursorPos($rBefore.Left + 40, ($rBefore.Top + $rBefore.Bottom) / 2)
+    Start-Sleep -Milliseconds 150
+    [DictPillE2E.WinApi]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 80
+    foreach ($step in 1..8) {
+      [void][DictPillE2E.WinApi]::SetCursorPos($rBefore.Left + 40 + $step * 10, ($rBefore.Top + $rBefore.Bottom) / 2)
+      Start-Sleep -Milliseconds 40
+    }
+    [DictPillE2E.WinApi]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 400
+    $h = Pill-Window
+    $rAfter = New-Object DictPillE2E.WinApi+RECT
+    [void][DictPillE2E.WinApi]::GetWindowRect($h, [ref]$rAfter)
+    $moved = ($rAfter.Left - $rBefore.Left)
+    $geometry = Test-Path (Join-Path $appData "pill-geometry.json")
+    if ($moved -gt 40 -and $geometry) {
+      Record "pill-drag-persist" $true "the pill moved $moved px with the drag and pill-geometry.json was written (remembered position)"
+    } else {
+      Record "pill-drag-persist" $false "moved=$moved px, geometry=$geometry; rect $($rBefore.Left) -> $($rAfter.Left)"
+    }
+  } else {
+    Record "pill-drag-persist" $false "the pill did not show for the drag leg"
   }
   Send-HoldEnd
   Start-Sleep -Seconds 2
