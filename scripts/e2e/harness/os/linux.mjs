@@ -546,18 +546,20 @@ export async function run(ctx) {
     // instance — every later instance captured immediately). Poll the
     // store for the seed and restart once: instance 2 is the proven-good
     // shape, and a second dead instance is a real failure worth failing
-    // the run on.
+    // the run on. ctx.store is the live sandboxed store — the module
+    // `store` binding is the stale pre-XDG snapshot (check-links scans
+    // flow modules for exactly this drop; the adapter owns the live one)
     const seed = `e2e-readiness-${dns.pid}`;
     clipWrite(seed);
-    const captured = await pollUntil(() => store.frontText() === seed, { timeoutMs: 15_000, intervalMs: 250 });
+    const captured = await pollUntil(() => ctx.store.frontText() === seed, { timeoutMs: 15_000, intervalMs: 250 });
     if (!captured) {
       console.error('e2e: capture poller dead on the first instance; restarting once');
       await killApp();
       clipWrite(seed);
       await startApp();
-      const retried = await pollUntil(() => store.frontText() === seed, { timeoutMs: 30_000, intervalMs: 300 });
+      const retried = await pollUntil(() => ctx.store.frontText() === seed, { timeoutMs: 30_000, intervalMs: 300 });
       if (!retried) {
-        throw new Error(`capture poller still dead after restart (front='${store.frontText()}')`);
+        throw new Error(`capture poller still dead after restart (front='${ctx.store.frontText()}')`);
       }
     }
     ctx.os = api;
