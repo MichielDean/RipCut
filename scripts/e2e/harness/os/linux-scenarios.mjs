@@ -6,6 +6,27 @@
 // image, duplicate) come from scenarios.mjs.
 import { pollUntil, sleep } from '../lib/poll.mjs';
 import { makeMinimalRedPng } from '../lib/red-png.mjs';
+import fs from 'node:fs';
+
+// app-side paste receipt: 'paste write outcome: Ok' in the app's stdout
+// log, only counting receipts past `after` bytes so an old one never
+// satisfies a later beat
+const pasteReceiptAfter = (os, after) =>
+  pollUntil(() => {
+    try {
+      const body = fs.readFileSync(os.appStdoutPath(), 'utf8');
+      return body.lastIndexOf('paste write outcome: Ok') > after;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs: 8000, intervalMs: 250 });
+const stdoutLen = (os) => {
+  try {
+    return fs.readFileSync(os.appStdoutPath(), 'utf8').length;
+  } catch {
+    return 0;
+  }
+};
 
 const textAt = (store, index) => store.textAt(index);
 const endsWith = (actual, expected) => typeof actual === 'string' && actual.endsWith(expected);
@@ -213,6 +234,7 @@ async function selfPasteGuard(ctx) {
   // counter + paste sequence (reset in between) until the clipboard holds
   // the pasted item — retry only pays on a miss
   let clip = '';
+  let recOff = 0;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     await resetTarget(); // every attempt starts from a verified-clean buffer
     chordOpen();
@@ -227,6 +249,7 @@ async function selfPasteGuard(ctx) {
       jumped = await pollUntil(() => (ctx.os.lastViewLine?.() || '').includes('selection=2'), { timeoutMs: 400, intervalMs: 150 });
     }
     const expected0 = store.textAt(2);
+    recOff = stdoutLen(ctx.os);
     if (jumped) {
       xdotoolKey(ctx, 'Return');
       await pollUntil(() => clipRead() === expected0, { timeoutMs: 4000, intervalMs: 400 });
@@ -250,7 +273,11 @@ async function selfPasteGuard(ctx) {
   const got = await pollUntil(() => readTarget(), { timeoutMs: 5000, intervalMs: 300 })
     .then((v) => (endsWith(v, expected ?? '') ? v : readTarget()))
     .catch(() => readTarget());
-  const ok = clip === expected && endsWith(got, expected) && front === 'e2e-selfp-d' && cnt === 1 && store.length() === lenB + 4;
+  // the enigo-paste-back can leave the instrument's mirror blind while the
+  // app-side receipt proves the paste — accept readback OR receipt evidence
+  const pastedReceipt = await pasteReceiptAfter(ctx.os, recOff);
+  const ok = (endsWith(got, expected) || clip === expected) && pastedReceipt.ok
+    && front === 'e2e-selfp-d' && cnt === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted '${expected}' confirmed in the target; the app's own paste was not re-captured`
     : `clip='${clip}', readback '${got.slice(0, 120)}', front='${front}', count=${cnt}, len=${store.length()}`);

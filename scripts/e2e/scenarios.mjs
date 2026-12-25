@@ -173,7 +173,7 @@ async function pasteReceiptAfter(ctx, beforeOffset) {
 }
 const logLen = (ctx) => {
   try {
-    return fs.readFileSync(ctx.os.viewLogPath(), 'utf8').length;
+    return fs.readFileSync(ctx.os.appStdoutPath(), 'utf8').length;
   } catch {
     return 0;
   }
@@ -682,6 +682,7 @@ async function selfPasteGuardBeats(ctx, beats) {
   if (stepped2) {
     stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 2, ARM_WINDOW);
   }
+  const receiptOffsetBefore = stepped2 ? logLen(ctx) : 0;
   if (stepped2) {
     await beats.enter();
   }
@@ -696,7 +697,7 @@ async function selfPasteGuardBeats(ctx, beats) {
   const front = store.frontText();
   const dup = store.occurrencesOf(expected ?? '\u0000');
   const got = readTarget();
-  const appPasted = await pasteReceiptAfter(ctx, logLen(ctx));
+  const appPasted = await pasteReceiptAfter(ctx, receiptOffsetBefore);
   const ok = (got.endsWith(expected) || (clip === expected && appPasted.ok)) && front === 'e2e-selfp-d' && dup === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted into the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)`

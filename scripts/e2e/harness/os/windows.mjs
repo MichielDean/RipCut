@@ -342,6 +342,7 @@ const api = {
   appVersionFromPackage: () => JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version,
   lastViewLine,
   viewLogPath: () => VIEW_LOG,
+  appStdoutPath: () => path.join(WORK, 'app-stdout.log'),
   viewLogContains,
   ripgrepCount: ripcupCount,
   readTarget,

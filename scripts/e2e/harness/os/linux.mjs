@@ -440,6 +440,7 @@ const api = {
   lastViewLine,
   viewLogContains,
   viewLogPath: () => VIEW_LOG,
+  appStdoutPath: () => path.join(WORK, 'app-stdout.log'),
   ripgrepCount,
   copyTapLog,
   readTarget,

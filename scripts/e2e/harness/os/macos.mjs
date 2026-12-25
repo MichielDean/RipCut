@@ -415,6 +415,7 @@ export const ripgrepCount = () => {
 };
 export const appDataDir = () => APP_DATA;
 export const viewLogPath = () => VIEW_LOG;
+export const appStdoutPath = () => path.join(WORK, 'app-stdout.log');
 export const viewLogContains = (needle) => {
   try {
     return fs.readFileSync(VIEW_LOG, 'utf8').includes(needle);
@@ -543,6 +544,7 @@ const api = {
   appPath,
   appDataDir,
   viewLogPath,
+  appStdoutPath,
   viewLogContains,
   clipWriteText: clipWrite,
   store,
