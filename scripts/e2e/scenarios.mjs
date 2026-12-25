@@ -104,6 +104,17 @@ export async function duplicateLaunch(ctx) {
 }
 
 
+
+// clipboard watch lag guard: rewrite the clip every poll interval until the
+// store confirms the item as front — re-capturing the same bytes is dedupe-
+// idempotent, so the rewrite only helps a straggler watch
+async function seedUntilFront(ctx, text, timeoutMs = 9000) {
+  return pollUntil(() => {
+    ctx.os.clipWrite(text);
+    return ctx.store.frontText() === text;
+  }, { timeoutMs, intervalMs: 250 });
+}
+
 // ── bezel opens via the registered hotkey ─────────────────────────────
 export async function bezelOpen(ctx) {
   const { fast, waitBezelVisible, waitBezelGone, shot, requireTarget, resetTarget } = ctx.os;
@@ -204,9 +215,14 @@ export async function searchPaste(ctx) {
     if (i === 1) {
       await shot('bezel-search.png');
     }
-    // type the query bare: the chord is up, so characters reach the webview
-    // undressed and land in the search field
-    await fast(['tap', 'a', 'tap', 'b', 'tap', 'enter']);
+    // type the query: System Events keys carry the per-key frontmost
+    // re-assert (cgevent taps have none and lose the focus race)
+    if (ctx.os.seType) {
+      await ctx.os.seType('ab');
+      await ctx.os.seTapKey('enter');
+    } else {
+      await fast(['tap', 'a', 'tap', 'b', 'tap', 'enter']);
+    }
     ok = await readbackMatches(ctx, expected, 4000);
   }
   if (ok) {
@@ -233,8 +249,7 @@ export async function roundTrip(ctx) {
   // unrelated content on the pasteboard first: the app's clipboard bridge
   // must visibly change it
   const preTrip = `e2e-pre-trip-${uid()}`;
-  clipWrite(preTrip);
-  await pollUntil(() => store.frontText() === preTrip, { timeoutMs: 5000, intervalMs: 250 });
+  await seedUntilFront(ctx, preTrip);
   const expected = store.textAt(1);
   if (expected === null) {
     ctx.record('paste-back-roundtrip', 'fail', 'store lacks a text item at position 2');
@@ -365,8 +380,7 @@ export async function selfPasteGuard(ctx) {
   }
   for (const c of ['a', 'b', 'c', 'd']) {
     const text = `e2e-selfp-${c}`;
-    clipWrite(text);
-    await pollUntil(() => store.frontText() === text, { timeoutMs: 5000, intervalMs: 250 });
+    await seedUntilFront(ctx, text);
   }
   const expected = store.textAt(2);
   if (expected === null) {
@@ -507,8 +521,7 @@ async function roundTripBeats(ctx, beats) {
     return false;
   }
   const preTrip = `e2e-pre-trip-${uid()}`;
-  clipWrite(preTrip);
-  await pollUntil(() => ctx.store.frontText() === preTrip, { timeoutMs: 5000, intervalMs: 250 });
+  await seedUntilFront(ctx, preTrip);
   const expected = ctx.store.textAt(1);
   if (expected === null) {
     ctx.record('paste-back-roundtrip', 'fail', 'store lacks a text item at position 2');
@@ -549,8 +562,7 @@ async function selfPasteGuardBeats(ctx, beats) {
   }
   for (const c of ['a', 'b', 'c', 'd']) {
     const text = `e2e-selfp-${c}`;
-    clipWrite(text);
-    await pollUntil(() => store.frontText() === text, { timeoutMs: 5000, intervalMs: 250 });
+    await seedUntilFront(ctx, text);
   }
   const expected = store.textAt(2);
   if (!(await requireTarget()) || !(await resetTarget())) {

@@ -480,6 +480,8 @@ const api = {
   fast,
   chord,
   seChord,
+  seType: (text) => seType(text),
+  seTapKey: (key) => seTap(key),
   activateRipcut,
   ripgrepCount,
   startTarget,
