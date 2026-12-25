@@ -88,6 +88,15 @@ struct Target {
     ctrl_path: Option<String>,
     keep_front: bool,
     clipboard: Option<Clipboard>,
+    last_pasted: String,
+    // armed by the KeyV chord handler; the 300ms tick consumes it with a
+    // non-blocking clipboard check so the event loop never stalls.
+    // One-shot reads inserted the previous clipboard generation (the
+    // keystroke races the app's clipboard write); insert when the
+    // clipboard CHANGES from the arm-time snapshot (temporal, so
+    // repeated identical pastes still insert) or at deadline.
+    paste_armed_at: Option<Instant>,
+    paste_clip_at_arm: String,
     mirror_error_logged: bool,
 }
 
@@ -116,6 +125,7 @@ impl Target {
         }
     }
     fn clear_all(&mut self) {
+        eprintln!("mirror-target: clear-all (was {:?}", self.text);
         self.text.clear();
         self.selected = false;
     }
@@ -125,6 +135,7 @@ impl Target {
             self.selected = false;
         }
         self.text.push_str(s);
+        eprintln!("mirror-target: insert {:?} -> {:?}", s, self.text);
     }
     fn clear_or_pop(&mut self) {
         if self.selected {
@@ -134,13 +145,43 @@ impl Target {
             self.text.pop();
         }
     }
-    // X11 selection ownership dies with the arboard object, so one
-    // long-lived instance serves both directions (paste and copy)
-    fn paste(&mut self) {
-        if let Some(cb) = self.clipboard.as_mut() {
-            if let Ok(s) = cb.get_text() {
-                self.insert(&s);
+    // KeyV arms the paste; the tick resolves it (see paste_armed_at).
+    fn arm_paste(&mut self) {
+        eprintln!("mirror-target: arm, clip={:?}", self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()));
+        self.paste_armed_at = Some(Instant::now());
+        self.paste_clip_at_arm = self
+            .clipboard
+            .as_mut()
+            .and_then(|cb| cb.get_text().ok())
+            .unwrap_or_default();
+    }
+    // Non-blocking paste resolution on the 300ms tick: one-shot reads
+    // inserted the PREVIOUS clipboard generation (the keystroke races the
+    // app's clipboard write). Insert when the clipboard CHANGES from the
+    // arm-time snapshot (temporal: repeated identical pastes still
+    // insert), or whatever is current at the deadline.
+    fn pump_paste(&mut self) {
+        if self.paste_armed_at.is_none() {
+            return;
+        }
+        let expired = self.paste_armed_at.unwrap().elapsed() > Duration::from_millis(2500);
+        let Some(s) = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()) else {
+            if expired {
+                self.paste_armed_at = None;
             }
+            return;
+        };
+        eprintln!("mirror-target: pump tick clip={:?}", s);
+        if !s.is_empty() && s != self.paste_clip_at_arm {
+            self.last_pasted = s.clone();
+            self.insert(&s);
+            self.paste_armed_at = None;
+            return;
+        }
+        if expired {
+            self.last_pasted = s.clone();
+            self.insert(&s);
+            self.paste_armed_at = None;
         }
     }
     fn copy(&mut self) {
@@ -173,6 +214,9 @@ fn main() {
         ctrl_path,
         keep_front: (std::env::var("E2E_TARGET_FRONTMOST").unwrap_or_default()) == "keep",
         clipboard: Clipboard::new().ok(),
+        last_pasted: String::new(),
+        paste_armed_at: None,
+        paste_clip_at_arm: String::new(),
         mirror_error_logged: false,
     };
     target.mirror();
@@ -202,6 +246,7 @@ fn main() {
             }
             if event_time_to_ping(&mut next_ping) {
                 target.pump_ctrl();
+                target.pump_paste();
                 target.mirror();
             }
             *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(300));
@@ -218,6 +263,7 @@ fn main() {
                 target.modifiers = m;
             }
             WindowEvent::ReceivedImeText(s) => {
+                eprintln!("mirror-target: ime {:?}", s);
                 if !target.chord() {
                     target.insert(&s);
                     target.mirror();
@@ -229,7 +275,7 @@ fn main() {
                 match event.physical_key {
                     KeyCode::KeyA if target.chord() => target.selected = true,
                     KeyCode::KeyV if target.chord() => {
-                        target.paste();
+                        target.arm_paste();
                         target.mirror();
                     }
                     KeyCode::KeyC if target.chord() => target.copy(),

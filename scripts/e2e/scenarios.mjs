@@ -117,7 +117,32 @@ async function seedUntilFront(ctx, text, timeoutMs = 9000) {
   }, { timeoutMs, intervalMs: 250 });
 }
 
+
+// state-verified bezel beats: send a key and poll the app's render receipt
+// (it prints selection/searching/query on every re-render) until the stated
+// transition shows up — a key that the runner drops is re-issued, so a miss
+// costs one poll window, not the scenario
+async function keyUntilReceipt(ctx, send, matchFn, { timeoutMs = 4000, attempts = 4 } = {}) {
+  for (let i = 0; i < attempts; i += 1) {
+    await send();
+    const done = await pollUntil(() => {
+      const line = ctx.os.lastViewLine?.() || '';
+      try {
+        return matchFn(line);
+      } catch {
+        return false;
+      }
+    }, { timeoutMs, intervalMs: 250 });
+    if (done) {
+      return true;
+    }
+  }
+  return false;
+}
+const receiptNum = (line, field) => Number((line.match(new RegExp(`${field}=(\\d+)`)) || [])[1] ?? -1);
+
 // ── bezel opens via the registered hotkey ─────────────────────────────
+
 export async function bezelOpen(ctx) {
   const { fast, waitBezelVisible, waitBezelGone, shot, requireTarget, resetTarget } = ctx.os;
   const windowNames = ctx.os.bezelWindowNames ?? (async () => '');
@@ -489,6 +514,7 @@ async function walkBeats(ctx, beats) {
     return false;
   }
   const expected = store.textAt(1);
+  let stepped1 = false;
   if (expected === null) {
     ctx.record('walk-prev-paste', 'fail', 'store lacks a second text item to step to');
     return false;
@@ -498,10 +524,12 @@ async function walkBeats(ctx, beats) {
   await ctx.os.waitBezelVisible(8000);
   await ctx.os.activateRipcut();
   await shot('bezel-open.png');
-  await beats.stepRight();
-  await beats.enter();
+  stepped1 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1);
+  if (stepped1) {
+    await beats.enter();
+  }
   await beats.release();
-  const ok = await pollReadbackGte(ctx, expected, 12_000);
+  const ok = stepped1 && await pollReadbackGte(ctx, expected, 12_000);
   const got = readTarget();
   ctx.record('walk-prev-paste', ok ? 'pass' : 'fail', ok
     ? `stepped back once, pasted item 2: ${expected}` : `readback '${got.slice(0, 80)}', expected item 2 '${expected}'`, ['bezel-open.png']);
@@ -565,8 +593,10 @@ async function roundTripBeats(ctx, beats) {
   await beats.open();
   await waitBezelVisible();
   await ctx.os.activateRipcut();
-  await beats.stepRight();
-  await beats.enter();
+  const stepped = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1);
+  if (stepped) {
+    await beats.enter();
+  }
   await readbackMatches(ctx, expected, 12_000);
   const got = readTarget();
   // the paste writes the pasteboard before the target delivery arrives:
@@ -609,9 +639,13 @@ async function selfPasteGuardBeats(ctx, beats) {
   await beats.open();
   await waitBezelVisible();
   await ctx.os.activateRipcut();
-  await beats.stepRight();
-  await beats.stepRight();
-  await beats.enter();
+  let stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1);
+  if (stepped2) {
+    stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 2);
+  }
+  if (stepped2) {
+    await beats.enter();
+  }
   await beats.release();
   await waitBezelGone();
   // the 1.5s self-paste window is watched, never slept: a re-capture

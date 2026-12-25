@@ -214,15 +214,21 @@ async function selfPasteGuard(ctx) {
   // the pasted item — retry only pays on a miss
   let clip = '';
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    if (attempt > 0) {
-      await resetTarget();
-    }
+    await resetTarget(); // every attempt starts from a verified-clean buffer
     chordOpen();
     await waitBezelVisible();
-    xdotoolKey(ctx, '3'); // chord-held digit: counter position 3
-    xdotoolKey(ctx, 'Return');
+    // state-verified: re-issue the counter digit until the receipt shows
+    // the selection standing on index 2, then Enter pastes it
+    let jumped = false;
+    for (let d = 0; d < 3 && !jumped; d += 1) {
+      xdotoolKey(ctx, '3'); // counter position 3
+      jumped = await pollUntil(() => (ctx.os.lastViewLine?.() || '').includes('selection=2'), { timeoutMs: 3000, intervalMs: 250 });
+    }
     const expected0 = store.textAt(2);
-    await pollUntil(() => clipRead() === expected0, { timeoutMs: 4000, intervalMs: 400 });
+    if (jumped) {
+      xdotoolKey(ctx, 'Return');
+      await pollUntil(() => clipRead() === expected0, { timeoutMs: 4000, intervalMs: 400 });
+    }
     clip = clipRead();
     if (clip === expected0 && expected0 !== null) {
       break;
@@ -237,9 +243,11 @@ async function selfPasteGuard(ctx) {
   // 2) the store, read BEFORE any readback copy pollutes it
   const front = store.frontText();
   const cnt = store.occurrencesOf(expected ?? '\u0000');
-  // 3) the foreground proof (this copy may be captured — decided above).
-  // '3' and Enter also land in the focused mirror: ends-with verdict.
-  const got = readTarget();
+  // 3) the foreground proof. '3' and Enter also land in the focused
+  // mirror: a bounded ends-with poll, reactive like every other verdict.
+  const got = await pollUntil(() => readTarget(), { timeoutMs: 5000, intervalMs: 300 })
+    .then((v) => (endsWith(v, expected ?? '') ? v : readTarget()))
+    .catch(() => readTarget());
   const ok = clip === expected && endsWith(got, expected) && front === 'e2e-selfp-d' && cnt === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted '${expected}' confirmed in the target; the app's own paste was not re-captured`
