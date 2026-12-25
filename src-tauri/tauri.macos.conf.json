@@ -3,7 +3,14 @@
     "windows": [
       {
         "label": "main",
-        "transparent": true
+        "title": "RipCut",
+        "width": 500,
+        "height": 240,
+        "visible": true,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "resizable": false
       }
     ]
   }

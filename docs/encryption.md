@@ -72,7 +72,7 @@ The e2e harnesses assert on store contents. A run launched with
 `RIPCUT_STORE_KEY` set to the base64 of exactly 32 bytes fully encrypts
 the store with that external key; the harness decrypts every read through
 `scripts/e2e/store_read.js` with the same value. Each e2e script
-(`e2e-linux.sh`, `e2e-mac.sh`, `e2e-windows.ps1`) generates a fresh key
+(every e2e driver: `harness/run.mjs` today, the linux and windows scripts until their ports) generates a fresh key
 per run. If the variable is set but invalidly encoded, the key resolves
 unavailable: persistence pauses and the harness's decrypt reader fails
 loudly — no quieter, plaintext path exists.

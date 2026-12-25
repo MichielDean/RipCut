@@ -1,0 +1,373 @@
+// os/windows.mjs — the Windows adapter: a persistent PowerShell beat
+// server (winbeat.ps1) owns SendInput key state (held chords keep their
+// held modifiers across beats, which SendKeys per-beat cannot do), the
+// STA WinForms Clipboard, and GDI screenshots. A faithful port of the
+// former e2e-windows.ps1 driver for the shared engine.
+import { spawn, spawnSync } from 'node:child_process';
+import dns from 'node:process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { sleep, pollUntil } from '../lib/poll.mjs';
+
+let repoRoot;
+let scriptDir;
+let WORK;
+let OUT;
+let APP;
+let APP_DATA;
+let VIEW_LOG;
+let store;
+let beat = null;
+let appProcId = null;
+
+const VK = {
+  ESC: '0x1B',
+  TAB: '0x09',
+  RETURN: '0x0D',
+  LEFT: '0x25',
+  RIGHT: '0x27',
+  SPACE: '0x20',
+  CTRL: '0x11',
+  SHIFT: '0x10',
+  V: '0x56',
+};
+
+// one beat command; replies "ok <result>" or "err <urlencoded message>"
+async function startBeatServer() {
+  const script = path.join(scriptDir, 'harness', 'lib', 'winbeat.ps1');
+  beat = spawn('powershell', ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script], {
+    cwd: WORK,
+    windowsVerbatimArguments: false,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const ready = await pollUntil(async () => {
+    const reply = await beatSend('sleep 0');
+    return reply.ok;
+  }, { timeoutMs: 20_000, intervalMs: 500 });
+  if (!ready) {
+    throw new Error('beat server never became ready');
+  }
+}
+
+// a beat command through the persistent server: write the line, wait for
+// (and consume) the matching "ok ..." reply line
+let pendingOutput = '';
+function beatSend(line) {
+  return new Promise((resolve) => {
+    beat.stdin.write(`${line}\n`);
+    const onData = (chunk) => {
+      pendingOutput += chunk.toString();
+      const nl = pendingOutput.indexOf('\n');
+      if (nl === -1) {
+        return;
+      }
+      const reply = pendingOutput.slice(0, nl).trim();
+      pendingOutput = pendingOutput.slice(nl + 1);
+      beat.stdout.removeListener('data', onData);
+      resolve(reply.startsWith('ok') ? { ok: true, result: reply.slice(3) } : { ok: false, error: reply });
+    };
+    beat.stdout.on('data', onData);
+  });
+}
+
+// ── beats (the driver's exact hold-and-release primitive) ─────────────
+const keyDown = (vk) => beatSend(`keydown ${vk}`);
+const keyUp = (vk) => beatSend(`keyup ${vk}`);
+async function tap(vk) {
+  // SendInput pacing: the keydown->keyup gap the injection protocol needs
+  // (also enforced server-side); state is always verified by polls after
+  await beatSend(`tap ${vk}`);
+  await sleep(120);
+}
+
+// hold ctrl+shift, tap V (bezel opens; the mirror target's window is
+// captured by the app for the later paste), optional bezel keys while the
+// modifiers stay held, then release Ctrl → paste. Release order mirrors a
+// human hand: v taps inside the hold, ctrl up first, shift up after.
+async function openBezel() {
+  await keyUp(VK.CTRL); // defensive: a stale hold would eat the opener
+  await keyUp(VK.SHIFT);
+  await keyDown(VK.CTRL);
+  await keyDown(VK.SHIFT);
+  await sleep(120);
+  await tap(VK.V);
+}
+
+// the chord's release is the clipboard-write trigger: state is verified
+// reactively by each caller's poll (mirror buffer gains the selection,
+// store front changes); the beat itself needs no settle
+async function closeChord() {
+  await keyUp(VK.CTRL);
+  await keyUp(VK.SHIFT);
+}
+
+// ── clipboard (STA, through the beat server) ───────────────────────────
+const clipWrite = async (text) => {
+  const inFd = beatSend(`clipset-b64 ${Buffer.from(text, 'utf8').toString('base64')}`);
+  return inFd.ok;
+};
+
+const clipWritePng = async (pngPath) => {
+  const r = await beatSend(`clipimg ${pngPath}`);
+  return r.ok ? '' : r.error;
+};
+
+const clipRead = async () => {
+  const r = await beatSend('clipgettext');
+  return r.ok ? r.result : '';
+};
+
+// ── paste target: the compiled mirror-target binary ────────────────────
+async function startTarget() {
+  const bin = dns.env.E2E_TARGET_BIN || path.join(repoRoot, 'src-tauri/target/release/mirror-target');
+  const resolved = fs.existsSync(bin) ? bin : `${bin}.exe`;
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`mirror-target binary missing: ${bin}`);
+  }
+  const bufferPath = path.join(WORK, 'target-buffer.txt');
+  const fd = fs.openSync(path.join(OUT, 'logs', 'target.log'), 'a');
+  const child = spawn(resolved, [], {
+    env: { ...dns.env, E2E_TARGET_OUT: bufferPath },
+    stdio: ['ignore', 'ignore', fd],
+    detached: true,
+  });
+  child.unref();
+  // readiness: the startup buffer mirror + the owner daemon for the
+  // foreground claim are both observable
+  const ok = await pollUntil(() => {
+    try {
+      return fs.statSync(bufferPath).size > 0;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs: 30_000, intervalMs: 400 });
+  if (!ok) {
+    throw new Error('mirror target never mirrored its startup buffer');
+  }
+  await focusTarget();
+  dns.on('exit', () => {
+    try {
+      process.kill(child.pid);
+    } catch {}
+  });
+  return bufferPath;
+}
+
+// AppActivate is async: poll until the target process actually owns the
+// foreground window (falls through if the platform lied)
+async function focusTarget(timeoutMs = 20_000) {
+  const targetPid = mirrorTargetPid();
+  if (!targetPid) {
+    console.error('e2e: warn: mirror target pid unknown');
+    return false;
+  }
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await beatSend(`fg ${targetPid}`);
+    const fg = (await beatSend('getfg')).result;
+    if (fg === String(targetPid)) {
+      return true;
+    }
+    await sleep(300);
+  }
+  console.error('e2e: warn: target window never took the foreground');
+  return false;
+}
+
+function mirrorTargetPid() {
+  const r = spawnSync('powershell', ['-NoProfile', '-Command', "(Get-Process mirror-target -ErrorAction SilentlyContinue | Select-Object -First 1).Id"], {
+    encoding: 'utf8',
+  });
+  return (r.stdout || '').trim();
+}
+
+export const readTarget = () => {
+  const p = path.join(WORK, 'target-buffer.txt');
+  try {
+    return fs.readFileSync(p, 'utf8');
+  } catch {
+    return '';
+  }
+};
+
+const waitTargetText = (text, timeoutMs = 15_000) =>
+  pollUntil(() => {
+    const got = readTarget();
+    return got === text || got.endsWith(text === '' && got === '' ? '' : text === '' ? '\u0000impossible' : text) || (text === '' ? got.trim() === '' : false) || (text !== '' && got === text);
+  }, { timeoutMs, intervalMs: 250 });
+
+const waitTargetEndsWith = (expected, timeoutMs = 15_000) =>
+  pollUntil(() => readTarget().endsWith(expected), { timeoutMs, intervalMs: 250 });
+
+async function resetTarget() {
+  if (!(await focusTarget())) {
+    console.error('e2e: warn: windows target never took the foreground; the clear below may land elsewhere');
+  }
+  await beatSend('keys ^a{DEL}');
+  await pollUntil(() => readTarget().trim() === '', { timeoutMs: 5000, intervalMs: 250 });
+}
+
+// ── app lifecycle ──────────────────────────────────────────────────────
+const writeSettings = (limit, movePastedToTop) => {
+  fs.mkdirSync(APP_DATA, { recursive: true });
+  fs.writeFileSync(
+    path.join(APP_DATA, 'settings.json'),
+    `${JSON.stringify({
+      hotkey: 'Ctrl+Shift+V',
+      hotkey_prev: 'Ctrl+Shift+Left',
+      hotkey_next: 'Ctrl+Shift+Right',
+      history_limit: limit,
+      start_minimized: true,
+      move_pasted_to_top: movePastedToTop,
+      // pinned so the esc-cancels scenario exercises the bound key exactly
+      cancel_key: 'space',
+    })}\n`,
+  );
+};
+
+const ripcupCount = () => {
+  const r = spawnSync('powershell', ['-NoProfile', '-Command', '(Get-Process -Name ripcut -ErrorAction SilentlyContinue).Count'], { encoding: 'utf8' });
+  return parseInt((r.stdout || '0').trim(), 10) || 0;
+};
+
+const killApp = async () => {
+  spawnSync('powershell', ['-NoProfile', '-Command', "Get-Process -Name ripcut -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"], { encoding: 'utf8' });
+  await pollUntil(() => ripcupCount() === 0, { timeoutMs: 5000, intervalMs: 250 });
+};
+
+const startApp = async () => {
+  fs.rmSync(store.storePath, { force: true });
+  const stdout = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
+  const stderr = fs.openSync(path.join(WORK, 'app-stderr.log'), 'a');
+  const child = spawn(APP, [], { stdio: ['ignore', stdout, stderr], detached: true, env: dns.env });
+  child.unref();
+  const settingsReady = await pollUntil(() => {
+    try {
+      return fs.statSync(path.join(APP_DATA, 'settings.json')).size > 0;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs: 60_000, intervalMs: 300 });
+  if (!settingsReady) {
+    throw new Error('app never became ready (settings.json missing)');
+  }
+  const stdoutPath = path.join(WORK, 'app-stdout.log');
+  await pollUntil(() => {
+    try {
+      return fs.readFileSync(stdoutPath, 'utf8').includes('global shortcuts registered');
+    } catch {
+      return false;
+    }
+  }, { timeoutMs: 15_000, intervalMs: 300 }).then((ok) => {
+    if (!ok) {
+      console.error('e2e: warn: no \'global shortcuts registered\' line in app stdout after 15s');
+    }
+  });
+};
+
+const lastViewLine = () => {
+  try {
+    const lines = fs.readFileSync(VIEW_LOG, 'utf8').split('\n').filter((l) => l.includes('view rendered:'));
+    return lines[lines.length - 1] || '';
+  } catch {
+    return '';
+  }
+};
+
+const viewLogContains = (needle) => {
+  try {
+    return fs.readFileSync(VIEW_LOG, 'utf8').includes(needle);
+  } catch {
+    return false;
+  }
+};
+
+const shot = (name) => beatSend(`shot ${path.join(OUT, name)}`);
+
+// the bezel is a visible window of the ripcut process (SendInput chords
+// reach the global-shortcut layer; the bezel window carries the RipCut title)
+const bezelVisible = async () => {
+  const r = await beatSend('bezelscan');
+  return r.ok && r.result.length > 0;
+};
+
+// ── lifecycle entry ───────────────────────────────────────────────────
+export async function run(ctx) {
+  repoRoot = ctx.repoRoot;
+  scriptDir = path.join(repoRoot, 'scripts/e2e');
+  WORK = ctx.workDir;
+  OUT = ctx.outDir;
+  store = ctx.store;
+  APP = path.join(repoRoot, 'src-tauri/target/release/ripcut.exe');
+  APP_DATA = path.join(dns.env.APPDATA, 'app.ripcut.desktop');
+  VIEW_LOG = path.join(APP_DATA, 'ripcut-debug.log');
+  // the store key: the same env the app reads (set by run.mjs)
+  try {
+    fs.chmodSync(APP, 0o755);
+  } catch {}
+
+  await startBeatServer();
+  await startTarget();
+  writeSettings(5, true);
+  // harmless clipboard seed so the app's startup capture isn't a leftover
+  await beatSend(`keys ^a{DEL}`);
+  writeSettings(5, true);
+  await startApp();
+  ctx.os = api;
+  ctx.os.store = ctx.store;
+  ctx.profile = { readbackMatcher: 'endsWith' };
+  const win = await import('./windows-scenarios.mjs');
+  return win.runWindows(ctx);
+}
+
+const api = {
+  tap,
+  keyDown,
+  keyUp,
+  openBezel,
+  closeChord,
+  tapEscape: () => tap(VK.ESC),
+  typeText: async (text) => {
+    const r = await beatSend(`keys ${encodeURIComponent(text)}`);
+    if (!r.ok) {
+      console.error(`e2e: warn: typeText failed: ${r.error}`);
+    }
+  },
+  clipWrite,
+  clipWritePng,
+  clipRead: () => clipRead(),
+  store,
+  appPath: () => APP,
+  appDataDir: () => APP_DATA,
+  appVersionFromPackage: () => JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version,
+  lastViewLine,
+  viewLogPath: () => VIEW_LOG,
+  appStdoutPath: () => path.join(WORK, 'app-stdout.log'),
+  viewLogContains,
+  ripgrepCount: ripcupCount,
+  readTarget,
+  waitTargetText,
+  waitTargetEndsWith,
+  focusTarget,
+  resetTarget,
+  bezelVisible,
+  waitBezelVisible: (timeoutMs = 8000) => pollUntil(bezelVisible, { timeoutMs, intervalMs: 250 }),
+  waitBezelGone: (timeoutMs = 3000) => pollUntil(async () => !(await bezelVisible()), { timeoutMs, intervalMs: 250 }),
+  shot,
+  killApp,
+  startApp,
+  writeSettings,
+  copyTapLog: () => {
+    for (const f of ['app-stdout.log', 'app-stderr.log', 'dup-launch.log']) {
+      const p = path.join(WORK, f);
+      if (fs.existsSync(p)) {
+        fs.cpSync(p, path.join(OUT, 'logs', f), { force: true });
+      }
+    }
+    if (fs.existsSync(VIEW_LOG)) {
+      fs.cpSync(VIEW_LOG, path.join(OUT, 'logs', 'ripcut-debug.log'), { force: true });
+    }
+  },
+  // the no-stray-console + visible-window checks run through the beat server
+  scanConsole: () => beatSend('scanconsole'),
+};

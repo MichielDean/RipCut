@@ -23,75 +23,91 @@ function fail(msg) {
   process.exit(1);
 }
 
-const keyB64 = process.env.RIPCUT_STORE_KEY;
-if (!keyB64) {
-  fail('ripcut store key missing: set RIPCUT_STORE_KEY to the base64 key the app ran with');
+// CLI: print the decrypted store JSON to stdout. The run's store key comes
+// from RIPCUT_STORE_KEY (base64 of exactly 32 bytes; the app was launched
+// with the same value and fully encrypts the store with it). Handles both
+// on-disk forms — the {"v":1,"enc":"aes-256-gcm","data":...} envelope with
+// a 12-byte nonce prefix and 16-byte GCM tag (src-tauri/src/storefile.rs)
+// and the legacy plaintext store (passed through). Non-zero exit with one
+// lowercase stderr line on any failure. Exported for the node harness.
+const executedDirectly = process.argv[1] && import.meta.url === (await import('node:url')).pathToFileURL(process.argv[1]).href;
+const argPath = executedDirectly ? process.argv[2] : undefined;
+if (argPath !== undefined) {
+  process.stdout.write(JSON.stringify(readStoreJson(argPath)));
 }
 
-const path = process.argv[2];
-if (!path) {
-  fail('usage: node store_read.js <stores.json> (ripecut key in RIPCUT_STORE_KEY)');
+export function readStoreJson(storePath) {
+  const text = readText(storePath);
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    fail(`store is neither plaintext json nor the encrypted envelope: ${e.message}`);
+  }
+  if (!isEncrypted(parsed)) {
+    // legacy plaintext store: parsed as-is (the caller's parser treats it
+    // exactly like the pre-encryption harness reads)
+    return parsed;
+  }
+  return JSON.parse(decrypt(parsed));
 }
 
-let text;
-try {
-  text = fs.readFileSync(path, 'utf8');
-} catch (e) {
-  fail(`unreadable store file "${path}": ${e.message}`);
-}
-if (!text.trim()) {
-  fail('store file is empty');
-}
-
-let parsed;
-try {
-  parsed = JSON.parse(text);
-} catch (e) {
-  // legacy plaintext stores are raw JSON; anything unparseable fails loud
-  fail(`store is neither plaintext json nor the encrypted envelope: ${e.message}`);
+function readText(storePath) {
+  let text;
+  try {
+    text = fs.readFileSync(storePath, 'utf8');
+  } catch (e) {
+    return fail(`unreadable store file "${storePath}": ${e.message}`);
+  }
+  if (!text.trim()) {
+    fail('store file is empty');
+  }
+  return text;
 }
 
-const isEnvelope =
-  parsed && typeof parsed === 'object' && parsed.v === 1 && parsed.enc === 'aes-256-gcm' && typeof parsed.data === 'string';
-
-if (!isEnvelope) {
-  // legacy plaintext store: print as-is (the caller's parser treats it
-  // exactly like the pre-encryption harness reads)
-  process.stdout.write(text);
-  process.exit(0);
+function isEncrypted(parsed) {
+  return (
+    parsed && typeof parsed === 'object' && parsed.v === 1 && parsed.enc === 'aes-256-gcm' && typeof parsed.data === 'string'
+  );
 }
 
-const key = Buffer.from(String(keyB64).trim(), 'base64');
-if (key.length !== 32) {
-  fail(`ripcut store key decodes to ${key.length} bytes, expected 32`);
+function sealedKey() {
+  const keyB64 = process.env.RIPCUT_STORE_KEY;
+  if (!keyB64) {
+    return fail('ripcut store key missing: set RIPCUT_STORE_KEY to the base64 key the app ran with');
+  }
+  const key = Buffer.from(String(keyB64).trim(), 'base64');
+  if (key.length !== 32) {
+    return fail(`ripcut store key decodes to ${key.length} bytes, expected 32`);
+  }
+  return key;
 }
 
-const sealed = Buffer.from(String(parsed.data), 'base64');
-if (sealed.length <= 12) {
-  fail(`sealed payload too short (${sealed.length} bytes)`);
+function decrypt(parsed) {
+  const key = sealedKey();
+  const sealed = Buffer.from(String(parsed.data), 'base64');
+  if (sealed.length <= 12) {
+    fail(`sealed payload too short (${sealed.length} bytes)`);
+  }
+  const nonce = sealed.subarray(0, 12);
+  const ciphertext = sealed.subarray(12);
+  if (ciphertext.length <= 16) {
+    fail('ciphertext too short for a 16-byte auth tag');
+  }
+  const tag = ciphertext.subarray(ciphertext.length - 16);
+  const body = ciphertext.subarray(0, ciphertext.length - 16);
+  let plain;
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
+    decipher.setAuthTag(tag);
+    plain = Buffer.concat([decipher.update(body), decipher.final()]);
+  } catch (e) {
+    fail(`decryption failed (wrong key or corrupted data): ${e.message}`);
+  }
+  try {
+    JSON.parse(plain.toString('utf8'));
+  } catch (e) {
+    fail(`decrypted payload is not valid json: ${e.message}`);
+  }
+  return plain.toString('utf8');
 }
-const nonce = sealed.subarray(0, 12);
-const ciphertext = sealed.subarray(12);
-if (ciphertext.length <= 16) {
-  fail('ciphertext too short for a 16-byte auth tag');
-}
-const tag = ciphertext.subarray(ciphertext.length - 16);
-const body = ciphertext.subarray(0, ciphertext.length - 16);
-
-let plain;
-try {
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, nonce);
-  decipher.setAuthTag(tag);
-  plain = Buffer.concat([decipher.update(body), decipher.final()]);
-} catch (e) {
-  fail(`decryption failed (wrong key or corrupted data): ${e.message}`);
-}
-
-const payload = plain.toString('utf8');
-try {
-  JSON.parse(payload);
-} catch (e) {
-  fail(`decrypted payload is not valid json: ${e.message}`);
-}
-
-process.stdout.write(payload);

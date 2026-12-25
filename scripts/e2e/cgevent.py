@@ -85,12 +85,20 @@ def kc_of(token: str) -> int:
     raise SystemExit(f"cgevent: unknown key {token!r}")
 
 
+# CGEVENT_TAP selects the injection point: 0 = kCGHIDEventTap, 1 =
+# kCGSessionEventTap. The two taps queue through different window-server
+# paths; on runner sessions HID-tap delivery is nondeterministic, so the
+# harness rotates taps per beat invocation and the verify-retry loops miss
+# into the other tap on each attempt.
+TAP = int(__import__("os").environ.get("CGEVENT_TAP", "0"))
+
+
 def _post(kc: int, down: bool, flags: int) -> None:
     source = AS.CGEventSourceCreate(kCGEventSourceStateCombinedSessionState)
     event = AS.CGEventCreateKeyboardEvent(source, kc, down)
     if flags:
         AS.CGEventSetFlags(event, flags)
-    AS.CGEventPost(kCGHIDEventTap, event)
+    AS.CGEventPost(TAP, event)
     CF.CFRelease(event)
     CF.CFRelease(source)
 

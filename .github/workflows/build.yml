@@ -136,6 +136,20 @@ jobs:
           fi
           # cwd is src-tauri: both bins must exist or bundling/e2e fail later
           test -f target/release/hookdaemon
+      # e2e-only paste target: builds beside ripcut so all three e2e jobs
+      # share one binary; it never enters a release (installers stage only
+      # from the bundle/ paths below, this lands in the e2e bin artifact)
+      - name: build mirror-target (e2e-only)
+        if: inputs.heavy != 'false'
+        working-directory: mirror-target
+        shell: bash
+        run: |
+          cargo build --release
+          # flat artifact contract: everything the e2e jobs consume lives in
+          # src-tauri/target/release (on windows the binary is mirror-target.exe)
+          for bin in target/release/mirror-target*; do
+            cp -f "$bin" ../src-tauri/target/release/
+          done
       - uses: actions/upload-artifact@v7
         if: inputs.heavy != 'false'
         with:
@@ -146,6 +160,8 @@ jobs:
           path: |
             src-tauri/target/release/ripcut*
             src-tauri/target/release/hookdaemon*
+            src-tauri/target/release/mirror-target*
+            src-tauri/target/release/mirror-target*
           if-no-files-found: error
       - name: stage release bundles
         if: inputs.heavy != 'false' && inputs.bundles != 'none'
