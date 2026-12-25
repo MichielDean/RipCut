@@ -246,18 +246,20 @@ fn setup_app(
             );
         } else {
             log::info!(
-                "global shortcuts registered (X11): main={:?} prev={:?} next={:?}",
+                "global shortcuts registered (X11): main={:?} prev={:?} next={:?} dictate={:?}",
                 settings.hotkey,
                 settings.hotkey_prev,
-                settings.hotkey_next
+                settings.hotkey_next,
+                settings.hotkey_dictate
             );
         }
         #[cfg(not(target_os = "linux"))]
         log::info!(
-            "global shortcuts registered: main={:?} prev={:?} next={:?}",
+            "global shortcuts registered: main={:?} prev={:?} next={:?} dictate={:?}",
             settings.hotkey,
             settings.hotkey_prev,
-            settings.hotkey_next
+            settings.hotkey_next,
+            settings.hotkey_dictate
         );
     } else {
         log::error!("some global shortcuts failed to register: {register_errors:?}");
