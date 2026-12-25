@@ -313,7 +313,8 @@ export async function startApp(extraArgs = ['--e2e-watch-release']) {
     fs.cpSync(tapLog, path.join(OUT, 'logs', `tap-${Date.now()}`), { force: true });
     fs.rmSync(tapLog, { force: true });
   }
-  fs.rmSync(path.join(WORK, 'app-stdout.log'), { force: true });
+  // append, never truncate: the stdout receipts are the shared ledger the
+  // beats read across restarts (a truncation would reset their offsets)
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
   // extraArgs default to the CI-only file sentinels (the release trigger
   // and the bezel-enter dispatch; cfg'd for macOS in lib.rs); the dev-wav
@@ -579,8 +580,17 @@ const api = {
   // pasteboard privacy formats after the concealed write (JXA, no swift
   // compile): the dictation write carries org.nspasteboard.ConcealedType
   clipboardConcealMarkers: async () => {
-    const types = await osascript('ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.types.js.join(",")');
-    return types.includes('org.nspasteboard.ConcealedType') ? ['org.nspasteboard.ConcealedType'] : [];
+    const types = (await runCmd('/bin/sh', [
+      '-c',
+      `echo 'import AppKit; print("\\u000A".join(NSPasteboard.general.types()))' | /usr/bin/swift -`,
+    ], { must: false }));
+    const markers = types
+      ? ['org.nspasteboard.ConcealedType'].filter((m) => types.includes(m))
+      : [];
+    if (markers.length === 0) {
+      console.error(`e2e: warn: pasteboard types probe returned: ${types.slice(0, 200)}`);
+    }
+    return markers;
   },
   seType: (text) => seType(text),
   seTapKey: (key) => seTap(key),
