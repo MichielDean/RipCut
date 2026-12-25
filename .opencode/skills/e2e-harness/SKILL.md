@@ -36,6 +36,24 @@ the same moment any cross-file change lands — not after a push.
   linux xdotool; windows SendInput chords through the persistent
   winbeat.ps1 server.
 
+## Investigate the verdict before the injection (proof-first debugging)
+
+A scenario that fails while later identical chords clearly deliver means
+the verdict surface is suspect before the injection is. Read the failure's
+screenshot or the app's own debug log and check what the verdict actually
+saw (that is why failure details name the observable, e.g.
+`bezel-open` lists the ripcut window titles it polled). Worked case:
+macOS `bezel-open` failed five chord re-issues, yet `ripcut-debug.log`
+showed chords delivered and the run screenshot showed a bezel — the
+window title was `"Tauri App"` because `tauri.macos.conf.json`'s
+`app.windows` array replaced the whole base entry (Tauri platform config
+merges overwrite whole keys and swap arrays wholesale, never field-merge).
+Rule for product config: a `tauri.<os>.conf.json` windows entry restates
+every base field it depends on — title, size, decorations, alwaysOnTop —
+because one-field overrides silently fall back to Tauri defaults for the
+rest. Diff the real window shape (AXTitle/size over System Events) when
+any window-existence verdict never once flips true.
+
 ## Polling discipline
 
 Every pass/fail decision is a bounded reactive poll on externally
