@@ -154,9 +154,9 @@ public static class WinE2E {
   public static void Click(int x, int y) {
     SetCursorPos(x, y);
     System.Threading.Thread.Sleep(120); // the click-through poll flips the mode
-    mouse_event(LEFTDOWN, 0, 0, 0, IntPtr.Zero);
+    mouse_event(LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
     System.Threading.Thread.Sleep(60);
-    mouse_event(LEFTUP, 0, 0, 0, IntPtr.Zero);
+    mouse_event(LEFTUP, 0, 0, 0, UIntPtr.Zero);
   }
 
   // Drags the named window dx pixels right from a body-anchored grab; the
@@ -171,13 +171,13 @@ public static class WinE2E {
     int y = (r.Top + r.Bottom) / 2;
     SetCursorPos(grabX, y);
     System.Threading.Thread.Sleep(150);
-    mouse_event(LEFTDOWN, 0, 0, 0, IntPtr.Zero);
+    mouse_event(LEFTDOWN, 0, 0, 0, UIntPtr.Zero);
     System.Threading.Thread.Sleep(80);
     for (int step = 1; step <= 8; step++) {
       SetCursorPos(grabX + (dx / 8) * step, y);
       System.Threading.Thread.Sleep(40);
     }
-    mouse_event(LEFTUP, 0, 0, 0, IntPtr.Zero);
+    mouse_event(LEFTUP, 0, 0, 0, UIntPtr.Zero);
     System.Threading.Thread.Sleep(300);
     IntPtr after = NamedWindow(title);
     if (after == IntPtr.Zero) return -1;
