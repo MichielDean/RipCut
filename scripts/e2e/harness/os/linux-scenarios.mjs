@@ -280,7 +280,7 @@ async function selfPasteGuard(ctx) {
     && front === 'e2e-selfp-d' && cnt === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted '${expected}' confirmed in the target; the app's own paste was not re-captured`
-    : `clip='${clip}', readback '${got.slice(0, 120)}', front='${front}', count=${cnt}, len=${store.length()}, receipt=${Boolean(pastedReceipt)}`);
+    : `clip='${clip}', expected='${expected}', readback '${got.slice(0, 120)}', front='${front}', count=${cnt}, len=${store.length()} (base ${lenB}), receipt=${Boolean(pastedReceipt)}`);
   xdotoolKey(ctx, 'Escape');
 }
 

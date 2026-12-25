@@ -636,6 +636,22 @@ async function roundTripBeats(ctx, beats) {
   if (stepped) {
     await beats.enter();
   }
+
+  // the Enter must engage the app's armed paste: poll the clipboard for the
+  // item and, on a miss, re-arm (the arm expires at 1.5s — a blind re-Enter
+  // would be dead) and re-verify the selection before trying again
+  let pasted = await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 2000, intervalMs: 250 });
+  for (let i = 0; !pasted && i < 1; i += 1) {
+    await beats.esc();
+    await waitBezelGone();
+    await beats.open();
+    await waitBezelVisible();
+    await ctx.os.activateRipcut();
+    const reStepped = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
+    if (reStepped) {
+      pasted = await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 1500, intervalMs: 200 });
+    }
+  }
   await readbackMatches(ctx, expected, 12_000);
   const got = readTarget();
   // the paste writes the pasteboard before the target delivery arrives:
