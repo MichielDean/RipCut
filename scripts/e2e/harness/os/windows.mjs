@@ -208,6 +208,63 @@ async function resetTarget() {
 }
 
 // ── app lifecycle ──────────────────────────────────────────────────────
+// ── dictation pill: chord injection through the beat server, the pill
+// window's real facts through pillscan/pilldrag. The dictate chord is
+// Ctrl+Shift+D (the settings file the pill beats write); held modifiers
+// keep their state across keydown/keyup beats.
+const dictateDown = async () => {
+  await keyDown(VK.CTRL);
+  await keyDown(VK.SHIFT);
+  await keyDown('0x44');
+};
+
+const dictateUp = async () => {
+  await keyUp('0x44');
+  await keyUp(VK.SHIFT);
+  await keyUp(VK.CTRL);
+};
+
+const pillRect = async () => {
+  const r = await beatSend('pillscan');
+  if (!r.ok || !r.result) return null;
+  const [x, y, w, h] = r.result.split(' ').map((n) => parseInt(n, 10));
+  return { x, y, w, h };
+};
+
+const waitPillVisible = (timeoutMs = 10_000) =>
+  pollUntil(async () => (await pillRect()) !== null, { timeoutMs, intervalMs: 250 });
+
+const waitPillGone = (timeoutMs = 12_000) =>
+  pollUntil(async () => (await pillRect()) === null, { timeoutMs, intervalMs: 250 });
+
+const pillClick = async (frac) => {
+  const rect = await pillRect();
+  if (!rect) return false;
+  const r = await beatSend(`pillclick ${rect.x + Math.round(rect.w * frac)} ${rect.y + Math.round(rect.h / 2)}`);
+  return r.ok;
+};
+
+const pillDrag = async (dx) => {
+  const r = await beatSend(`pilldrag ${dx}`);
+  return r.ok ? parseInt(r.result, 10) : 0;
+};
+
+const pillGeometryPath = () => path.join(APP_DATA, 'pill-geometry.json');
+
+const setDictationSettings = async () => {  const settingsPath = path.join(APP_DATA, 'settings.json');
+  let settings = {};
+  try {
+    settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  } catch {}
+  settings.hotkey_dictate = 'Ctrl+Shift+D';
+  settings.dictation_trigger_mode = 'hold';
+  fs.writeFileSync(settingsPath, `${JSON.stringify(settings)}\n`);
+  // restart the app so the chord re-registers and the stub endpoint env
+  // (pill beats set dns.env) rides the fresh process
+  await killApp();
+  await startApp();
+};
+
 const writeSettings = (limit, movePastedToTop) => {
   fs.mkdirSync(APP_DATA, { recursive: true });
   fs.writeFileSync(
@@ -357,6 +414,15 @@ const api = {
   killApp,
   startApp,
   writeSettings,
+  dictateDown,
+  dictateUp,
+  waitPillVisible,
+  waitPillGone,
+  pillRect,
+  pillClick,
+  pillDrag,
+  pillGeometryPath,
+  setDictationSettings,
   copyTapLog: () => {
     for (const f of ['app-stdout.log', 'app-stderr.log', 'dup-launch.log']) {
       const p = path.join(WORK, f);

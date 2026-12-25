@@ -376,7 +376,105 @@ async function startXvfb() {
   }, { timeoutMs: 10_000, intervalMs: 250 });
 }
 
+// ── dictation pill: chord injection + the pill window's real facts ────
+// The dictate chord rides xdotool like every other key (hold: press D
+// under the modifiers; release: all three up). The pill window is
+// found by exact title so a future title change names itself in the
+// fail detail instead of disappearing.
+const DICTATE_V = { ctrl: 'ctrl', alt: 'alt', shift: 'shift', d: 'd' };
+
+const dictateDown = () => {
+  xdotool(['keydown', 'ctrl+shift']);
+  xdotool(['keydown', 'd']);
+};
+
+const dictateUp = () => {
+  xdotool(['keyup', 'd']);
+  xdotool(['keyup', 'shift']);
+  xdotool(['keyup', 'ctrl']);
+};
+
+const pillWindowId = () => {
+  const r = xdotool(['search', '--onlyvisible', '--name', '^RipCut Dictation$']);
+  return r.stdout.split('\n').filter(Boolean)[0] || null;
+};
+
+const waitPillVisible = (timeoutMs = 10_000) =>
+  pollUntil(() => pillWindowId() !== null, { timeoutMs, intervalMs: 250 });
+
+const waitPillGone = (timeoutMs = 12_000) =>
+  pollUntil(() => pillWindowId() === null, { timeoutMs, intervalMs: 250 });
+
+const pillRect = () => {
+  const id = pillWindowId();
+  if (!id) return null;
+  const geom = xdotool(['getwindowgeometry', '--shell', id]).stdout;
+  const kv = Object.fromEntries(geom.split('\n').map((l) => l.split('=')).filter((p) => p.length === 2));
+  return {
+    x: parseInt(kv.X ?? '0', 10),
+    y: parseInt(kv.Y ?? '0', 10),
+    w: parseInt(kv.WIDTH ?? '0', 10),
+    h: parseInt(kv.HEIGHT ?? '0', 10),
+  };
+};
+
+const pillClick = async (frac) => {
+  const rect = pillRect();
+  if (!rect) return false;
+  const x = rect.x + Math.round(rect.w * frac);
+  const y = rect.y + Math.round(rect.h / 2);
+  xdotool(['mousemove', `${x}`, `${y}`]);
+  // the click-through poll needs one tick to flip the pill interactive
+  await sleep(150);
+  xdotool(['click', '1']);
+  return true;
+};
+
+const pillDrag = async (dx) => {
+  const rect = pillRect();
+  if (!rect) return 0;
+  const startX = rect.x + Math.round(rect.w * 0.4);
+  const y = rect.y + Math.round(rect.h / 2);
+  xdotool(['mousemove', `${startX}`, `${y}`]);
+  await sleep(150);
+  xdotool(['mousedown', '1']);
+  await sleep(80);
+  for (let step = 1; step <= 8; step++) {
+    xdotool(['mousemove', `${startX + Math.round((dx / 8) * step)}`, `${y}`]);
+    await sleep(40);
+  }
+  xdotool(['mouseup', '1']);
+  await sleep(300);
+  const after = pillRect();
+  return after ? after.x - rect.x : 0;
+};
+
+const pillDump = () => {
+  const all = xdotool(['search', '--all', '--name', 'RipCut']).stdout.replace(/\n/g, ' ');
+  const vis = xdotool(['search', '--onlyvisible', '--name', 'RipCut']).stdout.replace(/\n/g, ' ');
+  return `all=[${all}] visible=[${vis}]`;
+};
+
+const pillGeometryPath = () => path.join(APP_DATA, 'pill-geometry.json');
+
+// the dictate chord + hold mode land in settings.json — the written
+// file is the registration's source, so the app restarts below
+const setDictationSettings = async () => {
+  const settingsPath = path.join(APP_CONFIG, 'settings.json');
+  let settings = {};
+  try {
+    settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+  } catch {}
+  settings.hotkey_dictate = 'Ctrl+Shift+D';
+  settings.dictation_trigger_mode = 'hold';
+  fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 1)}\n`);
+  // restart the app so the chord re-registers with the new binding
+  await killApp();
+  await startApp();
+};
+
 // ── lifecycle entry ───────────────────────────────────────────────────
+
 export async function run(ctx) {
   repoRoot = ctx.repoRoot;
   scriptDir = path.join(repoRoot, 'scripts/e2e');
@@ -477,4 +575,14 @@ const api = {
   killApp,
   startApp,
   writeSettings,
+  dictateDown,
+  dictateUp,
+  waitPillVisible,
+  waitPillGone,
+  pillRect,
+  pillClick,
+  pillDrag,
+  pillGeometryPath,
+  pillDump,
+  setDictationSettings,
 };
