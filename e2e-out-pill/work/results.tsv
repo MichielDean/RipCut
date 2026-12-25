@@ -1,5 +1,0 @@
-pill-idle-receipt	pass	idle mic beat rendered at webview load: stage=idle app=1.14.2
-pill-window-show	pass	pill window mapped within 8 s of the chord press
-pill-processing-flip	pass	no capture device here: the pill flipped to the error state instead of lying idle
-pill-error-dismiss	pass	error pill hid itself within its dismissal window
-pill-flip-latency	pass	no stopping stage on this host (mic-less run: latency leg rides the Mokey driver)
