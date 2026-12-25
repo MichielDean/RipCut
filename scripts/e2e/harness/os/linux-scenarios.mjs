@@ -280,7 +280,7 @@ async function selfPasteGuard(ctx) {
   // app-side receipt proves the paste — accept readback OR receipt evidence
   const pastedReceipt = await pasteReceiptAfter(ctx.os, recOff);
   const ok = (endsWith(got, expected) || clip === expected) && pastedReceipt
-    && front === 'e2e-selfp-d' && cnt === 1 && store.length() === lenB + 4;
+    && front === 'e2e-selfp-d' && cnt === 1 && store.length() === lenB;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted '${expected}' confirmed in the target; the app's own paste was not re-captured`
     : `clip='${clip}', expected='${expected}', readback '${got.slice(0, 120)}', front='${front}', count=${cnt}, len=${store.length()} (base ${lenB}), receipt=${Boolean(pastedReceipt)}`);
