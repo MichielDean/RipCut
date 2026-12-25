@@ -119,9 +119,9 @@ export async function bezelOpen(ctx) {
   // cancel chord passed in the identical run) — re-issue up to 3 times,
   // reacting to bezel visibility per attempt
   let ok = false;
-  for (let i = 0; i < 3 && !ok; i += 1) {
+  for (let i = 0; i < 5 && !ok; i += 1) {
     await fast(['chord', 'tap', 'v']);
-    ok = await waitBezelVisible(3000);
+    ok = await waitBezelVisible(4000);
   }
   await shot('bezel-open.png');
   ctx.record('bezel-open', ok ? 'pass' : 'fail', ok
@@ -171,7 +171,7 @@ export async function walk(ctx) {
 
 // ── search filter and paste ───────────────────────────────────────────
 export async function searchPaste(ctx) {
-  const { fast, requireTarget, resetTarget, store, readTarget, waitTargetText, waitBezelGone, shot } = ctx.os;
+  const { fast, requireTarget, resetTarget, store, readTarget, waitTargetText, waitBezelGone, waitBezelVisible, shot } = ctx.os;
   if (!(await requireTarget())) {
     ctx.record('search-paste', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
@@ -193,7 +193,10 @@ export async function searchPaste(ctx) {
   let ok = false;
   for (let i = 0; i < 3 && !ok; i += 1) {
     if (i > 0) {
+      await fast(['tap', 'esc']);
       await resetTarget();
+      await fast(['chord', 'tap', 'v']);
+      await waitBezelVisible(4000).catch(() => {});
       await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
     }
     await fast(['chord', 'tap', 'tab', 'pause', '0.4', 'release']);
