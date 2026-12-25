@@ -242,11 +242,19 @@ export async function walk(ctx) {
     }
     await ctx.os.chordWarmup?.();
     if (ctx.os.enterSentinel) {
+      // re-issues start before the re-open and the selection check decides:
+      // a retry whose step already landed (only the paste missed) would
+      // drift one step if it stepped again — so verify-then-act: skip the
+      // step on an already-correct selection, step only from 0
       if (i > 0) {
         await ctx.os.activateRipcut?.();
       }
-      const stepped = await keyUntilReceipt(ctx, () => ctx.os.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
-      if (stepped) {
+      const cur = (ctx.os.lastViewLine?.() || '');
+      const curSel = receiptNum(cur, 'selection');
+      if (curSel === 0) {
+        await keyUntilReceipt(ctx, () => ctx.os.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
+      }
+      if (curSel === 1 || receiptNum(ctx.os.lastViewLine?.() || '', 'selection') === 1) {
         await ctx.os.enterSentinel();
       }
     } else {
