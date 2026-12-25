@@ -202,8 +202,11 @@ function Write-DictationSettings {
 }
 
 function Log-Contains([string]$needle, [string]$log) {
+  # -SimpleMatch with the RAW needle: regex::Escape escapes spaces and
+  # quotes on .NET 9, and an escaped needle never matches a literal
+  # SimpleMatch probe.
   if (-not (Test-Path $log)) { return $false }
-  return (Select-String -Path $log -Pattern ([regex]::Escape($needle)) -SimpleMatch -Quiet)
+  return (Select-String -Path $log -Pattern $needle -SimpleMatch -Quiet)
 }
 
 function Tail-Of([string]$log, [int]$take = 3) {
