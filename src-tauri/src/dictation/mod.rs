@@ -115,14 +115,58 @@ impl DictationState {
             .expect("dictation state poisoned")
             .take()
             .ok_or_else(|| "no dictation take in progress".to_string())?;
-        let take = match recording.finalize() {
-            Ok(take) => take,
-            Err(Discard { reason }) => {
-                log::info!("dictation take discarded: {reason}");
-                return Ok(None);
+        transcribe_taken(transport, recording).await
+    }
+
+    /// The lenient stop (the hotkey-watchdog side of the race with the
+    /// user's release): ending a take that already ended a heartbeat
+    /// earlier is a no-op, not an error the user sees.
+    pub async fn stop_take_if_any(
+        &self,
+        transport: &dyn DictationTransport,
+    ) -> Result<Option<String>, String> {
+        let recording = self
+            .recording
+            .lock()
+            .expect("dictation state poisoned")
+            .take();
+        match recording {
+            Some(recording) => transcribe_taken(transport, recording).await,
+            None => {
+                log::info!("dictation: stop with no live take (already ended)");
+                Ok(None)
             }
-        };
-        transcribe_prepared(transport, take).await.map(Some)
+        }
+    }
+
+    /// The 5-minute auto-stop's stop: ends only the take `token` started.
+    /// The decision and the take happen under one lock, so a cancel or a
+    /// superseding start landing between them can never hand back the
+    /// wrong (newer) take — the stale watchdog finds nothing and leaves
+    /// the newer take alone. None in every "not mine" case.
+    pub async fn stop_take_if_token(
+        &self,
+        transport: &dyn DictationTransport,
+        token: u64,
+    ) -> Result<Option<String>, String> {
+        let recording = self.take_if_token(token);
+        match recording {
+            Some(recording) => transcribe_taken(transport, recording).await,
+            None => {
+                log::info!("dictation: auto-stop skipped (take already ended or superseded)");
+                Ok(None)
+            }
+        }
+    }
+
+    /// Atomically takes the live recording only when its generation token
+    /// still matches; the lock spans the decision and the take.
+    fn take_if_token(&self, token: u64) -> Option<Recording> {
+        let mut live = self.recording.lock().expect("dictation state poisoned");
+        match live.as_ref() {
+            Some(r) if r.generation_token == token => live.take(),
+            _ => None,
+        }
     }
 
     /// Whether a take is currently recording.
@@ -131,6 +175,23 @@ impl DictationState {
             .lock()
             .expect("dictation state poisoned")
             .is_some()
+    }
+
+    /// Whether the live take is still the one `token` started: the
+    /// 5-minute auto-stop watchdog consults it so a superseded or finished
+    /// take's timer is a no-op.
+    fn live_take_is(&self, token: u64) -> bool {
+        let live = self.recording.lock().expect("dictation state poisoned");
+        matches!(&*live, Some(r) if r.generation_token == token)
+    }
+
+    /// Discards the live take without uploading: dropping the recording
+    /// handle stops the cpal stream, and the generation increment starves
+    /// any in-flight capture callback.
+    pub fn cancel_take(&self) {
+        let mut live = self.recording.lock().expect("dictation state poisoned");
+        drop(live.take());
+        self.generations.cancel();
     }
 }
 
@@ -152,27 +213,110 @@ pub async fn dictate_stop(
     app: tauri::AppHandle<tauri::Wry>,
     state: State<'_, DictationState>,
 ) -> Result<Option<String>, String> {
-    let endpoint = endpoint_from_env()?;
-    let transport = HttpTransport::new(&endpoint).map_err(|e| e.to_string())?;
-    let text = state.stop_take(&transport).await?;
-    match text {
-        Some(text) => {
-            state.record_slot(&text, now_ms());
-            // delivery is fully synchronous and long (clipboard open +
-            // the platform inject paths block, macOS up to a 4 s focus
-            // handoff): run it on its own thread like the paste bridge,
-            // never across an await or on a runtime worker
-            let delivery = app.clone();
-            let delivered_text = text.clone();
-            std::thread::spawn(move || {
-                crate::paste::run_dictation_delivery(&delivery, delivered_text);
-            })
-            .join()
-            .map_err(|e| format!("dictation delivery thread failed: {e:?}"))?;
-            Ok(Some(text))
+    stop_take_and_deliver(&app, &state).await
+}
+
+/// Finalizes an already-taken recording and uploads it: normalization,
+/// wav encode, transport upload. A take the silence gate closed returns
+/// Ok(None) — the silent discard (no paste, no history entry).
+async fn transcribe_taken(
+    transport: &dyn DictationTransport,
+    recording: Recording,
+) -> Result<Option<String>, String> {
+    match recording.finalize() {
+        Ok(take) => transcribe_prepared(transport, take).await.map(Some),
+        Err(Discard { reason }) => {
+            log::info!("dictation take discarded: {reason}");
+            Ok(None)
         }
+    }
+}
+
+/// The one upload → slot → delivery tail the three stop paths share. The
+/// delivery itself is fully synchronous and long (clipboard open + the
+/// platform inject paths block, macOS up to a 4 s focus handoff): it runs
+/// on a blocking runtime worker (`spawn_blocking`), never as a raw thread
+/// whose join parks an async worker, and never across an await.
+async fn deliver_transcript(
+    app: &tauri::AppHandle<tauri::Wry>,
+    state: &DictationState,
+    text: String,
+) -> Result<String, String> {
+    state.record_slot(&text, now_ms());
+    let delivery = app.clone();
+    let delivered_text = text.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::paste::run_dictation_delivery(&delivery, delivered_text);
+    })
+    .await
+    .map_err(|e| format!("dictation delivery task failed: {e:?}"))?;
+    Ok(text)
+}
+
+async fn finish_take_and_deliver(
+    app: &tauri::AppHandle<tauri::Wry>,
+    state: &DictationState,
+    text: Option<String>,
+) -> Result<Option<String>, String> {
+    match text {
+        Some(text) => Ok(Some(deliver_transcript(app, state, text).await?)),
         None => Ok(None),
     }
+}
+
+fn prepare_transport() -> Result<HttpTransport, String> {
+    let endpoint = endpoint_from_env()?;
+    HttpTransport::new(&endpoint).map_err(|e| e.to_string())
+}
+
+/// The take-ending paths, distinguished by who may end the live take:
+/// - `stop_take_and_deliver` (the dev command): strict — stopping with no
+///   take live errors, so a mis-scripted trigger fails loudly.
+/// - `release_take_and_deliver` (the hotkey release): lenient — the
+///   release can lose a race to the cancel gesture or the auto-stop, and
+///   a release with nothing live is a no-op, not an error at the user.
+/// - `auto_stop_take_and_deliver` (the 5-min watchdog): token-checked —
+///   it ends only the take its token started, never a newer one.
+pub async fn stop_take_and_deliver(
+    app: &tauri::AppHandle<tauri::Wry>,
+    state: &DictationState,
+) -> Result<Option<String>, String> {
+    let transport = prepare_transport()?;
+    let text = state.stop_take(&transport).await?;
+    finish_take_and_deliver(app, state, text).await
+}
+
+pub async fn release_take_and_deliver(
+    app: &tauri::AppHandle<tauri::Wry>,
+    state: &DictationState,
+) -> Result<Option<String>, String> {
+    let transport = prepare_transport()?;
+    let text = state.stop_take_if_any(&transport).await?;
+    finish_take_and_deliver(app, state, text).await
+}
+
+pub async fn auto_stop_take_and_deliver(
+    app: &tauri::AppHandle<tauri::Wry>,
+    state: &DictationState,
+    token: u64,
+) -> Result<Option<String>, String> {
+    let transport = prepare_transport()?;
+    let text = state.stop_take_if_token(&transport, token).await?;
+    finish_take_and_deliver(app, state, text).await
+}
+
+/// The 5-minute auto-stop (spec #193): the release never arrived, so the
+/// take ends as if it had — stop, transcribe, deliver. Runs on the async
+/// runtime (a token check first, then the token-atomic stop inside).
+pub async fn auto_stop(app: &tauri::AppHandle<tauri::Wry>, token: u64) -> Result<(), String> {
+    let state = app.state::<DictationState>();
+    if !state.live_take_is(token) {
+        return Ok(());
+    }
+    log::info!("dictation auto-stop: 5 minutes elapsed without release");
+    auto_stop_take_and_deliver(app, &state, token)
+        .await
+        .map(|_| ())
 }
 
 fn now_ms() -> u64 {

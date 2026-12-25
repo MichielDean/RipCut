@@ -340,11 +340,30 @@ pub mod linux {
                 .receive_activated()
                 .await
                 .map_err(|e| format!("activated signal: {e}"))?;
+            // The dictation chord's hold-mode release is a portal event
+            // too: Deactivated carries the keyup the same way. When the
+            // portal exposes no Deactivated signal, hold-mode releases
+            // have no back channel: the take ends through the cancel
+            // gesture (where the session can see it), the pill's stop
+            // button once that slice lands, or the 5-minute auto-stop.
+            // Tap-toggle mode needs no release at all.
+            let deactivated = match proxy.receive_deactivated().await {
+                Ok(stream) => Some(stream),
+                Err(e) => {
+                    log::info!(
+                        "wayland portal: deactivated signal unavailable ({e}); \
+                         hold-mode releases fall back to Esc/auto-stop, toggle mode unaffected"
+                    );
+                    None
+                }
+            };
 
-            // Roles cross from the async signal stream to the same blocking
-            // worker loop shape the X11 hook worker uses.
+            // Roles cross from the async signal streams to the same
+            // blocking worker loop shape the X11 hook worker uses: one
+            // channel of (role, pressed).
             let (listener_tx, listener_rx) =
-                tokio::sync::mpsc::channel::<crate::keyrouter::Role>(8);
+                tokio::sync::mpsc::channel::<(crate::keyrouter::Role, bool)>(8);
+            let a_tx = listener_tx.clone();
             tauri::async_runtime::spawn(async move {
                 use futures_util::StreamExt;
                 let mut activated = activated;
@@ -355,15 +374,34 @@ pub mod linux {
                     let Some(role) = crate::keyrouter::Role::parse(event.shortcut_id()) else {
                         continue;
                     };
-                    if listener_tx.send(role).await.is_err() {
+                    if a_tx.send((role, true)).await.is_err() {
                         break;
+                    }
+                }
+            });
+            tauri::async_runtime::spawn(async move {
+                use futures_util::StreamExt;
+                if let Some(mut deactivated) = deactivated {
+                    while let Some(event) = deactivated.next().await {
+                        let Some(role) = crate::keyrouter::Role::parse(event.shortcut_id()) else {
+                            continue;
+                        };
+                        if listener_tx.send((role, false)).await.is_err() {
+                            break;
+                        }
                     }
                 }
             });
             std::thread::spawn(move || {
                 let mut listener_rx = listener_rx;
-                while let Some(role) = listener_rx.blocking_recv() {
-                    crate::executor::dispatch_role(&app, role);
+                while let Some((role, pressed)) = listener_rx.blocking_recv() {
+                    match role {
+                        crate::keyrouter::Role::Dictate => {
+                            crate::executor::dispatch_dictate(&app, pressed)
+                        }
+                        _ if pressed => crate::executor::dispatch_role(&app, role),
+                        _ => {}
+                    }
                 }
             });
 
@@ -391,6 +429,7 @@ pub mod linux {
             "main" => "Show the RipCut bezel (press again to walk back)".into(),
             "prev" => "Walk back one position in the RipCut bezel".into(),
             "next" => "Walk forward one position in the RipCut bezel".into(),
+            "dictate" => "RipCut dictation (hold to talk, release to send)".into(),
             other => format!("RipCut {other}"),
         }
     }

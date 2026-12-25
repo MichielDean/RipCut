@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <!-- Dictation mic TCC (spec #193, ticket #196): the usage string the
+         first-use prompt shows. Denial degrades to the dictation-state
+         error event, never a crash. -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>RipCut records microphone audio only while a dictation take is live, and sends it to your locally configured dictation server.</string>
+  </dict>
+</plist>
