@@ -235,9 +235,10 @@ const killApp = async () => {
   await pollUntil(() => spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8', timeout: 5000 }).status !== 0, { timeoutMs: 5000, intervalMs: 200 });
 };
 
-const startApp = async () => {
+const startApp = async (extraArgs = []) => {
   fs.rmSync(VIEW_LOG, { force: true });
   fs.rmSync(store.storePath, { force: true });
+  const devArgs = extraArgs.length > 0 ? ` ${extraArgs.join(' ')}` : '';
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
   // a session bus: the tray/StatusNotifier path wants D-Bus even on X11
   // setsid shell detach: apps spawned in node's process group die ~1s
@@ -247,7 +248,7 @@ const startApp = async () => {
   fs.mkdirSync(appRtdir, { recursive: true });
   const child = spawn('/bin/sh', [
     '-c',
-    `exec setsid env XDG_RUNTIME_DIR=${appRtdir} /usr/bin/dbus-run-session -- ${APP} >> ${path.join(WORK, 'app-stdout.log')} 2>&1`,
+    `exec setsid env XDG_RUNTIME_DIR=${appRtdir} /usr/bin/dbus-run-session -- ${APP}${devArgs} >> ${path.join(WORK, 'app-stdout.log')} 2>&1`,
   ], { stdio: 'ignore', detached: true, env: { ...dns.env, XDG_RUNTIME_DIR: appRtdir } });
   APP_PID = child.pid;
   child.unref();
@@ -564,7 +565,9 @@ const api = {
   resetTarget,
   chordOpen,
   chordRelease,
+  tapEscape: () => xdotool(['key', 'Escape']),
   bezelVisibleNow,
+  clipboardConcealMarkers: async () => null, // linux carries no pasteboard privacy formats
   waitAppLogReceipt,
   keyBeat: (key) => xdotool(['key', key], { loud: true }),
   typeBeat: (text) => xdotool(['type', '--delay', '80', '--', text], { loud: true }),

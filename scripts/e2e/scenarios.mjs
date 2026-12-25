@@ -793,6 +793,10 @@ export async function runMac(ctx) {
   await dedupeCap(ctx);
   await imageCapture(ctx);
   await selfPasteGuardBeats(ctx, beats);
+  // the dev-wav dictation legs (issue #216): deliver → slot → concealed
+  // write → suppression, then the registered-chord cancel/silence legs
+  const { dictationBeats } = await import('./dictation-beats.mjs');
+  await dictationBeats(ctx);
   ctx.os.copyTapLog();
   return 0;
 }

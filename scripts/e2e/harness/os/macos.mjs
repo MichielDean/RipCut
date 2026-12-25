@@ -303,7 +303,7 @@ export async function killApp() {
   }
 }
 
-export async function startApp() {
+export async function startApp(extraArgs = ['--e2e-watch-release']) {
   if (fs.existsSync(VIEW_LOG)) {
     fs.cpSync(VIEW_LOG, path.join(OUT, 'logs', `debug-${Date.now()}`), { force: true });
   }
@@ -315,9 +315,11 @@ export async function startApp() {
   }
   fs.rmSync(path.join(WORK, 'app-stdout.log'), { force: true });
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
-  // --e2e-watch-release arms the app's CI-only file sentinels (the release
-  // trigger and the bezel-enter dispatch; cfg'd for macOS in lib.rs)
-  const child = spawn(APP, ['--e2e-watch-release'], { stdio: ['ignore', fd, fd] });
+  // extraArgs default to the CI-only file sentinels (the release trigger
+  // and the bezel-enter dispatch; cfg'd for macOS in lib.rs); the dev-wav
+  // dictation legs pass --dictate-dev instead (the sentinels are unused
+  // on a take that never opens the bezel)
+  const child = spawn(APP, extraArgs, { stdio: ['ignore', fd, fd] });
   appPid = child.pid;
   child.unref();
 
@@ -563,6 +565,23 @@ const api = {
   chord,
   chordWarmup,
   seChord,
+  // the dictate chord (Cmd+Shift+D, hold mode): cgevent holds cmd+shift,
+  // `d` presses under them; the release drops everything in one invocation
+  dictateDown: async () => fast(['chord', 'down', 'd']),
+  dictateUp: async () => fast(['up', 'd', 'release']),
+  tapEscape: async () => fast(['tap', 'esc']),
+  // the pill window's real map state (a visible 'RipCut Dictation' window
+  // of the ripcut process — the System Events channel's window facts)
+  waitPillVisible: (timeoutMs = 10_000) => pollUntil(async () => {
+    const names = await bezelWindowNames();
+    return names.includes('RipCut Dictation');
+  }, { timeoutMs, intervalMs: 250 }),
+  // pasteboard privacy formats after the concealed write (JXA, no swift
+  // compile): the dictation write carries org.nspasteboard.ConcealedType
+  clipboardConcealMarkers: async () => {
+    const types = await osascript('ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.types.js.join(",")');
+    return types.includes('org.nspasteboard.ConcealedType') ? ['org.nspasteboard.ConcealedType'] : [];
+  },
   seType: (text) => seType(text),
   seTapKey: (key) => seTap(key),
   activateRipcut,
