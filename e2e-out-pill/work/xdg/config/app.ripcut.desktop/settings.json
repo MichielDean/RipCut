@@ -1,0 +1,38 @@
+{
+  "hotkey": "Ctrl+Shift+V",
+  "hotkey_prev": "Ctrl+Shift+Left",
+  "hotkey_next": "Ctrl+Shift+Right",
+  "hotkey_dictate": "Ctrl+Shift+D",
+  "dictation_trigger_mode": "hold",
+  "history_limit": 100,
+  "cancel_key": "escape",
+  "start_minimized": true,
+  "move_pasted_to_top": true,
+  "dictation_keep_in_history": false,
+  "exclusions": [
+    {
+      "pattern": "",
+      "process": "1Password"
+    },
+    {
+      "pattern": "",
+      "process": "Bitwarden"
+    },
+    {
+      "pattern": "",
+      "process": "KeePassXC"
+    },
+    {
+      "pattern": "",
+      "process": "Passwords"
+    },
+    {
+      "pattern": "",
+      "process": "Password Manager Agent"
+    },
+    {
+      "pattern": "",
+      "process": "keepassxc"
+    }
+  ]
+}

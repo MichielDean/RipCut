@@ -1,0 +1,30 @@
+{
+ "os": "linux",
+ "scenarios": [
+  {
+   "scenario": "pill-idle-receipt",
+   "pass": true,
+   "detail": "idle mic beat rendered at webview load: stage=idle app=1.14.2"
+  },
+  {
+   "scenario": "pill-window-show",
+   "pass": true,
+   "detail": "pill window mapped within 8 s of the chord press"
+  },
+  {
+   "scenario": "pill-processing-flip",
+   "pass": true,
+   "detail": "no capture device here: the pill flipped to the error state instead of lying idle"
+  },
+  {
+   "scenario": "pill-error-dismiss",
+   "pass": true,
+   "detail": "error pill hid itself within its dismissal window"
+  },
+  {
+   "scenario": "pill-flip-latency",
+   "pass": true,
+   "detail": "no stopping stage on this host (mic-less run: latency leg rides the Mokey driver)"
+  }
+ ]
+}

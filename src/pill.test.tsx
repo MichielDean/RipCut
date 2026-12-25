@@ -1,0 +1,138 @@
+/**
+ * Pill view tests (ticket #197): states render from the backend's
+ * dictation-state events, the waveform comes from dictation-level
+ * samples with the auto-gain normalization, and every action crosses
+ * to the same rust paths the hotkey uses (dictate_stop / dictate_cancel).
+ * Render receipts (report_pill per stage) are asserted on the invoke log.
+ */
+import { render, screen, cleanup, fireEvent, act } from "@testing-library/react";
+import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { PillStage } from "./Pill";
+
+vi.useFakeTimers();
+
+const mockedInvoke = vi.mocked(invoke);
+const mockedListen = vi.mocked(listen);
+
+type Emit = (event: { payload: unknown }) => void;
+
+function handlerFor(event: string): Emit {
+  const call = mockedListen.mock.calls.find(([name]) => name === event);
+  if (!call) throw new Error(`${event} listener not wired`);
+  return call[1] as unknown as Emit;
+}
+
+function emitState(stage: PillStage, error?: string) {
+  act(() => {
+    handlerFor("dictation-state")({ payload: { stage, error } });
+  });
+}
+
+function emitLevel(level: number) {
+  act(() => {
+    handlerFor("dictation-level")({ payload: { level } });
+  });
+}
+
+function emittedLevels(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(".pill-bar-live")];
+}
+
+afterEach(() => {
+  cleanup();
+});
+
+async function renderPill() {
+  const { default: Pill } = await import("./Pill");
+  const utils = render(<Pill />);
+  await act(async () => {
+    await vi.runOnlyPendingTimersAsync();
+  });
+  return utils;
+}
+
+beforeEach(() => {
+  mockedInvoke.mockReset().mockResolvedValue(undefined);
+});
+
+describe("the pill view", () => {
+  it("renders the idle mic as the first beat and receipts it", async () => {
+    await renderPill();
+    expect(screen.getByTestId("pill-idle")).toBeTruthy();
+    expect(
+      mockedInvoke.mock.calls.some(
+        ([cmd, args]) =>
+          cmd === "report_pill" && (args as { stage: string }).stage === "idle",
+      ),
+    ).toBe(true);
+  });
+
+  it("flips to the recording pill and back through done on the state events", async () => {
+    await renderPill();
+    emitState("recording");
+    expect(screen.getByTestId("pill-live")).toBeTruthy();
+    emitState("delivered");
+    expect(screen.getByTestId("pill-done")).toBeTruthy();
+    const stages = mockedInvoke.mock.calls
+      .filter(([cmd]) => cmd === "report_pill")
+      .map(([, args]) => (args as { stage: string }).stage);
+    expect(stages[stages.length - 1]).toBe("delivered");
+  });
+
+  it("the cancel X crosses to dictate_cancel, the stage path the hotkey cancels with", async () => {
+    await renderPill();
+    emitState("recording");
+    fireEvent.click(screen.getByTitle(/discard this take/i));
+    expect(mockedInvoke.mock.calls).toContainEqual(["dictate_cancel"]);
+  });
+
+  it("clicking the body stops the take through dictate_stop", async () => {
+    await renderPill();
+    emitState("recording");
+    fireEvent.click(screen.getByTestId("pill-live"));
+    expect(mockedInvoke.mock.calls).toContainEqual(["dictate_stop"]);
+  });
+
+  it("renders the error state with the backend's message in its title", async () => {
+    await renderPill();
+    emitState("error", "dictation endpoint not configured");
+    expect(screen.getByTestId("pill-error").title).toContain("endpoint not configured");
+  });
+
+  it("discarded and cancelled keep the idle render (the window hides next)", async () => {
+    await renderPill();
+    emitState("cancelled");
+    expect(screen.getByTestId("pill-idle")).toBeTruthy();
+  });
+
+  it("the recording wave renders level samples normalized by the running peak", async () => {
+    await renderPill();
+    emitState("recording");
+    // a quiet mic first: the peak floor keeps bars visible; then a loud
+    // burst: the same raw level climbs the bars against the new peak
+    emitLevel(0.02);
+    emitLevel(0.5);
+    const bars = emittedLevels();
+    expect(bars.length).toBe(2);
+    const second = Number(bars[1].style.height.replace("%", ""));
+    expect(second).toBeGreaterThan(20);
+  });
+
+  it("a fresh recording take clears the previous waveform", async () => {
+    await renderPill();
+    emitState("recording");
+    emitLevel(0.8);
+    emitLevel(0.8);
+    emitState("delivered");
+    emitState("recording");
+    // the new take starts with no samples: every bar stays near the floor
+    const bars = emittedLevels();
+    expect(
+      bars.every(
+        (el) => Number(el.style.height.replace("%", "")) <= 25,
+      ),
+    ).toBe(true);
+  });
+});

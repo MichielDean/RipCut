@@ -224,12 +224,16 @@ pub(crate) fn dispatch_dictate(app: &AppHandle<tauri::Wry>, is_press: bool) {
 }
 
 /// The dictation state emit helper: one payload shape (events.rs), used
-/// by every dictation action so the frontend consumes one event.
+/// by every dictation action so the frontend consumes one event. Each
+/// stage also logs a timestamped line (`dictation stage: <stage>`) beside
+/// the pill's render receipt (`pill rendered: stage=<stage>`), so the e2e
+/// drivers can measure the event→render flip from one file.
 fn emit_dictation(app: &AppHandle<tauri::Wry>, stage: &str, error: Option<&str>) {
     let payload = serde_json::json!({ "stage": stage, "error": error });
     if let Err(e) = app.emit(events::DICTATION_STATE_EVENT, payload) {
         log::error!("dictation-state emit failed: {e}");
     }
+    crate::diag::app_log(app, &format!("dictation stage: {stage}"));
 }
 
 /// The five-minute auto-stop: a release that never arrives must end the
@@ -240,7 +244,20 @@ const DICTATION_AUTO_STOP: std::time::Duration = std::time::Duration::new(5 * 60
 
 fn perform_dictate_start(app: &AppHandle<tauri::Wry>) {
     let state = app.state::<crate::dictation::DictationState>();
-    match state.start_take() {
+    // The pill appears the moment a take begins (decision: visible only
+    // during takes) — success or failure both deserve it.
+    crate::pill::show_for_take(app);
+    // The level tap: throttled RMS samples straight off the capture
+    // callback onto the event channel. The pill's waveform consumes it.
+    let level_app = app.clone();
+    let sink: crate::dictation::capture::LevelSink = Box::new(move |level: f32| {
+        // a failed emit drops one sample; the next one lands 33ms later
+        let _ = level_app.emit(
+            crate::events::DICTATION_LEVEL_EVENT,
+            serde_json::json!({ "level": level }),
+        );
+    });
+    match state.start_take(Some(sink)) {
         Ok(token) => {
             emit_dictation(app, "recording", None);
             // The watchdog: one lightweight runtime task per take, not a
@@ -256,10 +273,11 @@ fn perform_dictate_start(app: &AppHandle<tauri::Wry>) {
         }
         Err(e) => {
             // Mic TCC denial, no device, stream failure: visibly degraded
-            // (the event is the degradation surface; the pill slice will
-            // render it), never a crash.
+            // (the event is the degradation surface; the pill renders the
+            // error and self-dismisses), never a crash.
             log::error!("dictation start failed: {e}");
             emit_dictation(app, "error", Some(&e));
+            crate::pill::dismiss_on_stage(app, "error");
         }
     }
 }
@@ -277,17 +295,44 @@ fn perform_dictate_stop(app: &AppHandle<tauri::Wry>) {
         }
         emit_dictation(&handle, "stopping", None);
         match crate::dictation::release_take_and_deliver(&handle, &state).await {
-            Ok(Some(_)) => emit_dictation(&handle, "delivered", None),
+            Ok(Some(_)) => {
+                emit_dictation(&handle, "delivered", None);
+                crate::pill::dismiss_on_stage(&handle, "delivered");
+            }
             Ok(None) => {
                 log::info!("dictation take discarded silently (no speech)");
                 emit_dictation(&handle, "discarded", None);
+                crate::pill::dismiss_on_stage(&handle, "discarded");
             }
             Err(e) => {
                 log::error!("dictation stop/transcribe failed: {e}");
                 emit_dictation(&handle, "error", Some(&e));
+                crate::pill::dismiss_on_stage(&handle, "error");
             }
         }
     });
+}
+
+/// The dev invoke triggers and the pill's buttons share these commands, so
+/// a stop or cancel from the pill routes through the identical path the
+/// hotkey uses (ticket #197: no separate cancel path).
+#[tauri::command]
+pub fn dictate_cancel(app: AppHandle<tauri::Wry>) {
+    perform_dictate_cancel(&app);
+}
+
+/// The pill's render receipt: stage-level analog of `report_view`. One
+/// logged line per rendered pill stage is the e2e view-receipt chain for
+/// the pill states (ripcut-debug.log, `pill rendered: stage=…`).
+#[tauri::command]
+pub fn report_pill(app: AppHandle, stage: String) {
+    crate::diag::app_log(
+        &app,
+        &format!(
+            "pill rendered: stage={stage} app={}",
+            env!("CARGO_PKG_VERSION")
+        ),
+    );
 }
 
 fn perform_dictate_cancel(app: &AppHandle<tauri::Wry>) {
@@ -295,6 +340,7 @@ fn perform_dictate_cancel(app: &AppHandle<tauri::Wry>) {
         .cancel_take();
     log::info!("dictation take cancelled (discard gesture)");
     emit_dictation(app, "cancelled", None);
+    crate::pill::dismiss_on_stage(app, "cancelled");
 }
 
 pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[keyrouter::Action]) {

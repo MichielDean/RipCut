@@ -1,0 +1,4 @@
+[00:44:38.631] pill rendered: stage=idle app=1.14.2
+[00:44:38.678] view rendered: app=1.14.2 store=history items=0 selection=0 counter=0/0 searching=false query=""
+[00:44:39.682] dictation stage: error
+[00:44:39.701] pill rendered: stage=error app=1.14.2

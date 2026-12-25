@@ -46,7 +46,23 @@ struct CaptureFeed {
     started_at: Instant,
     first_buffer: Option<Duration>,
     failed: Option<String>,
+    /// Live-level tap: RMS of each buffer, throttled, forwarded to the
+    /// pill (see `LEVEL_PERIOD`). None when no listener was wired.
+    sink: Option<LevelSink>,
+    next_level_at: Instant,
+    level_skipped: u32,
 }
+
+/// How often the level tap fires, and the throttle window it implies. The
+/// pill renders ~30 levels per second; emitting every cpal buffer would
+/// flood the event channel from inside the audio callback.
+const LEVEL_PERIOD: Duration = Duration::from_millis(33);
+
+/// One RMS sample forwarded to the pill's waveform. Called at most ~30
+/// times a second, off no lock (the sink runs outside the feed mutex —
+/// `on_mono` takes the lock; the sink is invoked by the stream thread
+/// after it returns).
+pub type LevelSink = Box<dyn Fn(f32) + Send>;
 
 impl CaptureFeed {
     /// Callback-side feed: one mono PCM16 buffer. Subject to the silence
@@ -61,7 +77,45 @@ impl CaptureFeed {
         if self.first_buffer.is_none() {
             self.first_buffer = Some(self.started_at.elapsed());
         }
+        self.emit_level(mono);
     }
+
+    /// The level tap: RMS normalized to 0.0..1.0, delivered through the
+    /// sink at most once per LEVEL_PERIOD. Throttling decisions stay pure
+    /// and unit-tested via `level_due`.
+    fn emit_level(&mut self, buffer: &[i16]) {
+        if self.sink.is_none() {
+            return;
+        }
+        if !level_due(&mut self.next_level_at, Instant::now()) {
+            self.level_skipped += 1;
+            return;
+        }
+        let level = rms_level(buffer);
+        if let Some(sink) = self.sink.as_ref() {
+            sink(level);
+        }
+    }
+}
+
+/// Throttle gate for the level tap: true when at least LEVEL_PERIOD has
+/// passed since the previous send (or when nothing was sent yet).
+fn level_due(next: &mut Instant, now: Instant) -> bool {
+    if now < *next {
+        return false;
+    }
+    *next = now + LEVEL_PERIOD;
+    true
+}
+
+/// RMS of one mono buffer, normalized so a full-scale sine reads ~1.0.
+/// An empty buffer is silence.
+fn rms_level(buffer: &[i16]) -> f32 {
+    if buffer.is_empty() {
+        return 0.0;
+    }
+    let sum: f64 = buffer.iter().map(|&s| (s as f64) * (s as f64)).sum();
+    ((sum / buffer.len() as f64).sqrt() / 32767.0) as f32
 }
 
 /// Down-mixes interleaved samples of `channels` into one mono i16 sample
@@ -103,8 +157,9 @@ pub struct Recording {
 
 impl Recording {
     /// Starts capture on the system default input device, matching the
-    /// device's default sample format and rate.
-    pub fn start(generations: &Generation) -> Result<Self, String> {
+    /// device's default sample format and rate. `sink`, when present,
+    /// receives throttled RMS level samples for the pill's waveform.
+    pub fn start(generations: &Generation, sink: Option<LevelSink>) -> Result<Self, String> {
         let host = cpal::default_host();
         let device = host
             .default_input_device()
@@ -122,6 +177,9 @@ impl Recording {
             started_at: Instant::now(),
             first_buffer: None,
             failed: None,
+            sink,
+            next_level_at: Instant::now() + LEVEL_PERIOD,
+            level_skipped: 0,
         }));
         let stream = match config.sample_format() {
             SampleFormat::I16 => build_stream::<i16>(&device, stream_config, &feed, i16_convert)?,
@@ -269,6 +327,51 @@ mod tests {
     fn downmix_handles_odd_tail_gracefully() {
         // a dangling channel sample forms a one-sample frame
         assert_eq!(downmix(&[10i16, 20, 30], 2, i16_convert), vec![15, 30]);
+    }
+
+    #[test]
+    fn rms_level_spans_silence_to_full_scale() {
+        assert_eq!(rms_level(&[]), 0.0, "empty buffer is silence");
+        assert_eq!(rms_level(&[0, 0, 0]), 0.0);
+        // full-scale square wave: RMS == amplitude
+        let level = rms_level(&[32767i16; 16]);
+        assert!(
+            (level - 1.0).abs() < 0.001,
+            "full-scale reads ~1.0: {level}"
+        );
+        let half = rms_level(&[16383i16; 16]);
+        assert!((half - 0.5).abs() < 0.001, "half-scale reads ~0.5: {half}");
+    }
+
+    #[test]
+    fn level_tap_throttles_to_one_per_period() {
+        let start = Instant::now();
+        let mut next = start;
+        // two immediate calls: only the first fires; the second is inside
+        // the window
+        assert!(level_due(&mut next, start));
+        assert!(!level_due(&mut next, start + LEVEL_PERIOD / 2));
+        // past the window it fires again
+        assert!(level_due(&mut next, start + LEVEL_PERIOD * 2));
+    }
+
+    #[test]
+    fn feed_without_sink_emits_nothing() {
+        let gens = Generation::default();
+        let mut feed = CaptureFeed {
+            generation_token: gens.begin(),
+            generations: gens,
+            samples: Vec::new(),
+            gate: SilenceGate::default(),
+            started_at: Instant::now(),
+            first_buffer: None,
+            failed: None,
+            sink: None,
+            next_level_at: Instant::now(),
+            level_skipped: 0,
+        };
+        feed.on_mono(&[100i16; 64]); // must not panic, must not emit
+        assert!(feed.first_buffer.is_some());
     }
 
     #[test]

@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "dictation-pill",
+  "description": "The dictation pill webview may position its own outer window (drag persistence). Click-through toggling and showing stay Rust-side; the webview never toggles OS input.",
+  "windows": ["pill"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-outer-position",
+    "core:window:allow-start-dragging"
+  ]
+}
