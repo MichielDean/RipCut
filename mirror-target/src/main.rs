@@ -296,28 +296,15 @@ fn main() {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed =>
             {
-                // an unmodified keystroke carries text; a modifier-dressed
-                // V delivers text=None on all three platforms. Reading the
-                // text fact instead of the shared modifier flag removes the
-                // delivery-order dependence: the AX/cmd paste channel
-                // delivers its modifier state after the keystroke, and a
-                // stale shared chord flag dropped the paste arm (mac walk
-                // readbacks were empty while the app pasted the right item)
-                let modified = event.text.is_none();
                 if let Ok(mut sh) = shared_for_events.lock() {
                     match event.physical_key {
-                        KeyCode::KeyA if modified => sh.selected = true,
-                        KeyCode::KeyV if modified => sh.paste_arm_pending = true,
-                        KeyCode::KeyC if modified => sh.copy_requested = true,
-                        // reset/reset keys keep the chord gate: backspace and
-                        // enter carry text=None too, so the text-fact only
-                        // selects the modified letter paths (paste/select/copy)
+                        KeyCode::KeyA if sh.chord => sh.selected = true,
+                        KeyCode::KeyV if sh.chord => sh.paste_arm_pending = true,
+                        KeyCode::KeyC if sh.chord => sh.copy_requested = true,
                         KeyCode::Backspace if !sh.chord => sh.clear_or_pop(),
                         KeyCode::Delete if !sh.chord => sh.clear_or_pop(),
                         KeyCode::F2 => sh.clear_all(),
-                        KeyCode::Enter | KeyCode::NumpadEnter if !sh.chord => {
-                            sh.insert("\n")
-                        }
+                        KeyCode::Enter | KeyCode::NumpadEnter if !sh.chord => sh.insert("\n"),
                         _ => {}
                     }
                 }
