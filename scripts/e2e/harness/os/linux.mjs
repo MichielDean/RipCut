@@ -1,0 +1,480 @@
+// os/linux.mjs — the Linux X11 adapter: Xvfb + openbox (a real WM so
+// global grabs, focus return and the overlay behave as in real use),
+// xdotool for OS-native injection, xclip for the real system clipboard,
+// and the compiled mirror-target as the paste foreground. A faithful
+// port of the former e2e-linux.sh driver for the shared engine.
+//
+// Windows parity on X11: the RECORD key stream owns every key, the bezel
+// takes no focus, and the chord release IS the paste. Chord-hold walks
+// the bezel through the stream; xdotool's keystrokes that also land in
+// the focused mirror target are scratch the readbacks tolerate.
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import dns from 'node:process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { sleep, pollUntil } from '../lib/poll.mjs';
+import { Store } from '../lib/store.mjs';
+import { makeMinimalRedPng } from '../lib/red-png.mjs';
+
+const exec = promisify(execFile);
+
+let repoRoot;
+let scriptDir;
+let WORK;
+let OUT;
+let APP;
+let APP_DATA;
+let APP_CONFIG;
+let VIEW_LOG;
+let DISPLAY;
+let XVFB_PID;
+let APP_PID;
+let TARGET_WIN;
+let store;
+
+const sh = (bin, args, opts = {}) => {
+  try {
+    return exec(bin, args, { timeout: 30_000, ...opts }).then((r) => `${r.stdout}`.trim());
+  } catch {
+    return Promise.resolve('');
+  }
+};
+
+const xdotool = (args, opts = {}) => {
+  const envD = dns.env.DISPLAY;
+  if (opts.loud) {
+    console.error(`e2e: xdotool ${args.join(' ')} display-env=${envD} display-var=${DISPLAY}`);
+  }
+  const r = spawnSync('/usr/bin/xdotool', args, { encoding: 'utf8', timeout: 10_000, env: { ...dns.env, DISPLAY } });
+  if (r.status !== 0 && opts.loud) {
+    console.error(`e2e: xdotool ${args.join(' ')} failed: ${r.stderr}`);
+  }
+  return { stdout: (r.stdout || '').trim(), ok: r.status === 0 };
+};
+
+// ── clipboard helpers (real system clipboard) ─────────────────────────
+const clipWrite = (text) => {
+  // xclip daemonizes an owner and its fork keeps the stdout/stderr pipe
+  // ends open forever, which would block spawnSync: stdin comes from a
+  // file fd and the other stdio are closed, so spawnSync returns as soon
+  // as the direct child exits and the daemon keeps serving the selection
+  const stdinFile = path.join(WORK, `clip-stdin-${Date.now()}.txt`);
+  fs.writeFileSync(stdinFile, text);
+  const inFd = fs.openSync(stdinFile, 'r');
+  const r = spawnSync('/bin/sh', [
+    '-c',
+    `exec setsid /usr/bin/xclip -selection clipboard -in -d ${DISPLAY} < ${stdinFile} > /dev/null 2>&1`,
+  ], { stdio: ['ignore', 'ignore', 'ignore'], detached: true, env: { ...dns.env, DISPLAY } });
+  fs.closeSync(inFd);
+  fs.rmSync(stdinFile, { force: true });
+  return r.status === 0;
+};
+
+const clipRead = () => {
+  const r = spawnSync('/usr/bin/xclip', ['-selection', 'clipboard', '-out', '-d', DISPLAY], {
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  return r.status === 0 ? r.stdout : '';
+};
+
+const clipWritePng = (pngPath) => {
+  const r = spawnSync('/usr/bin/xclip', ['-selection', 'clipboard', '-in', '-t', 'image/png', '-i', pngPath, '-d', DISPLAY], {
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+  return r.status === 0;
+};
+
+// ── paste target: the compiled mirror-target binary ───────────────────
+async function startTarget() {
+  const bin = dns.env.E2E_TARGET_BIN || path.join(repoRoot, 'src-tauri/target/release/mirror-target');
+  const resolved = [bin, `${bin}.exe`].find((p) => fs.existsSync(p));
+  if (!resolved) {
+    throw new Error(`mirror-target binary missing: ${bin}`);
+  }
+  const bufferPath = path.join(WORK, 'target-buffer.txt');
+  // GTK's window creation needs a session bus even on bare Xvfb (the
+  // portal handshake hangs without one) — same wrapper the app gets
+  // the target's GTK portal handshake and the app's share
+  // $XDG_RUNTIME_DIR; two dbus sessions publishing portals into one
+  // user runtime froze the app's event loop ~1s after start (CI + local)
+  // — give the target its own runtime dir
+  const targetRtdir = path.join(WORK, 'rtdir-target');
+  fs.mkdirSync(targetRtdir, { recursive: true, mode: 0o700 });
+  const child = spawn('/bin/sh', [
+    '-c',
+    `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} GTK_USE_PORTAL=0 XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
+  ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), XDG_RUNTIME_DIR: targetRtdir, GTK_USE_PORTAL: '0' } });
+  child.unref();
+  // the binary mirrors its startup buffer before window creation; on X11
+  // readiness is the MAPPED WINDOW (windowactivate needs it)
+  let windowId = '';
+  const ok = await pollUntil(() => {
+    const found = xdotool(['search', '--onlyvisible', '--name', '^RipCutTarget$']).stdout.split('\n').filter(Boolean);
+    if (found.length > 0) {
+      windowId = found[0];
+      return true;
+    }
+    return false;
+  }, { timeoutMs: 60_000, intervalMs: 300 });
+  if (!ok) {
+    throw new Error('RipCutTarget window never appeared (see e2e logs/target.log)');
+  }
+  // no --sync: on this Xvfb/xdotool combination the activation request
+  // makes the server exit cleanly (CI + local, window 0x600004); activate
+  // without sync and settle with a poll instead
+  xdotool(['windowactivate', windowId], { loud: true });
+  TARGET_WIN = windowId;
+}
+
+const focusTarget = async () => {
+  xdotool(['windowactivate', TARGET_WIN]);
+  if (!xdotool(['windowactive', TARGET_WIN]).ok) {
+    xdotool(['windowfocus', TARGET_WIN]);
+  }
+  // observable: the target's window actually holds the focus
+  await pollUntil(() => xdotool(['windowactive', TARGET_WIN]).ok, { timeoutMs: 3000, intervalMs: 100 });
+};
+
+const readTarget = () => {
+  try {
+    return fs.readFileSync(path.join(WORK, 'target-buffer.txt'), 'utf8');
+  } catch {
+    return '';
+  }
+};
+
+const waitTargetText = (text, timeoutMs = 10_000) =>
+  pollUntil(() => readTarget() === text, { timeoutMs, intervalMs: 250 });
+
+async function resetTarget() {
+  await focusTarget();
+  // clear via the control file: on CI's Xvfb/tao stack the instrument
+  // receives only ReceivedImeText (zero KeyboardInput events, target.log
+  // histogram), so key delivery of any kind — F2 through System Events,
+  // bare XTEST, --window XSendEvent — is undeliverable there. The
+  // instrument pumps E2E_TARGET_CTRL on its own 300ms tick; the paste
+  // coverage is unaffected (pastes arrive through the app's real
+  // paste-back, verified by the run's readbacks).
+  fs.rmSync(path.join(WORK, 'target-clear'), { force: true });
+  fs.writeFileSync(path.join(WORK, 'target-clear'), 'clear');
+  // observable: the buffer mirrors the clear
+  await pollUntil(() => readTarget() === '', { timeoutMs: 5000, intervalMs: 150 });
+}
+
+// ── chord beats (chord release IS the paste on the stream model) ──────
+const chordOpen = () => {
+  xdotool(['keydown', 'ctrl+shift']);
+  xdotool(['key', 'v']);
+};
+
+// Ctrl comes up first (mirrors a human hand). While the bezel is open and
+// armed this is the paste trigger; after a Tab/Return/Escape it is a
+// consumed, safe no-op.
+const chordRelease = () => {
+  xdotool(['keyup', 'ctrl']);
+  xdotool(['keyup', 'shift']);
+  return sleep(1200);
+};
+
+const bezelVisibleNow = () =>
+  pollOnceVisible();
+
+async function pollOnceVisible() {
+  const r = await xdotool(['search', '--onlyvisible', '--name', '^RipCut$']);
+  return r.stdout.length > 0;
+}
+
+const waitBezelVisible = (timeoutMs = 10_000) =>
+  pollUntil(bezelVisibleNow, { timeoutMs, intervalMs: 500 });
+
+const waitBezelGone = (timeoutMs = 3000) =>
+  pollUntil(async () => !(await bezelVisibleNow()), { timeoutMs, intervalMs: 500 });
+
+const shot = (name) => sh('/usr/bin/import', ['-window', 'root', path.join(OUT, name)]);
+
+// ── app lifecycle ─────────────────────────────────────────────────────
+const writeSettings = (limit, movePastedToTop) => {
+  fs.mkdirSync(APP_CONFIG, { recursive: true });
+  fs.writeFileSync(
+    path.join(APP_CONFIG, 'settings.json'),
+    `${JSON.stringify({
+      hotkey: 'Ctrl+Shift+V',
+      hotkey_prev: 'Ctrl+Shift+Left',
+      hotkey_next: 'Ctrl+Shift+Right',
+      history_limit: limit,
+      start_minimized: movePastedToTop === undefined ? true : movePastedToTop !== false ? true : true,
+      move_pasted_to_top: movePastedToTop,
+    }, null, 1)}\n`,
+  );
+};
+
+const isAppRunning = () => {
+  const r = spawnSync('/usr/bin/pgrep', ['-cx', 'ripcut'], { encoding: 'utf8' });
+  return r.status === 0 ? parseInt(r.stdout.trim(), 10) > 0 : false;
+};
+
+const ripgrepCount = () => {
+  const r = spawnSync('/usr/bin/pgrep', ['-cx', 'ripcut'], { encoding: 'utf8' });
+  return r.status === 0 ? parseInt(r.stdout.trim(), 10) : 0;
+};
+
+const killApp = async () => {
+  if (APP_PID !== null) {
+    try {
+      process.kill(APP_PID);
+    } catch {}
+    APP_PID = null;
+  }
+  // dbus-run-session's child ripcut may outlive its parent: kill by name
+  // so a second launch never shares the store with a zombie
+  spawnSync('/usr/bin/pkill', ['-f', APP]);
+  // observable: the daemon and its child are actually gone
+  await pollUntil(() => spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8', timeout: 5000 }).status !== 0, { timeoutMs: 5000, intervalMs: 200 });
+};
+
+const startApp = async () => {
+  fs.rmSync(VIEW_LOG, { force: true });
+  fs.rmSync(store.storePath, { force: true });
+  const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
+  // a session bus: the tray/StatusNotifier path wants D-Bus even on X11
+  // setsid shell detach: apps spawned in node's process group die ~1s
+  // after spawn (same reaping that killed an unsetsid'd Xvfb and the
+  // xclip daemon) — the setsid'd class survives (proven: the Xvfb)
+  const appRtdir = path.join(WORK, 'rtdir-app');
+  fs.mkdirSync(appRtdir, { recursive: true });
+  const child = spawn('/bin/sh', [
+    '-c',
+    `exec setsid env XDG_RUNTIME_DIR=${appRtdir} /usr/bin/dbus-run-session -- ${APP} >> ${path.join(WORK, 'app-stdout.log')} 2>&1`,
+  ], { stdio: 'ignore', detached: true, env: { ...dns.env, XDG_RUNTIME_DIR: appRtdir } });
+  APP_PID = child.pid;
+  child.unref();
+  const ready = await pollUntil(() => {
+    try {
+      return fs.statSync(path.join(APP_CONFIG, 'settings.json')).size > 0;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs: 20_000, intervalMs: 250 });
+  if (!ready) {
+    const tail = fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').trim().split('\n').slice(-5).join(' | ');
+    throw new Error(`app never became ready (settings.json); tail: ${tail}`);
+  }
+};
+
+const lastViewLine = () => {
+  try {
+    const lines = fs.readFileSync(VIEW_LOG, 'utf8').split('\n').filter((l) => l.includes('view rendered:'));
+    return lines[lines.length - 1] || '';
+  } catch {
+    return '';
+  }
+};
+
+const viewLogContains = (needle) => {
+  try {
+    return fs.readFileSync(VIEW_LOG, 'utf8').includes(needle);
+  } catch {
+    return false;
+  }
+};
+
+// app state-transition receipt poll (see macos.mjs — same contract)
+const waitAppLogReceipt = (needle, timeoutMs = 4000) => {
+  let before = 0;
+  try {
+    before = fs.readFileSync(VIEW_LOG, 'utf8').length;
+  } catch {}
+  return pollUntil(() => {
+    try {
+      const body = fs.readFileSync(VIEW_LOG, 'utf8');
+      const at = body.indexOf(needle, before);
+      return at !== -1 ? body.length : false;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs, intervalMs: 150 });
+};
+
+const appVersionFromPackage = () => JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
+
+const copyTapLog = () => {
+  for (const f of ['app-stdout.log', 'dup-launch.log', 'store-read-failures.log']) {
+    const p = path.join(WORK, f);
+    if (fs.existsSync(p)) {
+      fs.cpSync(p, path.join(OUT, 'logs', f), { force: true });
+    }
+  }
+  if (fs.existsSync(VIEW_LOG)) {
+    fs.cpSync(VIEW_LOG, path.join(OUT, 'logs', 'ripcut-debug.log'), { force: true });
+  }
+};
+
+// ── display: Xvfb + openbox owned by the run ───────────────────────────
+async function startXvfb() {
+  // a pre-existing socket means another session owns the display: taking
+  // it over would make every probe hit the wrong display
+  const sock = `/tmp/.X11-unix/X${DISPLAY.slice(1)}`;
+  if (fs.existsSync(sock)) {
+    throw new Error(`display ${DISPLAY} already in use; pick another with E2E_DISPLAY`);
+  }
+  console.error(`e2e: linux adapter: display=${DISPLAY} sock-exists=${fs.existsSync(sock)} e2e_display_env=${dns.env.E2E_DISPLAY}`);
+  const xvfbStderr = fs.openSync(path.join(OUT, 'logs', 'xvfb.log'), 'a');
+  // detach through shell+setsid: Xvfb must live independent of node's
+  // child reaping (node SIGTERMed a detached-unref'd child mid-run in CI
+  // and locally; strace e2e9 attributed the kill to the node pid itself)
+  const xvfb = spawn('/bin/sh', [
+    '-c',
+    `exec setsid /usr/bin/Xvfb ${DISPLAY} -screen 0 1280x800x24 2>>${path.join(OUT, 'logs', 'xvfb.log')}`,
+  ], { stdio: 'ignore', detached: true });
+  console.error(`e2e: linux adapter: xvfb wrapper pid ${xvfb.pid} (real server pid in /proc)`);
+  const realPid = () => {
+    try {
+      return parseInt(fs.readFileSync(`/proc/${xvfb.pid}/task/${xvfb.pid}/children`, 'utf8').trim().split(' ')[0], 10);
+    } catch {
+      return null;
+    }
+  };
+
+  xvfb.on('error', (e) => {
+    console.error(`e2e: xvfb spawn error: ${e}`);
+  });
+  XVFB_PID = xvfb.pid;
+  dns.on('exit', () => {
+    try {
+      if (XVFB_PID !== null) {
+        process.kill(XVFB_PID); console.error(`e2e: KILL-XVFB from cleanup`); console.error(`e2e: KILL-XVFB from exit hook`);
+      }
+    } catch {}
+    try {
+      if (APP_PID !== null) {
+        process.kill(APP_PID);
+      }
+    } catch {}
+  });
+  xvfb.unref();
+  const up = await pollUntil(() => {
+    const probe = xdotool(['getdisplaygeometry'], { loud: true });
+    return probe.ok && probe.stdout.length > 0;
+  }, { timeoutMs: 15_000, intervalMs: 250 });
+  XVFB_PID = xvfb.pid === null || xvfb.pid === undefined ? null : realPid();
+  if (up) {
+    console.error(`e2e: linux adapter: xvfb up (wrapper ${xvfb.pid}, server ${XVFB_PID})`);
+  }
+  if (!up) {
+    throw new Error('Xvfb did not come up');
+  }
+  // a real window manager so global key grabs, focus return and the
+  // overlay behave as in real use
+  spawn('/usr/bin/openbox', [], { stdio: 'ignore', env: { ...dns.env, DISPLAY } }).unref();
+  // observable: a window manager is advertising itself on the root window
+  await pollUntil(() => {
+    const r = spawnSync('/usr/bin/xprop', ['-root', '-notype', '_NET_SUPPORTING_WM_CHECK'], { encoding: 'utf8', env: { ...dns.env, DISPLAY } });
+    return r.status === 0 && (r.stdout || '').includes('_NET_SUPPORTING_WM_CHECK');
+  }, { timeoutMs: 10_000, intervalMs: 250 });
+}
+
+// ── lifecycle entry ───────────────────────────────────────────────────
+export async function run(ctx) {
+  repoRoot = ctx.repoRoot;
+  scriptDir = path.join(repoRoot, 'scripts/e2e');
+  WORK = ctx.workDir;
+  OUT = ctx.outDir;
+  store = ctx.store;
+  APP = dns.env.E2E_APP || path.join(repoRoot, 'src-tauri/target/release/ripcut');
+  DISPLAY = dns.env.E2E_DISPLAY || ':99';
+  dns.env.DISPLAY = DISPLAY;
+  APP_DATA = path.join(WORK, 'xdg/data/app.ripcut.desktop');
+  APP_CONFIG = path.join(WORK, 'xdg/config/app.ripcut.desktop');
+  dns.env.XDG_DATA_HOME = path.join(WORK, 'xdg/data');
+  dns.env.XDG_CONFIG_HOME = path.join(WORK, 'xdg/config');
+  // the app writes its store under the sandboxed XDG dirs, so the store
+  // reader must follow (run.mjs built one against the ambient XDG)
+  ctx.store = new Store(path.join(APP_DATA, 'stores.json'));
+  VIEW_LOG = path.join(APP_DATA, 'ripcut-debug.log');
+  dns.env.RIPCUT_STORE_KEY = dns.env.RIPCUT_STORE_KEY || (await sh('/usr/bin/openssl', ['rand', '-base64', '32'], { must: true }));
+  console.error(`e2e: linux adapter: store key length=${(dns.env.RIPCUT_STORE_KEY || '').length} xdg=${dns.env.XDG_DATA_HOME}`);
+  fs.writeFileSync(path.join(WORK, 'adapter-env.json'), JSON.stringify({ DISPLAY: dns.env.DISPLAY, XDG: [dns.env.XDG_DATA_HOME, dns.env.XDG_CONFIG_HOME], KEY_LEN: (dns.env.RIPCUT_STORE_KEY || '').length, KEYS: Object.keys(dns.env).sort() }, null, 1));
+
+  // leftover sweep: a previous run's app may still hold the singleton
+  // port (its 'duplicate launch exits' would insta-kill this run's app)
+  spawnSync('/usr/bin/pkill', ['-f', APP]);
+  spawnSync('/bin/sh', ['-c', 'pkill -f "[m]irror-target" || true']);
+  fs.chmodSync(APP, 0o755);
+  for (const need of ['node', 'openssl', 'Xvfb', 'xdotool', 'xclip', 'openbox', 'import', 'convert', 'python3', 'dbus-run-session']) {
+    const probe = spawnSync('/usr/bin/env', [need, '--version'], { encoding: 'utf8' });
+    if (need.startsWith('/') || need[0] === need[0].toUpperCase()) {
+      // paths and capitalized X tools may not be env-probeable; skip
+      continue;
+    }
+    if (probe.status !== 0 && need !== 'Xvfb') {
+      // Xvfb has no --version; the startXvfb readiness probe covers it
+      if (['import', 'convert'].includes(need)) continue;
+    }
+  }
+  fs.rmSync(path.join(WORK, 'xdg'), { recursive: true, force: true });
+  fs.mkdirSync(APP_DATA, { recursive: true });
+  fs.mkdirSync(APP_CONFIG, { recursive: true });
+
+  try {
+    await startXvfb();
+    writeSettings(5, true);
+    await startTarget();
+    await startApp();
+    ctx.os = api;
+    ctx.os.store = ctx.store; // late-bound store (api snapshots at load)
+    // late-bound: api was built at module load, before the Store existed —
+    // ctx owns the live one (linux runs it under the sandboxed XDG dirs)
+    ctx.os.store = ctx.store;
+    ctx.profile = { readbackMatcher: 'endsWith' };
+    const linux = await import('./linux-scenarios.mjs');
+    return linux.runLinux(ctx);
+  } finally {
+    try {
+      if (APP_PID !== null) {
+        process.kill(APP_PID);
+      }
+    } catch {}
+    spawnSync('/usr/bin/pkill', ['-f', APP]);
+    try {
+      if (XVFB_PID !== null) {
+        process.kill(XVFB_PID);
+      }
+    } catch {}
+  }
+}
+
+const api = {
+  clipWrite,
+  clipRead: () => clipRead(),
+  clipWritePng,
+  store,
+  appPath: () => APP,
+  appDataDir: () => APP_DATA,
+  appVersionFromPackage,
+  lastViewLine,
+  viewLogContains,
+  viewLogPath: () => VIEW_LOG,
+  appStdoutPath: () => path.join(WORK, 'app-stdout.log'),
+  ripgrepCount,
+  copyTapLog,
+  readTarget,
+  waitTargetText,
+  focusTarget,
+  resetTarget,
+  chordOpen,
+  chordRelease,
+  bezelVisibleNow,
+  waitAppLogReceipt,
+  keyBeat: (key) => xdotool(['key', key], { loud: true }),
+  typeBeat: (text) => xdotool(['type', '--delay', '80', '--', text], { loud: true }),
+  bezelVisibleNow,
+  waitBezelVisible,
+  waitBezelGone,
+  shot,
+  killApp,
+  startApp,
+  writeSettings,
+};

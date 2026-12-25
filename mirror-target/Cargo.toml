@@ -1,0 +1,22 @@
+[package]
+name = "mirror-target"
+version = "0.1.0"
+default-run = "mirror-target"
+description = "E2e-only paste target for the RipCut test harness: a focused text window that mirrors its buffer to disk. Never ships in a release installer."
+edition = "2021"
+
+[dependencies]
+# tao 0.38 is the same windowing crate RipCut ships via tauri (verified
+# newest on crates.io 2026-12-24); arboard is the app's own clipboard crate.
+tao = "0.38"
+arboard = { version = "3", features = ["wayland-data-control"] }
+
+[target."cfg(target_os = \"macos\")".dependencies]
+# frontmost keeper on runner images: NSApp-level activation, not just
+# key-window. objc2 is required as a direct dep for MainThreadMarker.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", features = ["NSApplication", "NSWorkspace", "NSRunningApplication"] }
+
+[profile.release]
+opt-level = "s"
+strip = true

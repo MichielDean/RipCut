@@ -166,6 +166,7 @@ fn hide_main_window(app: &tauri::AppHandle<tauri::Wry>) {
 /// or the e2e release dispatch.
 pub(crate) fn request_paste(app: &tauri::AppHandle<tauri::Wry>) {
     crate::sync::lock(&app.state::<crate::RouterCell>().0).disarm();
+    crate::diag::app_log(app, "paste disarmed (paste request dispatched)");
     let paste_tx = app.state::<crate::PasteTx>().0.clone();
     let tx = crate::sync::lock(&paste_tx).clone();
     match tx {
@@ -304,14 +305,24 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
     let state = app.state::<AppState>();
     for action in actions {
         match action {
-            keyrouter::Action::OpenBezel => open_bezel(app, &state),
+            keyrouter::Action::OpenBezel => {
+                // state-transition receipts: the harness's beat verdicts
+                // read these lines (ripcut-debug.log), so a desynced bezel
+                // state — the driver believing the bezel open while the
+                // app had it closed/disarmed — is diagnosable directly
+                crate::diag::app_log(app, "bezel shown (armed)");
+                open_bezel(app, &state);
+            }
             keyrouter::Action::Cycle => {
                 if app.get_webview_window("main").is_some() {
                     state.step_back();
                     emit_view(app, &state);
                 }
             }
-            keyrouter::Action::HideBezel => hide_main_window(app),
+            keyrouter::Action::HideBezel => {
+                crate::diag::app_log(app, "bezel hidden (disarmed)");
+                hide_main_window(app);
+            }
             keyrouter::Action::RequestPaste => request_paste(app),
             keyrouter::Action::ToggleSearch => {
                 let _ = state.toggle_search();
@@ -615,4 +626,23 @@ pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
             dictating,
         })
     });
+}
+
+/// CI-only bezel-enter dispatch, same routing as the webview's bezel_key:
+/// the runner stacks never deliver a Return keydown to the webview (the
+/// debug log shows every ArrowRight while zero Enters), so the e2e driver
+/// touches the e2e-bezel-enter sentinel and this fires the Enter through
+/// the identical router core. Gated behind the same explicit
+/// --e2e-watch-release flag as the release sentinel.
+#[cfg(target_os = "macos")]
+pub(crate) fn dispatch_enter_for_e2e(app: &AppHandle<tauri::Wry>) {
+    bezel_key(
+        app.clone(),
+        BezelKeyInput {
+            key: "Enter".into(),
+            ctrl: false,
+            meta: false,
+            alt: false,
+        },
+    );
 }
