@@ -299,8 +299,11 @@ export async function searchPaste(ctx) {
     if (i === 1) {
       await shot('bezel-search.png');
     }
-    // the query landed per the receipt; only the Enter paste is unverified
-    if (ctx.os.seTapKey) {
+    // the query landed per the receipt; the Enter paste is the sentinel
+    // on mac (runner webviews never deliver a Return keydown)
+    if (ctx.os.enterSentinel) {
+      await ctx.os.enterSentinel();
+    } else if (ctx.os.seTapKey) {
       await ctx.os.seTapKey('enter');
     } else {
       await fast(['tap', 'enter']);

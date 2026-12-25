@@ -315,7 +315,9 @@ export async function startApp() {
   }
   fs.rmSync(path.join(WORK, 'app-stdout.log'), { force: true });
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
-  const child = spawn(APP, [], { stdio: ['ignore', fd, fd] });
+  // --e2e-watch-release arms the app's CI-only file sentinels (the release
+  // trigger and the bezel-enter dispatch; cfg'd for macOS in lib.rs)
+  const child = spawn(APP, ['--e2e-watch-release'], { stdio: ['ignore', fd, fd] });
   appPid = child.pid;
   child.unref();
 
@@ -416,6 +418,31 @@ export const ripgrepCount = () => {
 export const appDataDir = () => APP_DATA;
 export const viewLogPath = () => VIEW_LOG;
 export const appStdoutPath = () => path.join(WORK, 'app-stdout.log');
+
+// the bezel-Enter sentinel: the runner webviews never deliver a Return
+// keydown (every ArrowRight lands, zero Enters — the adapter log
+// histogram), so the touch fires the app's own bezel-enter dispatch and
+// the verdict eats the app's bezel_key receipt
+export const enterSentinel = async () => {
+  const before = await pollUntil(() => true, { timeoutMs: 1, intervalMs: 50 }).then(() => {
+    try {
+      return fs.readFileSync(VIEW_LOG, 'utf8').length;
+    } catch {
+      return 0;
+    }
+  });
+  fs.writeFileSync(path.join(APP_DATA, 'e2e-bezel-enter'), 'Enter');
+  return pollUntil(() => {
+    try {
+      const body = fs.readFileSync(VIEW_LOG, 'utf8');
+      return body.lastIndexOf('bezel_key received: key="Enter"') >= before
+        && body.lastIndexOf('bezel_key received: key="Enter"') !== -1;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs: 3000, intervalMs: 150 });
+};
+
 export const viewLogContains = (needle) => {
   try {
     return fs.readFileSync(VIEW_LOG, 'utf8').includes(needle);
@@ -501,7 +528,7 @@ const seChord = {
   // hit Command+Right etc., which is not the route)
   open: async () => fast(['chord', 'tap', 'v']),
   stepRight: async () => seTap('right'),
-  enter: async () => seTap('enter'),
+  enter: async () => (enterSentinel ? enterSentinel() : seTap('enter')),
   tab: async () => seTap('tab', 'command down'),
   digit: async (d) => seTap(String(d)),
   space: async () => seTap('space'),

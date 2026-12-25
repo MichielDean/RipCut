@@ -616,3 +616,22 @@ pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
         })
     });
 }
+
+/// CI-only bezel-enter dispatch, same routing as the webview's bezel_key:
+/// the runner stacks never deliver a Return keydown to the webview (the
+/// debug log shows every ArrowRight while zero Enters), so the e2e driver
+/// touches the e2e-bezel-enter sentinel and this fires the Enter through
+/// the identical router core. Gated behind the same explicit
+/// --e2e-watch-release flag as the release sentinel.
+#[cfg(target_os = "macos")]
+pub(crate) fn dispatch_enter_for_e2e(app: &AppHandle<tauri::Wry>) {
+    bezel_key(
+        app.clone(),
+        BezelKeyInput {
+            key: "Enter".into(),
+            ctrl: false,
+            meta: false,
+            alt: false,
+        },
+    );
+}
