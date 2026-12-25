@@ -12,10 +12,6 @@ on:
         description: "'false' on a docs-only PR: the job's steps skip so it completes as a fast success with its required check name"
         type: string
         default: ''
-      e2e_mode:
-        description: mac e2e gate (linux/windows always run the full chain)
-        type: string
-        default: core
       week:
         description: shared ISO week stamp for the apt cache keys (from pipeline's version job)
         type: string
@@ -57,28 +53,36 @@ jobs:
           restore-keys: apt-linux-e2e-
       - name: runtime deps (linux - display, injection, clipboard, window manager)
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
+        # python3-tk dropped with the Tk paste target: the compiled
+        # mirror-target binary ships in the e2e artifact
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=10
-          sudo apt-get install -y -qq -o Acquire::Retries=10 xvfb xclip xdotool openbox imagemagick python3-tk dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1 libasound2-dev
-          chmod +x src-tauri/target/release/ripcut
+          sudo apt-get install -y -qq -o Acquire::Retries=10 xvfb xclip xdotool openbox imagemagick dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1 libasound2-dev
+          chmod +x src-tauri/target/release/ripcut src-tauri/target/release/mirror-target
+      - name: harness lint + wiring check
+        if: inputs.heavy != 'false'
+        run: |
+          npm install --no-audit --no-fund --silent
+          npx --no-install eslint --max-warnings 0 scripts/e2e
+          node scripts/e2e/harness/check-links.mjs
       - name: run full-chain e2e (linux)
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         # linux always runs the full chain (the driver has no mode split)
-        run: scripts/e2e/e2e-linux.sh
+        run: node scripts/e2e/harness/run.mjs linux
       - name: run full-chain e2e (windows)
         if: inputs.heavy != 'false' && (runner.os == 'Windows')
         # windows always runs the full chain (the driver has no mode split)
-        shell: pwsh
-        run: scripts/e2e/e2e-windows.ps1
+        shell: bash
+        run: |
+          chmod +x src-tauri/target/release/ripcut.exe src-tauri/target/release/mirror-target.exe src-tauri/target/release/hookdaemon.exe 2>/dev/null || true
+          node scripts/e2e/harness/run.mjs windows
       - name: run full-chain e2e (macos)
-        # mac core keeps the synthetic-input-verifiable scenarios; the
-        # keyboard-stepping scenarios are dispatch-only (the tap cannot
-        # see synthetic events on virtualized runners)
+        # single tier: the complete chain on every OS
         if: inputs.heavy != 'false' && (runner.os == 'macOS')
-        env:
-          E2E_MODE: ${{ inputs.e2e_mode || 'core' }}
-        run: chmod +x src-tauri/target/release/ripcut src-tauri/target/release/hookdaemon && scripts/e2e/e2e-mac.sh
+        run: |
+          chmod +x src-tauri/target/release/ripcut src-tauri/target/release/hookdaemon src-tauri/target/release/mirror-target
+          node scripts/e2e/harness/run.mjs macos
       - name: capture screenshot gallery (linux)
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         run: xvfb-run -a --server-args="-screen 0 1280x720x24" ./src-tauri/target/release/ripcut --shots=shots

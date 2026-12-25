@@ -23,3 +23,7 @@ src-tauri/.warming
 e2e-out/
 __pycache__/
 e2e-out*/
+
+
+mirror-target/target/
+

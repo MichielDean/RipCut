@@ -309,16 +309,39 @@ fn e2e_watch_release(app: &tauri::App) {
         .app_config_dir()
         .ok()
         .map(|d| d.join("e2e-release"));
+    let enter_trigger = app
+        .path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("e2e-bezel-enter"));
     if let Some(trigger) = trigger {
         let _ = std::fs::remove_file(&trigger);
+        let _ = enter_trigger.as_ref().map(|p| std::fs::remove_file(p));
         std::thread::spawn(move || {
             loop {
                 if trigger.exists() {
                     let _ = std::fs::remove_file(&trigger);
                     diag::app_log(&app_handle, "e2e release dispatch");
                     crate::executor::request_paste(&app_handle);
-                } else {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
+                } else if let Some(p) = enter_trigger.as_ref() {
+                    if p.exists() {
+                        let _ = std::fs::remove_file(p);
+                        diag::app_log(&app_handle, "e2e bezel-enter dispatch");
+                        crate::executor::dispatch_enter_for_e2e(&app_handle);
+                        let v = app_handle.state::<crate::AppState>().view();
+                        diag::app_log(
+                            &app_handle,
+                            &format!(
+                                "e2e core snapshot: searching={} selection={} items={} query={:?}",
+                                v.searching,
+                                v.selection,
+                                v.items.len(),
+                                v.query
+                            ),
+                        );
+                    } else {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
                 }
             }
         });
