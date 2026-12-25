@@ -214,15 +214,18 @@ fn main() {
     }
     let ctrl_path = std::env::var("E2E_TARGET_CTRL").ok().filter(|p| !p.is_empty());
     // readiness observable: mirror the startup buffer before any window
-    // work, mirroring the Tk target's startup-mirror contract
+    // work, mirroring the Tk target's startup-mirror contract. The seed
+    // lives in the SAME Shared the pump thread reads — a separate instance
+    // would have the pump's first tick erase the buffer mirror (the
+    // win/mac readiness failure in run 51734077017).
+    let shared: Arc<Mutex<Shared>> = Arc::new(Mutex::new(Shared::default()));
     {
-        let mut s = Shared::default();
+        let mut s = shared.lock().expect("mirror-target: startup poison");
         s.text = "start".to_string();
         s.mirror(&out_path_string);
     }
     eprintln!("mirror-target: started, startup buffer mirrored");
 
-    let shared: Arc<Mutex<Shared>> = Arc::new(Mutex::new(Shared::default()));
     std::thread::Builder::new()
         .name("pump".into())
         .spawn({
