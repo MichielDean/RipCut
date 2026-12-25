@@ -433,3 +433,120 @@ body.win {
   color: #b3862c;
   font-weight: 700;
 }
+
+/* ── 7. dictation pill (dedicated window, ticket #197) ───────────── */
+/* The dictation pill's window: Windows (WebView2) and Linux without a
+   compositor render transparent windows black — the same fact the main
+   bezel carries — so the body paints a dark frame (the last rule in the
+   pill section at the bottom); macOS keeps it transparent. */
+body.pill {
+  background: transparent;
+}
+
+.pill-body {
+  position: absolute;
+  inset: 12px;           /* must match src-tauri/src/pill.rs PADDING_PX */
+  border-radius: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  user-select: none;
+  cursor: pointer;
+}
+
+.pill-idle {
+  background: #4b5563;
+  color: #f9fafb;
+}
+
+.pill-idle .pill-idle-mic,
+.pill-done .pill-done-check {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.pill-live {
+  background: #2563eb;
+  color: #eff6ff;
+  animation: pill-pulse 1.2s ease-in-out infinite;
+}
+
+.pill-transcribing,
+.pill-stopping {
+  background: #d97706;
+  animation: none;
+}
+
+.pill-done {
+  background: #059669;
+  color: #ecfdf5;
+  cursor: default;
+}
+
+.pill-error {
+  background: #b91c1c;
+  color: #fef2f2;
+}
+
+.pill-error .pill-error-text {
+  font-size: 12px;
+  text-align: center;
+  padding: 0 16px;
+  overflow-wrap: anywhere;
+}
+
+.pill-cancel {
+  border: none;
+  background: rgba(255, 255, 255, 0.25);
+  color: inherit;
+  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+  line-height: 20px;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+  flex: none;
+}
+
+.pill-cancel:hover {
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.pill-wave {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  flex: 1;
+}
+
+.pill-bar {
+  width: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.85);
+  min-height: 2px;
+}
+
+.pill-bar-live {
+  transform-origin: center;
+}
+
+@keyframes pill-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.04); }
+}
+
+/* The pill's window is opaque everywhere except macOS (see the first
+   comment in the section): a dark body keeps the pill readable inside
+   its solid frame. macOS keeps the transparent window: the body paints
+   only the pill itself and the frame edge stays invisible. The `mac`
+   class is set in main.tsx from the user agent. */
+body.pill {
+  background: #111827;
+}
+
+body.pill.mac {
+  background: transparent;
+}

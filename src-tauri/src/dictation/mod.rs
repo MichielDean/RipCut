@@ -86,14 +86,15 @@ impl DictationState {
     /// Starts a microphone take. Any take already in progress is
     /// superseded: its generation token goes stale, its callbacks stop
     /// feeding, and its audio is dropped (generation-token start safety,
-    /// spec #193).
-    pub fn start_take(&self) -> Result<u64, String> {
+    /// spec #193). `sink`, when present, receives throttled RMS level
+    /// samples for the pill's waveform.
+    pub fn start_take(&self, sink: Option<capture::LevelSink>) -> Result<u64, String> {
         let mut live = self.recording.lock().expect("dictation state poisoned");
         // dropping the previous Recording stops its stream
         if live.take().is_some() {
             log::info!("dictation: superseding an in-progress take");
         }
-        let recording = Recording::start(&self.generations)
+        let recording = Recording::start(&self.generations, sink)
             .map_err(|e| format!("dictation capture failed to start: {e}"))?;
         let token = recording.generation_token;
         *live = Some(recording);
@@ -201,7 +202,7 @@ pub fn dictate_start(state: State<'_, DictationState>) -> Result<(), String> {
     // endpoint is validated up front so a misconfigured trigger fails at
     // start, before the user speaks
     endpoint_from_env()?;
-    state.start_take().map(|_| ())
+    state.start_take(None).map(|_| ())
 }
 
 /// Dev/invoke trigger #2: stop capture, upload, and deliver the polished
@@ -458,7 +459,7 @@ mod tests {
         let state = DictationState::default();
         assert!(!state.is_recording());
         // without a device the start fails cleanly rather than hanging
-        let _ = state.start_take();
+        let _ = state.start_take(None);
         // recording state depends on device availability; the invariant is
         // stop always balances start
         let _ = state.recording.lock().unwrap().take();

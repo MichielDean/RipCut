@@ -36,11 +36,17 @@ vi.mock("@tauri-apps/api/window", () => ({
 // exported so tests can assert against the fake window methods
 export { windowMock };
 
-// label is "main" for the bezel and "settings" for the settings window;
+// label is "main" for the bezel, "settings", or "pill";
 // tests switch it with setWebviewLabel().
 let webviewLabel = "main";
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
-  getCurrentWebviewWindow: () => ({ label: webviewLabel }),
+  getCurrentWebviewWindow: () => ({
+    label: webviewLabel,
+    // the pill's drag path needs these; the settled position is what the
+    // remember_position contract test asserts against
+    startDragging: () => Promise.resolve(),
+    outerPosition: () => Promise.resolve({ x: 100, y: 200 }),
+  }),
 }));
 
 export function setWebviewLabel(label: string) {
