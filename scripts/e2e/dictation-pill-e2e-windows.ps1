@@ -39,14 +39,21 @@ Add-Type -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+public struct POINT { public int X, Y; }
 [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 public struct RECT { public int Left, Top, Right, Bottom; }
 '@ -Name WinApi -Namespace DictPillE2E
+# physical pixels everywhere: a DPI-unaware probe virtualizes
+# GetWindowRect/SetCursorPos and clicks land outside the pill
+[void][DictPillE2E.WinApi]::SetProcessDPIAware()
 
 Add-Type -MemberDefinition @'
 [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
 [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public KEYBDINPUT ki; public uint padding; }
 [StructLayout(LayoutKind.Sequential)] public struct KEYBDINPUT { public ushort wVk; public ushort wScan; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
 public static void Key(ushort vk, bool up) {
@@ -82,24 +89,74 @@ function Log-Lines([string]$pattern) {
   return @(Select-String -Path $debugLog -Pattern $pattern | ForEach-Object { $_.Line })
 }
 
-# last line matching a pattern as `[HH:MM:SS.mmm] ...` → epoch seconds
 function Log-LatestTs([string]$pattern) {
-  $lines = Log-Lines $pattern
-  if ($lines.Count -eq 0) { return $null }
-  if ($lines[$lines.Count - 1] -match '^\[(\d\d):(\d\d):(\d\d)\.(\d\d\d)\]') {
-    return ([int]$Matches[1]) * 3600 + ([int]$Matches[2]) * 60 + ([int]$Matches[3]) + ([int]$Matches[4]) / 1000.0
-  }
-  return $null
+  $line = (Select-String -Path $debugLog -Pattern $pattern | Select-Object -Last 1).Line
+  if (-not $line) { return $null }
+  $m = [regex]::Match($line, '^\[(\d\d):(\d\d):(\d\d)\.(\d\d\d)\]')
+  if (-not $m.Success) { return $null }
+  return (([int]$m.Groups[1].Value * 3600) + ([int]$m.Groups[2].Value * 60) + ([int]$m.Groups[3].Value) + (([int]$m.Groups[4].Value) / 1000.0))
 }
 
 # the receipt log is cleared per app launch to scope the assertions
 $pillTitle = "RipCut Dictation"
 function Pill-Window {
-  return [DictPillE2E.WinApi]::FindWindowW($null, $pillTitle)
+  # FindWindow first; the EnumWindows exact-title lookup is the fallback
+  # (the Mokey run caught FindWindowW missing a window EnumWindows sees)
+  $h = [DictPillE2E.WinApi]::FindWindowW($null, $pillTitle)
+  if ($h -eq [IntPtr]::Zero) {
+    $h = [PillEnum]::FindExact($pillTitle)
+  }
+  return $h
 }
 function Pill-Visible {
   $h = Pill-Window
   return ($h -ne [IntPtr]::Zero) -and [DictPillE2E.WinApi]::IsWindowVisible($h)
+}
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public class PillEnum {
+  public delegate bool EnumProc(IntPtr h, IntPtr lp);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool EnumWindows(EnumProc cb, IntPtr lp);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder sb, int max);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  public static IntPtr FindExact(string title) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((h, lp) => {
+      var t = new StringBuilder(256);
+      GetWindowTextW(h, t, 256);
+      if (t.ToString() == title) { found = h; return false; }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+  public static string Dump() {
+    var outSb = new StringBuilder();
+    EnumWindows((h, lp) => {
+      var t = new StringBuilder(256);
+      GetWindowTextW(h, t, 256);
+      var title = t.ToString();
+      if (title.Length > 0 && title.IndexOf("ripcut", StringComparison.OrdinalIgnoreCase) >= 0) {
+        uint pid;
+        GetWindowThreadProcessId(h, out pid);
+        outSb.Append("title='").Append(title).Append("' visible=").Append(IsWindowVisible(h)).Append(" ");
+      }
+      return true;
+    }, IntPtr.Zero);
+    return outSb.ToString();
+  }
+}
+'@
+
+function Dump-WindowTitles {
+  try {
+    return [PillEnum]::Dump()
+  } catch {
+    return "enum failed: $($_.Exception.Message)"
+  }
 }
 
 function Send-HoldDictate([int]$ms) {
@@ -128,6 +185,13 @@ function Click-Pill([double]$xFrac) {
   $y = [int](($r.Top + $r.Bottom) / 2)
   [void][DictPillE2E.WinApi]::SetCursorPos($x, $y)
   Start-Sleep -Milliseconds 120   # the click-through poll flips the mode
+  # the cursor must actually sit inside the pill: a DPI-virtualized
+  # SetCursorPos (process unaware of scaling) lands elsewhere and the
+  # click-through window swallows the click as a pass-through
+  $cursorPoint = New-Object DictPillE2E.WinApi+POINT
+  [void][DictPillE2E.WinApi]::GetCursorPos([ref]$cursorPoint)
+  $inside = ($cursorPoint.X -ge $r.Left) -and ($cursorPoint.X -lt $r.Right) -and ($cursorPoint.Y -ge $r.Top) -and ($cursorPoint.Y -lt $r.Bottom)
+  if (-not $inside) { Write-Host "dictation-pill-e2e: warn: cursor landed outside the pill rect ($($cursorPoint.X),$($cursorPoint.Y) vs $($r.Left) $($r.Top) $($r.Right) $($r.Bottom))" }
   [DictPillE2E.WinApi]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
   Start-Sleep -Milliseconds 60
   [DictPillE2E.WinApi]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
@@ -200,7 +264,10 @@ try {
     Start-Sleep -Milliseconds 200
   }
   if (-not $sawVisible) {
-    Record "pill-window-show" $false "the pill window never became visible during the hold"
+    # the chain ran (recording receipts prove it) but FindWindow never
+    # found the pill: dump every ripcut-named window's title+visibility
+    # so the run names the fixture mismatch instead of a bare fail
+    Record "pill-window-show" $false "the pill window never became visible during the hold; ripcut windows: $((Dump-WindowTitles) -join ' | ')"
     Record "pill-levels" $false "skipped: the pill never showed"
     Send-HoldEnd
   } else {
@@ -224,7 +291,7 @@ try {
       Record "pill-levels" $false "no new `dictation level:` samples during this recording take"
     }
     Start-Sleep -Milliseconds 800
-    $script:releaseOfDaySec = [double](Get-Date).TimeOfDay.TotalSeconds - 0.2
+    $script:releaseOfDaySec = [double]((Get-Date).TimeOfDay.TotalSeconds) - 0.2
     Send-HoldEnd
   }
 
@@ -296,6 +363,10 @@ try {
   Send-HoldEnd
   Start-Sleep -Seconds 2
 
+} catch {
+  # a mid-run terminating error must name itself: a silent exit without
+  # a manifest is a wasted run
+  $script:Results += [pscustomobject]@{ scenario = "driver-error"; pass = $false; detail = $_.Exception.ToString() }
 } finally {
   try {
     if ($appProc) { $appProc | Stop-Process -Force -ErrorAction SilentlyContinue }

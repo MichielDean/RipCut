@@ -331,6 +331,14 @@ pub fn dismiss_pill(app: AppHandle<Wry>) {
     }
 }
 
+/// The pill's log seam for frontend gestures: one line per gesture the
+/// webview dispatches (clicks, drags), so the e2e drivers can tell "the
+/// webview got the click" from "the click never crossed the OS layer".
+#[tauri::command]
+pub fn pill_log(app: AppHandle, message: String) {
+    crate::diag::app_log(&app, &message);
+}
+
 /// Command target (lib.rs): the frontend reports its settled physical
 /// position after a drag so the next take restores it. The pill's center
 /// (not its drag corner) attributes the monitor, so a pill straddling a
@@ -461,6 +469,13 @@ fn spawn_click_through_poll(app: AppHandle<Wry>) {
                         Ok(()) => {
                             ignored_state.store(toggle_ignored, Ordering::Relaxed);
                             failure_count.store(0, Ordering::Relaxed);
+                            // one line per applied transition: the receipt
+                            // chain's ground truth for the driver's click
+                            // legs (click-through on/off)
+                            crate::diag::app_log(
+                                &toggle_app,
+                                &format!("pill input mode: ignored={toggle_ignored}"),
+                            );
                         }
                         // Wayland and uncooperative compositors: retry
                         // quietly on later ticks (a transient hiccup must

@@ -115,8 +115,10 @@ export default function Pill() {
       return;
     }
     if (stage === "recording") {
+      fire(commands.pillLog, { message: "pill gesture: stop click" });
       fire(commands.dictateStop);
     } else {
+      fire(commands.pillLog, { message: "pill gesture: dismiss click" });
       fire(commands.dismissPill);
     }
   };
@@ -129,8 +131,10 @@ export default function Pill() {
     e.stopPropagation();
     e.preventDefault();
     if (stage === "recording") {
+      fire(commands.pillLog, { message: "pill gesture: cancel x" });
       fire(commands.dictateCancel);
     } else {
+      fire(commands.pillLog, { message: "pill gesture: dismiss x" });
       fire(commands.dismissPill);
     }
   };

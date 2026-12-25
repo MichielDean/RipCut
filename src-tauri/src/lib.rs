@@ -842,6 +842,7 @@ pub fn run() {
             executor::dictate_cancel,
             executor::report_pill,
             pill::dismiss_pill,
+            pill::pill_log,
             pill::remember_position,
             updates::check_update,
             updates::install_update,

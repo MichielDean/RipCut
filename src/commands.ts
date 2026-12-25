@@ -23,6 +23,10 @@ export const commands = {
   installUpdate: "install_update",
   getAutostart: "get_autostart",
   setAutostart: "set_autostart",
+  // Pill gesture receipts: one line per dispatched gesture, so the e2e
+  // drivers can tell "the webview got the click" from "the click never
+  // crossed the OS layer".
+  pillLog: "pill_log",
   // Dictation pill (ticket #197): stop/cancel route the same paths the
   // hotkey uses (executor.rs); report_pill is the pill's render receipt,
   // remember_position persists the drag destination.
