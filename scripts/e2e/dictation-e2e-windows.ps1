@@ -275,6 +275,12 @@ public static void Key(ushort vk, bool up) {
   # room: a silent room gate-discards, sound delivers — either proves the
   # chord press/release drove capture, asserted on the log + state).
   Send-HoldDictate 2600
+  # reactive: the stop path runs async — poll for the paste / slot /
+  # discard log instead of checking once
+  $routed = Wait-Until {
+    ((Target-Appended $targetLen).Length -gt 0) -or (Test-Path $dictations) -or
+      (Log-Contains "dictation take discarded" $hotkeyLog)
+  } 45
   $slotUpdated = (Test-Path $dictations)
   $appended = (Target-Appended $targetLen)
   $discarded = Log-Contains "dictation take discarded" $hotkeyLog
@@ -294,8 +300,7 @@ public static void Key(ushort vk, bool up) {
   Start-Sleep -Milliseconds 400
   [DictE2E2.Keys2]::Key($VK_D, $true); [DictE2E2.Keys2]::Key($VK_ALT, $true); [DictE2E2.Keys2]::Key($VK_CTRL, $true)
   Start-Sleep -Milliseconds 400
-  $cancelled = $false
-  Wait-Until { Log-Contains "dictation take cancelled (discard gesture)" $hotkeyLog } 12 | Out-Null
+  Wait-Until { Log-Contains "dictation take cancelled (discard gesture)" $hotkeyLog } 15 | Out-Null
   $cancelled = Log-Contains "dictation take cancelled (discard gesture)" $hotkeyLog
   $noPaste = -not (Wait-Until { (Target-Appended $cancelLen).Length -gt 0 } 10)
   if ($cancelled -and $noPaste) {
