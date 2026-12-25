@@ -92,7 +92,7 @@ describe("the pill view", () => {
     await renderPill();
     emitState("recording");
     fireEvent.click(screen.getByTestId("pill-live"));
-    expect(mockedInvoke.mock.calls).toContainEqual(["dictate_stop", undefined]);
+    expect(mockedInvoke.mock.calls).toContainEqual(["dictate_pill_stop", undefined]);
   });
 
   it("renders the error state with the backend's message in its title", async () => {
@@ -142,7 +142,7 @@ describe("the pill view", () => {
     const body = screen.getByTestId("pill-live");
     // bare click: stop
     fireEvent.click(body);
-    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(true);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_pill_stop")).toBe(true);
   });
 
   it("the processing pill's body click dismisses (its take is gone; cancel would be a no-op)", async () => {
@@ -150,7 +150,7 @@ describe("the pill view", () => {
     emitState("stopping");
     fireEvent.click(screen.getByTestId("pill-live"));
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dismiss_pill")).toBe(true);
-    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(false);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_pill_stop")).toBe(false);
   });
 
   it("the error pill's ✕ dismisses itself (nothing live to cancel)", async () => {
@@ -175,7 +175,7 @@ describe("the pill view", () => {
       bubbles: true,
     });
     fireEvent.click(button, { bubbles: true });
-    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(false);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_pill_stop")).toBe(false);
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "remember_position")).toBe(false);
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_cancel")).toBe(true);
   });
@@ -187,7 +187,7 @@ describe("the pill view", () => {
     fireEvent.mouseDown(button, { bubbles: true });
     fireEvent.click(button);
     // only the cancel crossed: no drag session, no stop
-    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(false);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_pill_stop")).toBe(false);
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_cancel")).toBe(true);
   });
 
@@ -213,6 +213,6 @@ describe("the pill view", () => {
     fireEvent.pointerDown(body, { clientX: 10, clientY: 10, bubbles: true });
     fireEvent.pointerMove(body, { clientX: 600, clientY: 300, bubbles: true });
     fireEvent.click(body);
-    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_stop")).toBe(false);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_pill_stop")).toBe(false);
   });
 });

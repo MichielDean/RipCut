@@ -30,7 +30,7 @@ export const commands = {
   // Dictation pill (ticket #197): stop/cancel route the same paths the
   // hotkey uses (executor.rs); report_pill is the pill's render receipt,
   // remember_position persists the drag destination.
-  dictateStop: "dictate_stop",
+  dictateStop: "dictate_pill_stop",
   dictateCancel: "dictate_cancel",
   reportPill: "report_pill",
   rememberPillPosition: "remember_position",

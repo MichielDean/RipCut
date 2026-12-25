@@ -332,6 +332,14 @@ pub fn dictate_cancel(app: AppHandle<tauri::Wry>) {
     perform_dictate_cancel(&app);
 }
 
+/// The pill's click-to-stop: the lenient stop path with stage emits — the
+/// exact behavior of the hotkey's release, never the strict dev trigger
+/// (whose failures were invisible: an error without an event).
+#[tauri::command]
+pub fn dictate_pill_stop(app: AppHandle<tauri::Wry>) {
+    perform_dictate_stop(&app);
+}
+
 /// The pill's render receipt: stage-level analog of `report_view`. One
 /// logged line per rendered pill stage is the e2e view-receipt chain for
 /// the pill states (ripcut-debug.log, `pill rendered: stage=…`).

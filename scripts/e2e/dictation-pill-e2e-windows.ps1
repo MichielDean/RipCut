@@ -243,7 +243,9 @@ try {
   # 1 — idle receipt (the pill webview's first beat at load)
   $receipt = Log-Lines "pill rendered: stage=idle"
   if ($receipt.Count -gt 0) {
-    if ($receipt[$receipt.Count - 1] -match "app=([\d.]+)") { $version = $Matches[1] }
+    $lastIdle = $receipt[$receipt.Count - 1]
+    $mv = [regex]::Match($lastIdle, "app=([\d.]+)")
+    if ($mv.Success) { $version = $mv.Groups[1].Value }
     $exeVersion = (Get-Item $app).VersionInfo.ProductVersion
     if ($version -eq $exeVersion) {
       Record "pill-idle-receipt" $true "idle mic beat rendered at webview load (app=$version matches the binary)"
@@ -328,7 +330,7 @@ try {
     # tick to flip the pill interactive, so one click may arrive early
     $cancelledNow = $false
     for ($attempt = 0; $attempt -lt 4 -and -not $cancelledNow; $attempt++) {
-      $ok = Click-Pill 0.12
+      $ok = Click-Pill 0.08
       $cancelledNow = Wait-Until { (Log-Lines "pill rendered: stage=cancelled").Count -gt $cancelReceiptBefore } 3
     }
     if ($cancelledNow) {
