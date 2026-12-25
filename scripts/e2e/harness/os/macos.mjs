@@ -451,6 +451,26 @@ export const viewLogContains = (needle) => {
   }
 };
 
+// app state-transition receipts ('bezel shown (armed)', 'bezel hidden
+// (disarmed)', 'paste disarmed'): bounded poll for the line landing AFTER
+// the call position, so a beat's verdict reads the app's actual state
+// transition instead of the driver's belief
+export const waitAppLogReceipt = (needle, timeoutMs = 4000) => {
+  let before = 0;
+  try {
+    before = fs.readFileSync(VIEW_LOG, 'utf8').length;
+  } catch {}
+  return pollUntil(() => {
+    try {
+      const body = fs.readFileSync(VIEW_LOG, 'utf8');
+      const at = body.indexOf(needle, before);
+      return at !== -1 ? body.length : false;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs, intervalMs: 150 });
+};
+
 export const copyTapLog = () => {
   const tapLog = path.join(APP_DATA, 'ripcut-tap.log');
   if (fs.existsSync(tapLog)) {
@@ -560,6 +580,7 @@ const api = {
   clipWritePng,
   bezelVisible,
   bezelVisibleNow: bezelVisible,
+  waitAppLogReceipt,
   bezelWindowNames,
   waitBezelVisible,
   waitBezelGone,

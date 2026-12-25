@@ -281,6 +281,23 @@ const viewLogContains = (needle) => {
   }
 };
 
+// app state-transition receipt poll (see macos.mjs — same contract)
+const waitAppLogReceipt = (needle, timeoutMs = 4000) => {
+  let before = 0;
+  try {
+    before = fs.readFileSync(VIEW_LOG, 'utf8').length;
+  } catch {}
+  return pollUntil(() => {
+    try {
+      const body = fs.readFileSync(VIEW_LOG, 'utf8');
+      const at = body.indexOf(needle, before);
+      return at !== -1 ? body.length : false;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs, intervalMs: 150 });
+};
+
 const appVersionFromPackage = () => JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
 
 const copyTapLog = () => {
@@ -450,6 +467,7 @@ const api = {
   chordOpen,
   chordRelease,
   bezelVisibleNow,
+  waitAppLogReceipt,
   keyBeat: (key) => xdotool(['key', key], { loud: true }),
   typeBeat: (text) => xdotool(['type', '--delay', '80', '--', text], { loud: true }),
   bezelVisibleNow,
