@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# pr-watch.sh — wait for a GitHub PR to merge, driving past the three
+# ways a bare "poll until merged" loop stalls (see SKILL.md).
+#
+# Usage: pr-watch.sh <pr-number> [max-minutes] [flake-reruns]
+# Exit codes: 0 merged, 1 hard CI failure, 2 flake rerun budget
+# exhausted, 3 unresolvable merge block, 4 time budget exhausted,
+# 5 PR closed/rejected.
+set -u
+
+PR="${1:?usage: pr-watch.sh <pr-number> [max-minutes] [flake-reruns]}"
+MAX_MIN="${2:-30}"
+RERUNS="${3:-2}"
+REPO_URL="$(git -C "$(pwd)" remote get-url origin 2>/dev/null || true)"
+REPO="${REPO_URL:-https://github.com/MichielDean/RipCut}"
+REPO="${REPO#https://github.com/}"; REPO="${REPO%.git}"
+DEADLINE=$(( $(date +%s) + MAX_MIN * 60 ))
+
+gh_pr() { gh "$@" --repo "$REPO"; }
+say() { echo "-- pr-watch: $*"; }
+
+state() {
+  gh_pr pr view "$PR" --json state,mergedAt,mergeStateStatus \
+    -q '.state + "|" + (.mergedAt // "") + "|" + .mergeStateStatus' 2>/dev/null \
+    || echo "|?|?"
+}
+
+branch() { gh_pr pr view "$PR" --json headRefName -q .headRefName 2>/dev/null; }
+
+latest_run() {
+  local br; br="$(branch)"; [ -n "$br" ] || { echo "none / none / none"; return; }
+  gh run list --repo "$REPO" --branch "$br" --limit 1 \
+    --json databaseId,status,conclusion \
+    -q '.[0] | (.databaseId|tostring) + " / " + .status + " / " + (.conclusion // "-")' \
+    2>/dev/null | head -1 || echo "none / none / none"
+}
+
+# A failure is flake-shaped when its failing job's log ends in the
+# artifact-upload / runner post-cleanup class: the legs themselves
+# passed (the log tail is cleanup chatter, not leg failures). Those get
+# reruns; anything else is a hard failure.
+is_flake() {
+  local jid="$1"
+  gh run view --repo "$REPO" --job "$jid" --log-failed 2>/dev/null |
+    grep -qiE "upload-artifact|Post job cleanup|no artifact matches"
+}
+
+rerun_failed() {
+  say "rerunning failed jobs of run $1 (flake-shaped)"
+  gh run rerun --repo "$REPO" "$1" --failed 2>/dev/null
+}
+
+fix_conflict() {
+  local br; br="$(branch)"
+  case "$(echo "$S" | cut -d'|' -f3)" in
+    BEHIND) return 0 ;; # branch updates are the bot's job; merge proceeds
+  esac
+  say "branch DIRTY: merging origin/main into $br and pushing"
+  git fetch origin "$br" 2>/dev/null || return 1
+  git checkout -B "$br" "origin/$br" 2>/dev/null || return 1
+  if ! git merge origin/main --no-edit >/dev/null 2>&1; then
+    git merge --abort 2>/dev/null
+    say "merge conflicts: human decision needed"
+    return 1
+  fi
+  git push origin "$br" >/dev/null 2>&1 && say "main merged in; CI retriggered"
+}
+
+RETRIES_DONE=0
+S=""
+while :; do
+  [ "$(date +%s)" -ge "$DEADLINE" ] && { say "time budget exhausted ($MAX_MIN min)"; exit 4; }
+
+  S="$(state)"; STATE="${S%%|*}"; MERGED_TIME="$(echo "$S" | cut -d'|' -f2)"
+  if [ "$STATE" = "MERGED" ]; then
+    say "PR #$PR merged at $MERGED_TIME"
+    exit 0
+  fi
+  [ "$STATE" = "CLOSED" ] && { say "PR #$PR closed without merging"; exit 5; }
+
+  case "$(echo "$S" | cut -d'|' -f3)" in
+    DIRTY) fix_conflict ;;
+  esac
+
+  RUN="$(latest_run)"
+  RUN_ID="${RUN%% /*}"; RUN_STATUS="$(echo "$RUN" | cut -d'/' -f2 | tr -d ' ')"
+  RUN_CONCL="$(echo "$RUN" | cut -d'/' -f3 | tr -d ' ')"
+  if [ "$RUN_STATUS" = "completed" ]; then
+    case "$RUN_CONCL" in
+      success) say "branch run $RUN_ID passed; auto-merge should fire" ;;
+      failure)
+        FAILED_JOBS="$(gh run view --repo "$REPO" "$RUN_ID" --json jobs \
+          -q '.jobs[] | select(.conclusion=="failure") | [.databaseId, .name] | @tsv' 2>/dev/null | head -3)"
+        FLAKY=""
+        for jid in $(echo "$FAILED_JOBS" | cut -f1); do
+          is_flake "$jid" && FLAKY=yes && break
+        done
+        if [ -n "$FLAKY" ] && [ "$RETRIES_DONE" -lt "$RERUNS" ]; then
+          RETRIES_DONE=$((RETRIES_DONE + 1))
+          rerun_failed "$RUN_ID"
+          sleep 60
+          continue
+        fi
+        say "hard failure in run $RUN_ID (jobs: $(echo "$FAILED_JOBS" | cut -f2 | tr '\n' ' '); flake-reruns used: $RETRIES_DONE)"
+        exit 1
+        ;;
+      cancelled) say "run cancelled (branch churn): re-arming on the newest branch run" ;;
+    esac
+  fi
+  sleep 60
+done
