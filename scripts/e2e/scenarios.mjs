@@ -230,9 +230,9 @@ export async function walk(ctx) {
     ctx.record('walk-prev-paste', 'fail', 'store lacks a second text item to step to');
     return false;
   }
-  // one Right tap = exactly one step back (focused webview owns bezel
-  // keys); Enter pastes; release ends the chord — one invocation, as the
-  // bash driver did: fast chord tap right pause 0.4 tap enter pause 0.4 release
+  // state-verified on mac: open, re-issue Right until the receipt shows
+  // selection=1, then the bezel-enter sentinel pastes the verified
+  // selection; the chord-dressed Enter rides the runner's Return drop
   let ok = false;
   for (let i = 0; i < 3 && !ok; i += 1) {
     if (i > 0) {
@@ -241,7 +241,17 @@ export async function walk(ctx) {
       await waitBezelVisible(3000).catch(() => {});
     }
     await ctx.os.chordWarmup?.();
-  await fast(['chord', 'tap', 'right', 'pause', '0.4', 'tap', 'enter', 'pause', '0.4', 'release']);
+    if (ctx.os.enterSentinel) {
+      if (i > 0) {
+        await ctx.os.activateRipcut?.();
+      }
+      const stepped = await keyUntilReceipt(ctx, () => ctx.os.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
+      if (stepped) {
+        await ctx.os.enterSentinel();
+      }
+    } else {
+      await fast(['chord', 'tap', 'right', 'pause', '0.4', 'tap', 'enter', 'pause', '0.4', 'release']);
+    }
     ok = await readbackMatches(ctx, expected, 4000);
   }
   await shot('bezel-open.png');

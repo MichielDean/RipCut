@@ -321,6 +321,14 @@ fn e2e_watch_release(app: &tauri::App) {
                         let _ = std::fs::remove_file(p);
                         diag::app_log(&app_handle, "e2e bezel-enter dispatch");
                         crate::executor::dispatch_enter_for_e2e(&app_handle);
+                        let v = app_handle.state::<crate::AppState>().view();
+                        diag::app_log(
+                            &app_handle,
+                            &format!(
+                                "e2e core snapshot: searching={} selection={} items={} query={:?}",
+                                v.searching, v.selection, v.items, v.query
+                            ),
+                        );
                     } else {
                         std::thread::sleep(std::time::Duration::from_millis(100));
                     }
