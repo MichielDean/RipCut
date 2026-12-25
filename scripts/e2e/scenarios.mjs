@@ -114,11 +114,15 @@ export async function bezelOpen(ctx) {
     ctx.record('bezel-open', 'fail', 'target reset (focus/chord) failed');
     return false;
   }
-  // chord_hold: Cmd+Shift down and STAY DOWN (the driver decides how the
-  // chord ends later) — one cgevent invocation, `fast chord tap v`
-  await fast(['chord', 'tap', 'v']);
+  // the registered-hotkey chord occasionally fails to deliver (same-shape
+  // cancel chord passed in the identical run) — re-issue up to 3 times,
+  // reacting to bezel visibility per attempt
+  let ok = false;
+  for (let i = 0; i < 3 && !ok; i += 1) {
+    await fast(['chord', 'tap', 'v']);
+    ok = await waitBezelVisible(3000);
+  }
   await shot('bezel-open.png');
-  const ok = await waitBezelVisible();
   ctx.record('bezel-open', ok ? 'pass' : 'fail', ok
     ? 'a visible RipCut bezel window was confirmed after the chord (registered hotkey opened it)'
     : 'no visible RipCut bezel window after the chord (see ripcut-tap.log)', ['bezel-open.png']);

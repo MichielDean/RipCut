@@ -126,6 +126,12 @@ const SE_CODES = { esc: 53, tab: 48, enter: 36, left: 123, right: 124, space: 49
 const seKey = (expression) =>
   osascript('tell application "System Events" to set frontmost of (first application process whose name contains "ipcut") to true')
     .then(() => osascript(`tell application "System Events" to ${expression}`));
+
+// target-directed variant: "ipcut" matches RipCut itself, so keys aimed at
+// the mirror target must re-assert the target's own selector first
+const seTargetTap = (key) =>
+  osascript(`tell application "System Events" to set frontmost of (first process whose name contains "${targetSelector}") to true`)
+    .then(() => osascript(`tell application "System Events" to key code ${SE_CODES[key]}`));
 const seTap = (key, mods = '') => seKey(`key code ${SE_CODES[key]}${mods ? ` using {${mods}}` : ''}`);
 const seType = (text) => seKey(`keystroke "${text.replaceAll('"', '\\"')}"`);
 
@@ -216,7 +222,7 @@ export async function resetTarget() {
   // poll cycle, until the mirror shows empty
   let ok = await pollUntil(() => readTarget() === '', { timeoutMs: 1000, intervalMs: 100 });
   for (let i = 0; !ok && i < 64; i += 1) {
-    await seTap('backspace');
+    await seTargetTap('backspace');
     ok = await pollUntil(() => readTarget() === '', { timeoutMs: 400, intervalMs: 100 });
   }
   if (!ok) {
