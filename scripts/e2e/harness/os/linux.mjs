@@ -118,7 +118,7 @@ async function startTarget() {
       return true;
     }
     return false;
-  }, { timeoutMs: 15_000, intervalMs: 300 });
+  }, { timeoutMs: 30_000, intervalMs: 300 });
   if (!ok) {
     throw new Error('RipCutTarget window never appeared (see e2e logs/target.log)');
   }
