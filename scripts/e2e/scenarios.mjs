@@ -155,9 +155,11 @@ const ARM_WINDOW = { timeoutMs: 500, intervalMs: 120, attempts: 2 };
 async function pasteReceiptAfter(ctx, beforeOffset) {
   let offset = beforeOffset;
   const ok = await pollUntil(() => {
+    // 'paste write outcome' is log::info output — it lands in the app's
+    // stdout log on every OS, never in the debug log
     const body = (() => {
       try {
-        return fs.readFileSync(ctx.os.viewLogPath(), 'utf8');
+        return fs.readFileSync(ctx.os.appStdoutPath(), 'utf8');
       } catch {
         return '';
       }

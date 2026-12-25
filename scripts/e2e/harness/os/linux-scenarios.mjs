@@ -219,12 +219,15 @@ async function selfPasteGuard(ctx) {
     ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
     return;
   }
-  const lenB = store.length();
   for (const c of ['a', 'b', 'c', 'd']) {
     const text = `e2e-selfp-${c}`;
     clipWrite(text);
     await pollUntil(() => store.frontText() === text, { timeoutMs: 4000, intervalMs: 250 });
   }
+  // the length invariant is captured after seeding: leftover items with
+  // colliding names dedupe-move instead of appending, so a base taken
+  // earlier over-counts
+  const lenB = store.length();
   if (!(await pollUntil(() => store.frontText() === 'e2e-selfp-d', { timeoutMs: 5000, intervalMs: 250 }))) {
     ctx.record('self-paste-guard', 'fail', `setup: d never captured (front=${store.frontText()})`);
     return;
