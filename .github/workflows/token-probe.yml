@@ -34,9 +34,14 @@ jobs:
           echo "## extraheader config:"
           git config --show-origin --get-regexp -z 'extraheader' || echo "(none)"
           git config --show-origin --get-regexp 'AUTHORIZATION' || echo "(no auth)"
-          git config --name-only --get-regexp '^http\..*extraheader$' | git config --unset-file || true
-          sed -i '/extraheader/d; /AUTHORIZATION/d' .git/config
-          echo "## after strip:"; git config --get-regexp 'extraheader|AUTHORIZATION' || echo "(none)"
+          while IFS= read -r line; do
+            key="${line%%=*}"; val="${line#*=}"
+            case "$val" in *git-credentials-*.config)
+              echo "removing include: $key = $val"
+              git config --local --unset-all "$key";;
+            esac
+          done < <(git config --local --list)
+          git config --local --get-regexp 'extraheader|credentials' || echo "(clean)"
           git config user.name ci-probe
           git config user.email ci-probe@users.noreply.github.com
           date -u +%s > .github/probe-marker
