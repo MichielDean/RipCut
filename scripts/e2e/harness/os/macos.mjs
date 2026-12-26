@@ -584,6 +584,8 @@ const api = {
   chord,
   chordWarmup,
   seChord,
+  stepRight: () => bezelKeySentinel('ArrowRight'),
+  tab: () => bezelKeySentinel('Tab'),
   seType: (text) => seType(text),
   seTapKey: (key) => seTap(key),
   activateRipcut,
