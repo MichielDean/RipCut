@@ -335,7 +335,7 @@ export async function startApp() {
     throw new Error(`app never became ready (settings.json); tail: ${tail}`);
   }
 
-  await pollUntil(
+  const tapReady = await pollUntil(
     () => {
       try {
         return fs.statSync(tapLog).size > 0;
@@ -348,7 +348,42 @@ export async function startApp() {
     if (!ok) {
       console.error('e2e: warn: no tap log within 20s of settings ready (tap install unconfirmed)');
     }
+    return ok;
   });
+  // the file-sentinel watcher probe: an invalid key routes to bezel_key
+  // (receipt logged, then dropped by the key adapter) — proves the
+  // e2e-bezel-key watcher is alive before the scenarios depend on it
+  const watchProbe = await new Promise((resolve) => {
+    let before = 0;
+    try {
+      before = fs.readFileSync(VIEW_LOG, 'utf8').length;
+    } catch { /* fresh log */ }
+    try {
+      fs.writeFileSync(path.join(APP_DATA, 'e2e-bezel-key'), 'ZzzProbe');
+    } catch (err) {
+      resolve(`write failed: ${err.message}`);
+      return;
+    }
+    pollUntil(() => {
+      try {
+        return fs.readFileSync(VIEW_LOG, 'utf8').indexOf('bezel_key received: key="ZzzProbe"', before) !== -1;
+      } catch {
+        return false;
+      }
+    }, { timeoutMs: 5000, intervalMs: 200 }).then((ok) => {
+      if (ok) {
+        resolve('ok');
+        return;
+      }
+      const leftovers = fs.readdirSync(APP_DATA).filter((f) => f.startsWith('e2e-')).join(' ');
+      let stdoutTail = '';
+      try {
+        stdoutTail = fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').trim().split('\n').slice(-5).join(' | ');
+      } catch { }
+      resolve(`dead (file leftovers: ${leftovers || 'none'}; stdout tail: ${stdoutTail || 'none'})`);
+    });
+  });
+  console.error(`e2e: e2e-bezel-key watcher probe: ${watchProbe}`);
 }
 
 // ── pasteboard, windows, screenshots ───────────────────────────────────
