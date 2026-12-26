@@ -5,9 +5,11 @@
 # the pipeline every later main push would queue behind an unreviewed gate.
 # Here a gate only ever holds promote itself.
 # Flow: pipeline.yml builds and uploads the bundles-* artifacts, then this
-# workflow is dispatched when a release is wanted:
-#   gh workflow run promote --ref main -f tag=vX.Y.Z
-# then approve the environment gate with
+# workflow is dispatched when a release is wanted. The tag is the run's ref:
+# on the "Run workflow" page pick the vX tag in the ref dropdown, or
+# `gh workflow run promote --ref vX.Y.Z`. There is no tag text input; a
+# branch ref fails resolve with a named error, so only real tags promote.
+# Then approve the environment gate with
 #   .opencode/skills/ripcut-release/approve-promote.sh <promote-run-id>
 # Every fatal-but-unpromotable case (shipped tag, missing run, expired or
 # partial artifacts) fails in resolve, before the approval gate is
@@ -16,18 +18,13 @@ name: promote
 
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: release tag (vX) to promote
-        required: true
-        type: string
 
 permissions:
   contents: write
   actions: read
 
 concurrency:
-  group: promote-v2-${{ inputs.tag }}
+  group: promote-v2-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -42,9 +39,12 @@ jobs:
       - id: find
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
+          # the run's ref must be a v* tag: a branch ref (or anything
+          # that is not a release tag) promotes nothing
+          case "$TAG" in v[0-9]*) ;; *) echo "error: $TAG is not a release tag — pick a vX tag in the ref dropdown"; exit 1;; esac
           # git/ref/tags returns the tag *object* for annotated tags, which
           # is a different sha from the commit; the commits endpoint
           # dereferences the whole chain, landing on the commit
@@ -78,6 +78,6 @@ jobs:
     needs: [resolve]
     uses: ./.github/workflows/release.yml
     with:
-      tag: ${{ inputs.tag }}
+      tag: ${{ github.ref_name }}
       run_id: ${{ needs.resolve.outputs.run_id }}
     secrets: inherit
