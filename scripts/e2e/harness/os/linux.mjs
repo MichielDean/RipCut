@@ -111,7 +111,9 @@ async function startTarget() {
   let windowId = '';
   for (let take = 1; !windowId && take <= 2; take += 1) {
     if (take > 1) {
-      spawnSync('/bin/sh', ['-c', 'pkill -f "[m]irror-target" || true'], { stdio: 'ignore' });
+      // scoped by path: a bare name sweep kills every mirror-target on
+      // a shared box (two gate sessions trample each other's targets)
+      spawnSync('/usr/bin/pkill', ['-f', bin], { stdio: 'ignore' });
       console.error('e2e: mirror-target window never mapped; respawning the target');
     }
     const child = spawn('/bin/sh', [
@@ -651,7 +653,7 @@ export async function run(ctx) {
   // leftover sweep: a previous run's app may still hold the singleton
   // port (its 'duplicate launch exits' would insta-kill this run's app)
   spawnSync('/usr/bin/pkill', ['-f', APP]);
-  spawnSync('/bin/sh', ['-c', 'pkill -f "[m]irror-target" || true']);
+  spawnSync('/usr/bin/pkill', ['-f', path.join(repoRoot, 'src-tauri/target/release/mirror-target')]);
   fs.chmodSync(APP, 0o755);
   for (const need of ['node', 'openssl', 'Xvfb', 'xdotool', 'xclip', 'openbox', 'import', 'convert', 'python3', 'dbus-run-session']) {
     const probe = spawnSync('/usr/bin/env', [need, '--version'], { encoding: 'utf8' });

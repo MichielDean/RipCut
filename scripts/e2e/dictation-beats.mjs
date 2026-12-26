@@ -425,59 +425,39 @@ export async function dictationBeats(ctx) {
       const head = slotHeadPath(os.dictationsPath?.() ?? path.join(os.appDataDir(), 'dictations.json'))?.text ?? '';
       const beatOk = (reply) => Boolean(reply && reply.ok);
       const down = await os.resendDown();
-      // the chord's r+shift leave immediately: holding the full chord is
-      // the bezel leg (the bezel opens over the paste address), and a
-      // Ctrl keyup landing between the app's delivery Ctrl press and the
-      // v click turned the paste into a typed literal 'v' (three identical
-      // failures) — so Ctrl stays held until the paste is observed, and
-      // only then releases
-      let releaseKeep = null;
-      let held;
-      if (os.resendReleaseKeepCtrl) {
-        releaseKeep = await os.resendReleaseKeepCtrl();
-        held = head
-          ? await pollUntil(
-              () => os.readTarget().slice(targetLen).includes(head),
-              { timeoutMs: 20_000, intervalMs: 300 },
-            )
-          : false;
-      }
+      // release the whole chord immediately: a delivery whose enigo paste
+      // races a harness keyup types a literal v (three identical CI
+      // failures), and the app's paste now clears stale modifiers itself
+      // (platform.rs enigo_paste), so nothing the harness holds can
+      // corrupt it — and a chord held over the paste is the bezel leg
+      // (run 52014368371)
       const up = await os.resendUp();
       if (!beatOk(down) || !beatOk(up)) {
         // a beat-server rejection (SendInput retry exhaustion) is its own
         // verdict — the press never existed; a missing reply shape is as
         // loud, so no access ever rides on an undefined envelope
-        record('dictation-resend', 'fail', `the chord beats were rejected: down=${JSON.stringify(down)} up=${JSON.stringify(up)} keep=${JSON.stringify(releaseKeep)}`);
+        record('dictation-resend', 'fail', `the chord beats were rejected: down=${JSON.stringify(down)} up=${JSON.stringify(up)}`);
       } else if (!head) {
         // an empty head would make the below includes('') assert vacuous —
         // the leg must fail honestly when there is nothing in the store
         record('dictation-resend', 'fail', 'the slot head is empty: no take recorded, nothing to re-paste');
       } else {
-        // the held poll runs while only Ctrl is down; the paste can land
-        // just after the release (attempt-3 run 52017566365: the resent
-        // text in the final read, missed by a 300 ms poll tick) — the
-        // released-chord watch keeps polling through it
-        // the paste lands ~150 ms after the dispatch, and a surface that
-        // maps in that window takes X focus with it (the pill error
-        // surface: run 52021549033 — the app logged outcome Ok and
-        // paste-back sent while the target buffer never grew) — the
-        // held poll ticks re-assert the paste address up to the paste
-        // itself, and a miss names the window that held focus
-        const resent = (held ?? await pollUntil(
+        // the paste can land on either side of the release; the poll
+        // re-asserts the paste address on every tick (a surface that maps
+        // mid-window takes X focus with it — the pill error surface, run
+        // 52021549033: the app logged outcome Ok and paste-back sent
+        // while the target buffer never grew) and a miss names the
+        // window that held focus
+        const resent = await pollUntil(
           async () => {
-            if (os.focusTarget) await os.focusTarget();
-            const t = os.readTarget();
-            return t.slice(targetLen).includes(head);
+            await (os.requireTarget ?? os.focusTarget)?.();
+            return os.readTarget().slice(targetLen).includes(head);
           },
           { timeoutMs: 20_000, intervalMs: 300 },
-        )) || await pollUntil(
-          () => os.readTarget().slice(targetLen).includes(head),
-          { timeoutMs: 5_000, intervalMs: 250 },
         );
-        const targetLengthNow = os.readTarget().length;
         record('dictation-resend', verdict(resent), resent
           ? `the resend chord re-pasted the slot head into the focused mirror target (head '${head.slice(0, 40)}' delivered with zero capture; the head stays the head)`
-          : `the resend press pasted nothing (slot head '${head.slice(0, 60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase}, target tail '${os.readTarget().slice(-60)}', targetLen=${targetLengthNow} vs baseline ${targetLen}, held=${held}, focus='${os.activeWindowName?.() ?? 'n/a'}')`);
+          : `the resend press pasted nothing (slot head '${head.slice(0, 60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase}, target tail '${os.readTarget().slice(-60)}', focus='${os.activeWindowName?.() ?? 'n/a'}')`);
       }
     }
   } finally {

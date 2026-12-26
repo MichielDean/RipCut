@@ -776,12 +776,16 @@ async function roundTripBeats(ctx, beats) {
     }
   }
   await readbackMatches(ctx, expected, 12_000);
-  const got = readTarget();
   // the paste writes the pasteboard before the target delivery arrives:
-  // poll the pasteboard instead of trusting one read
+  // poll the pasteboard instead of trusting one read; the target reads
+  // through the profile matcher (mac endsWith — the mirror's own paste
+  // arm may have inserted the seeded clipboard into the buffer ahead of
+  // this delivery: run 52022729771's got 'marker+alpha' with receipt
+  // proof the app pasted alpha only)
   await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 4000, intervalMs: 400 });
   const clip = String(await clipRead());
-  const ok = got === expected && clip === expected;
+  const got = readTarget();
+  const ok = compareReadback(ctx, got, expected) && clip === expected;
   ctx.record('paste-back-roundtrip', ok ? 'pass' : 'fail', ok
     ? `bezel item '${expected}' written to the pasteboard and pasted into the target`
     : `pasteboard '${clip.slice(0, 60)}' / target '${got.slice(0, 60)}', wanted '${expected}'`);
