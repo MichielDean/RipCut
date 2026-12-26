@@ -88,6 +88,9 @@ fix_conflict() {
 }
 
 RETRIES_DONE=0
+AM_REARM=0
+BLOCKED_HITS=0
+LAST_GREEN=""
 S=""
 while :; do
   [ "$(date +%s)" -ge "$DEADLINE" ] && { say "time budget exhausted ($MAX_MIN min); latest: ${RUN:-unpolled}"; exit 4; }
@@ -108,7 +111,33 @@ while :; do
   RUN_CONCL="$(echo "$RUN" | cut -d'/' -f3 | tr -d ' ')"
   if [ "$RUN_STATUS" = "completed" ]; then
     case "$RUN_CONCL" in
-      success) say "branch run $RUN_ID passed; auto-merge should fire" ;;
+      success)
+        [ "$RUN_ID" = "$LAST_GREEN" ] || say "branch run $RUN_ID passed"
+        LAST_GREEN="$RUN_ID"
+        MS="$(echo "$S" | cut -d'|' -f3)"
+        # GitHub clears auto-merge whenever the head moves, and the branch
+        # bot's update step can skip its run — an armed-but-BEHIND PR sits
+        # unmerged forever unless the watch re-arms and unblocks it. All
+        # attempts are bounded; a stubborn BLOCKED is a human decision.
+        case "$MS" in
+          BEHIND|BLOCKED)
+            if [ "$(gh_pr pr view "$PR" --json autoMergeRequest -q 'if .autoMergeRequest then "yes" else "no" end' 2>/dev/null)" != "yes" ]; then
+              gh_pr pr merge "$PR" --squash --auto >/dev/null 2>&1 \
+                && say "auto-merge re-armed (mergeState=$MS)"
+            fi
+            if [ "$MS" = "BLOCKED" ] && [ "$(gh_pr pr view "$PR" --json autoMergeRequest -q 'if .autoMergeRequest then "yes" else "no" end' 2>/dev/null)" != "yes" ]; then
+              BLOCKED_HITS=$((BLOCKED_HITS + 1))
+              if [ "$BLOCKED_HITS" -ge 3 ]; then
+                say "all checks green but merge stays BLOCKED and auto-merge cannot arm (approvals/branch rules): human decision"
+                exit 3
+              fi
+            fi
+            if [ "$MS" = "BEHIND" ] && [ "$AM_REARM" -lt 2 ]; then
+              AM_REARM=$((AM_REARM + 1))
+              gh_pr pr update-branch >/dev/null 2>&1 \
+                && say "branch updated (BEHIND with bot idle); watching new head"
+            fi ;;
+        esac ;;
       failure)
         FAILED_JOBS="$(gh run view --repo "$REPO" "$RUN_ID" --json jobs \
           -q '.jobs[] | select(.conclusion=="failure") | [.databaseId, .name] | @tsv' 2>/dev/null | head -3)"
