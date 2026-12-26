@@ -253,7 +253,10 @@ const startApp = async (extraArgs = []) => {
   // after spawn (same reaping that killed an unsetsid'd Xvfb and the
   // xclip daemon) — the setsid'd class survives (proven: the Xvfb)
   const appRtdir = path.join(WORK, 'rtdir-app');
-  fs.mkdirSync(appRtdir, { recursive: true });
+  // dbus refuses a runtime dir writable by others (040775 from a 002
+  // umask): the mode is explicit, the runner's umask stays irrelevant
+  fs.mkdirSync(appRtdir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(appRtdir, 0o700); // a leftover dir keeps its old mode
   // the proven-good spawn chain (runner runs green 2026-12-25 11:09):
   // a shell that appends stdout/stderr itself; dev args (--dictate-dev)
   // are adapter-built paths in the run's work dir, so the join is safe
@@ -618,6 +621,8 @@ const api = {
   store,
   appPath: () => APP,
   appDataDir: () => APP_DATA,
+  // the app reads settings.json from the XDG CONFIG dir on linux
+  settingsPath: () => path.join(APP_CONFIG, 'settings.json'),
   appVersionFromPackage,
   lastViewLine,
   viewLogContains,

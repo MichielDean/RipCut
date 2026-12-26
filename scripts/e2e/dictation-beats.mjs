@@ -191,7 +191,7 @@ export async function dictationBeats(ctx) {
     const settingsServer = await startDictationServer({
       transcript: SETTINGS_TRANSCRIPT,
     });
-    const settingsPath = path.join(os.appDataDir(), 'settings.json');
+    const settingsPath = os.settingsPath?.() ?? path.join(os.appDataDir(), 'settings.json');
     const settings = (() => {
       try { return JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch { return {}; }
     })();
