@@ -413,10 +413,21 @@ export async function dictationBeats(ctx) {
       // holds focus at the beat
       await (os.requireTarget ?? os.focusTarget)();
       const targetLen = os.readTarget().length;
-      const down = await os.resendDown();
-      const up = await os.resendUp();
       const head = slotHeadPath(os.dictationsPath?.() ?? path.join(os.appDataDir(), 'dictations.json'))?.text ?? '';
       const beatOk = (reply) => Boolean(reply && reply.ok);
+      const down = await os.resendDown();
+      // the chord stays held until the paste is observed: the app
+      // dispatches the resend while the keys are still down and its
+      // delivery's enigo Ctrl press would race the harness's Ctrl keyup —
+      // a keyup landing between the press and the v click turns the paste
+      // into a typed literal 'v' (the identical failure on three runs)
+      const heldDelivery = head
+        ? await pollUntil(
+            () => os.readTarget().slice(targetLen).includes(head),
+            { timeoutMs: 20_000, intervalMs: 300 },
+          )
+        : false;
+      const up = await os.resendUp();
       if (!beatOk(down) || !beatOk(up)) {
         // a beat-server rejection (SendInput retry exhaustion) is its own
         // verdict — the press never existed; a missing reply shape is as
@@ -427,9 +438,9 @@ export async function dictationBeats(ctx) {
         // the leg must fail honestly when there is nothing in the store
         record('dictation-resend', 'fail', 'the slot head is empty: no take recorded, nothing to re-paste');
       } else {
-        const resent = await pollUntil(
+        const resent = heldDelivery || await pollUntil(
           () => os.readTarget().slice(targetLen).includes(head),
-          { timeoutMs: 20_000, intervalMs: 300 },
+          { timeoutMs: 3_000, intervalMs: 300 },
         );
         record('dictation-resend', verdict(resent), resent
           ? `the resend chord re-pasted the slot head into the focused mirror target (head '${head.slice(0, 40)}' delivered with zero capture; the head stays the head)`
