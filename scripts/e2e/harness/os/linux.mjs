@@ -542,25 +542,37 @@ export async function run(ctx) {
     // read "not available" for its whole life)
     clipWrite(`e2e-startup-seed-${dns.pid}`);
     await startApp();
-    // the first instance's capture poller can come up frozen (today's
-    // runner: it captured the seed once, then read nothing for the whole
-    // instance — every later instance captured immediately). Poll the
-    // store for the seed and restart once: instance 2 is the proven-good
-    // shape, and a second dead instance is a real failure worth failing
-    // the run on. ctx.store is the live sandboxed store — the module
-    // `store` binding is the stale pre-XDG snapshot (check-links scans
-    // flow modules for exactly this drop; the adapter owns the live one)
-    const seed = `e2e-readiness-${dns.pid}`;
-    clipWrite(seed);
-    const captured = await pollUntil(() => ctx.store.frontText() === seed, { timeoutMs: 15_000, intervalMs: 250 });
-    if (!captured) {
-      console.error('e2e: capture poller dead on the first instance; restarting once');
+    // the first instance's capture poller stalls on today's runners: it
+    // captured the boot seed once, then read nothing for the whole
+    // instance (owner changes went unseen), while every later instance
+    // captured immediately. The readiness check therefore proves the
+    // property the scenarios need — TWO successive seeds (an owner
+    // change) must both reach the store — and restarts once on a miss.
+    // A second dead instance is a real failure worth failing the run on.
+    const dead = async (front) => console.error(`e2e: capture poller stalled on the first instance (front='${front}'); restarting once`);
+    const seedA = `e2e-readiness-${dns.pid}`;
+    clipWrite(seedA);
+    let okA = await pollUntil(() => ctx.store.frontText() === seedA, { timeoutMs: 20_000, intervalMs: 300 });
+    if (!okA) {
+      dead(ctx.store.frontText());
       await killApp();
-      clipWrite(seed);
+      clipWrite(seedA);
       await startApp();
-      const retried = await pollUntil(() => ctx.store.frontText() === seed, { timeoutMs: 30_000, intervalMs: 300 });
-      if (!retried) {
-        throw new Error(`capture poller still dead after restart (front='${ctx.store.frontText()}')`);
+      okA = await pollUntil(() => ctx.store.frontText() === seedA, { timeoutMs: 30_000, intervalMs: 300 });
+      if (!okA) {
+        throw new Error(`capture poller dead after restart (front='${ctx.store.frontText()}')`);
+      }
+    }
+    clipWrite(`e2e-readiness2-${dns.pid}`);
+    let okB = await pollUntil(() => ctx.store.frontText() === `e2e-readiness2-${dns.pid}`, { timeoutMs: 20_000, intervalMs: 300 });
+    if (!okB) {
+      dead(ctx.store.frontText());
+      await killApp();
+      clipWrite(`e2e-readiness2-${dns.pid}`);
+      await startApp();
+      okB = await pollUntil(() => ctx.store.frontText() === `e2e-readiness2-${dns.pid}`, { timeoutMs: 30_000, intervalMs: 300 });
+      if (!okB) {
+        throw new Error(`capture poller owner-blind after restart (front='${ctx.store.frontText()}')`);
       }
     }
     ctx.os = api;
