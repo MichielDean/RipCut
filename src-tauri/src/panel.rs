@@ -25,17 +25,22 @@ pub const PANEL_TITLE: &str = "RipCut Dictation History";
 pub const PANEL_WIDTH: f64 = 460.0;
 pub const PANEL_HEIGHT: f64 = 620.0;
 
-/// Creates the panel webview, hidden. Built visible then hidden
-/// pre-event-loop: the same Linux GTK mapping fact the pill dodges
-/// (a hidden-built window never maps when later shown).
+/// Creates the panel webview, hidden. macOS/Linux build visible then hide
+/// pre-event-loop: a hidden-built window never maps when later shown there
+/// (the Linux GTK mapping fact the pill dodges too). Windows builds
+/// hidden at creation: a visible-then-hide build maps the window for a
+/// frame before the hide lands, flashing a small empty window at every
+/// app launch (the settings window proves hidden-built windows show
+/// fine on Windows).
 pub fn create(app: &AppHandle<Wry>) {
-    let window = match WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::default())
+    let builder = WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::default())
         .title(PANEL_TITLE)
         .inner_size(PANEL_WIDTH, PANEL_HEIGHT)
         .min_inner_size(380.0, 320.0)
-        .resizable(true)
-        .build()
-    {
+        .resizable(true);
+    #[cfg(target_os = "windows")]
+    let builder = builder.visible(false);
+    let window = match builder.build() {
         Ok(window) => window,
         Err(e) => {
             log::error!("panel window build failed: {e}");

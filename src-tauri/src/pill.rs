@@ -152,10 +152,11 @@ pub fn create(app: &AppHandle<Wry>) {
         .resizable(false)
         .always_on_top(true)
         .skip_taskbar(true)
-        // A hidden-built window never maps when later shown on Linux GTK
-        // (the same class of problem `configure_windows` dodges for the
-        // main window and shots.rs dodges for settings): create visible,
-        // hide before the event loop runs, and `show_for_take` behaves.
+        // macOS/Linux create visible and hide before the event loop runs
+        // (a hidden-built window never maps when later shown there, the
+        // GTK quirk `configure_windows` and shots.rs dodge too); Windows
+        // builds hidden so the launch never maps the pill at all, and
+        // `show_for_take` behaves either way.
         .shadow(false)
         .inner_size(PILL_WIDTH, PILL_HEIGHT)
         .focusable(false)
@@ -406,10 +407,12 @@ fn spawn_click_through_poll(app: AppHandle<Wry>) {
     let spawn = std::thread::Builder::new()
         .name("pill-clickthrough".into())
         .spawn(move || {
-            // The window's physical start is interactive (created visible,
-            // hidden pre-loop); tracking starts there so the first tick
-            // after a show applies the real state — including flipping to
-            // click-through when the cursor never came near the body.
+            // The window's physical start is interactive (macOS/Linux
+            // create visible, hidden pre-loop; Windows builds hidden —
+            // the initial state is interactive either way); tracking
+            // starts there so the first tick after a show applies the
+            // real state — including flipping to click-through when the
+            // cursor never came near the body.
             // Arc atomics: the applied state changes on the main loop
             // (inside the toggle closure), the tick reads it here.
             let ignored = Arc::new(AtomicBool::new(false));

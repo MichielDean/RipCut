@@ -1024,27 +1024,65 @@ mod tests {
     // tests pin the compiled-at-build-time JSON surface.
     #[test]
     fn windows_conf_builds_main_and_settings_hidden() {
+        let base: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.windows.conf.json")).unwrap();
         let windows = conf["app"]["windows"].as_array().unwrap();
+        let base_windows = base["app"]["windows"].as_array().unwrap();
         // The platform override replaces the whole app.windows array (the
-        // same merge rule tauri.macos.conf.json rides on), so both entries
-        // must be restated here in full.
+        // same merge rule tauri.macos.conf.json rides on), so each restated
+        // entry must match its base entry field-for-field except for the
+        // one intended change: visible flips true→false so the launch
+        // never maps the bezel before the first show.
         assert_eq!(
             windows.len(),
             2,
             "windows override must restate all windows"
         );
-        for (label, expected_visible) in [("main", false), ("settings", false)] {
-            let entry = windows.iter().find(|w| w["label"] == label).unwrap();
-            assert_eq!(
-                entry["visible"], expected_visible,
-                "{label} must build hidden on Windows"
+        assert_eq!(base_windows.len(), 2);
+        for entry in windows {
+            let label = entry["label"].as_str().unwrap();
+            let base_entry = base_windows
+                .iter()
+                .find(|w| w["label"] == label)
+                .unwrap_or_else(|| panic!("windows override entry {label} missing from base conf"));
+            // Compare every field on the merged view: the override may
+            // only differ in "visible".
+            let mut fields: Vec<String> = base_entry.as_object().unwrap().keys().cloned().collect();
+            fields.extend(
+                entry
+                    .as_object()
+                    .unwrap()
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>(),
             );
+            fields.sort();
+            fields.dedup();
+            for field in &fields {
+                let base_field = base_entry.get(field);
+                let entry_field = entry.get(field);
+                if field == "visible" && label == "main" {
+                    assert_eq!(
+                        *base_field.unwrap(),
+                        true,
+                        "base main should build visible (mac/Linux)"
+                    );
+                    assert_eq!(
+                        *entry_field.unwrap(),
+                        false,
+                        "main must build hidden on Windows"
+                    );
+                } else {
+                    assert_eq!(
+                        base_field, entry_field,
+                        "windows override changed {field} on {label} — the array merge is \
+                         wholesale replacement, so a difference here is a launch regression"
+                    );
+                }
+            }
         }
-        let main = windows.iter().find(|w| w["label"] == "main").unwrap();
-        assert_eq!(main["alwaysOnTop"], true, "bezel stays always-on-top");
-        assert_eq!(main["visible"], false, "main stays hidden-built");
     }
 
     #[test]
