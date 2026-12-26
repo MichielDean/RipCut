@@ -21,8 +21,8 @@ description: RipCut release procedure. Triggers on releasing, tagging, bumping v
    approval gate can never queue later pipeline runs): when the release is
    wanted, dispatch the promote workflow **on the tag ref** — Actions →
    promote → Run workflow → pick the tag in the ref dropdown, or
-   `gh workflow run promote --ref vX.Y.Z` (skip it to not release; tags
-   predating promote.yml dispatch on main with `-f tag=vX.Y.Z` instead).
+   `gh workflow run promote --ref vX.Y.Z` (skip it to not release; the
+   tag is the run's ref, there is no tag text input).
    When the promote run waits at the approval
    gate, approve and verify with
    `.opencode/skills/ripcut-release/approve-promote.sh <promote-run-id>`

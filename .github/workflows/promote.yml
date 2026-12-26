@@ -5,11 +5,10 @@
 # the pipeline every later main push would queue behind an unreviewed gate.
 # Here a gate only ever holds promote itself.
 # Flow: pipeline.yml builds and uploads the bundles-* artifacts, then this
-# workflow is dispatched when a release is wanted. The tag comes from the
-# run's ref: on the "Run workflow" page pick the vX tag in the ref dropdown,
-# or `gh workflow run promote --ref vX.Y.Z`. The explicit tag input is the
-# fallback for tags too old to carry this workflow file (dispatched on main
-# with -f tag=vX); resolve refuses tags that reference a branch instead.
+# workflow is dispatched when a release is wanted. The tag is the run's ref:
+# on the "Run workflow" page pick the vX tag in the ref dropdown, or
+# `gh workflow run promote --ref vX.Y.Z`. There is no tag text input; a
+# branch ref fails resolve with a named error, so only real tags promote.
 # Then approve the environment gate with
 #   .opencode/skills/ripcut-release/approve-promote.sh <promote-run-id>
 # Every fatal-but-unpromotable case (shipped tag, missing run, expired or
@@ -19,19 +18,13 @@ name: promote
 
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        # leave empty: the ref dropdown on the run page is the tag picker
-        description: release tag (vX) to promote (only for tags predating this workflow — dispatch on main with -f tag=vX)
-        required: false
-        type: string
 
 permissions:
   contents: write
   actions: read
 
 concurrency:
-  group: promote-v2-${{ inputs.tag || github.ref_name }}
+  group: promote-v2-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -46,12 +39,12 @@ jobs:
       - id: find
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
-          # the ref dropdown may carry a branch or the tag input may be
-          # left empty on a branch ref: only v* tags promote resolves on
-          case "$TAG" in v[0-9]*) ;; *) echo "error: $TAG is not a release tag — pick a vX tag in the ref dropdown, or pass -f tag=vX"; exit 1;; esac
+          # the run's ref must be a v* tag: a branch ref (or anything
+          # that is not a release tag) promotes nothing
+          case "$TAG" in v[0-9]*) ;; *) echo "error: $TAG is not a release tag — pick a vX tag in the ref dropdown"; exit 1;; esac
           # git/ref/tags returns the tag *object* for annotated tags, which
           # is a different sha from the commit; the commits endpoint
           # dereferences the whole chain, landing on the commit
@@ -85,6 +78,6 @@ jobs:
     needs: [resolve]
     uses: ./.github/workflows/release.yml
     with:
-      tag: ${{ inputs.tag || github.ref_name }}
+      tag: ${{ github.ref_name }}
       run_id: ${{ needs.resolve.outputs.run_id }}
     secrets: inherit
