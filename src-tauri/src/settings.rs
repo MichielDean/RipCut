@@ -355,7 +355,29 @@ impl Hotkey {
             };
         }
         let token = self.key.as_deref()?;
-        Some(Shortcut::new(Some(flags), hotkey_code(token)?))
+        if let Some(code) = hotkey_code(token) {
+            return Some(Shortcut::new(Some(flags), code));
+        }
+        // fallback: the full KeyboardEvent.code vocabulary ("Backquote",
+        // "F5", "Numpad2", "PageUp", …) via global-hotkey's own
+        // case-insensitive parser — every key a real keyboard produces
+        let mods = self
+            .modifiers
+            .iter()
+            .map(|m| match m {
+                HotkeyModifier::Ctrl => "Control",
+                HotkeyModifier::Cmd => "Super",
+                HotkeyModifier::Shift => "Shift",
+                HotkeyModifier::Alt => "Alt",
+            })
+            .collect::<Vec<_>>()
+            .join("+");
+        let desc = if mods.is_empty() {
+            token.to_string()
+        } else {
+            format!("{mods}+{token}")
+        };
+        std::str::FromStr::from_str(&desc).ok()
     }
 }
 
@@ -372,6 +394,12 @@ fn hotkey_code(token: &str) -> Option<Code> {
         "space" => Some(Code::Space),
         "enter" | "return" => Some(Code::Enter),
         other => {
+            if let Some(digit) = other.parse::<u8>().ok().filter(|d| *d < 10) {
+                return Some(DIGIT_CODES[digit as usize]);
+            }
+            if let Some(code) = punctuation_code(other) {
+                return Some(code);
+            }
             // any single letter a-z, or "key"+letter ("keyd" → D)
             let letter = if other.len() == 1 && other.as_bytes()[0].is_ascii_alphabetic() {
                 Some(other.to_uppercase())
@@ -381,7 +409,10 @@ fn hotkey_code(token: &str) -> Option<Code> {
                     .map(|k| k.to_uppercase())
                     .filter(|k| k.len() == 1 && k.as_bytes()[0].is_ascii_alphabetic())
             };
-            letter.and_then(|l| letter_code(&l))
+            if let Some(l) = letter {
+                return letter_code(&l);
+            }
+            None
         }
     }
 }
@@ -983,6 +1014,44 @@ pub fn resume_global_hotkeys(app: tauri::AppHandle) -> Result<(), String> {
     crate::hotkey_registry::resume(&app)
 }
 
+/// Digit "0".."9" to keyboard code. Top-row digits sit under the app's
+/// slot-jump digits (Ctrl+Shift+1..9 reserved) but remain bindable in
+/// principle; the table exists so a plain digit token parses instead of
+/// failing as garbage.
+const DIGIT_CODES: [Code; 10] = [
+    Code::Digit0,
+    Code::Digit1,
+    Code::Digit2,
+    Code::Digit3,
+    Code::Digit4,
+    Code::Digit5,
+    Code::Digit6,
+    Code::Digit7,
+    Code::Digit8,
+    Code::Digit9,
+];
+
+/// Punctuation token (KeyboardEvent.key symbol, or its spelled name) to
+/// keyboard code. Accepts both forms so hand-edited settings and recorder
+/// output both parse.
+fn punctuation_code(token: &str) -> Option<Code> {
+    let code = match token {
+        "`" | "backquote" => Code::Backquote,
+        "-" | "minus" => Code::Minus,
+        "=" | "equal" => Code::Equal,
+        "[" | "bracketleft" => Code::BracketLeft,
+        "]" | "bracketright" => Code::BracketRight,
+        "\\" | "backslash" => Code::Backslash,
+        ";" | "semicolon" => Code::Semicolon,
+        "'" | "quote" => Code::Quote,
+        "," | "comma" => Code::Comma,
+        "." | "period" => Code::Period,
+        "/" | "slash" => Code::Slash,
+        _ => return None,
+    };
+    Some(code)
+}
+
 fn letter_code(letter: &str) -> Option<Code> {
     if letter.len() == 1 {
         const LETTER_CODES: [Code; 26] = [
@@ -1038,6 +1107,59 @@ mod tests {
     #[test]
     fn garbage_hotkey_returns_none() {
         assert!(parse_hotkey("Banana+Phone").is_none());
+    }
+
+    #[test]
+    fn backquote_and_digits_parse() {
+        let shortcut = parse_hotkey("Ctrl+`").unwrap();
+        assert!(
+            format!("{shortcut:?}")
+                .to_ascii_lowercase()
+                .contains("backquote")
+        );
+        for digit in "0123456789".chars() {
+            assert!(
+                parse_hotkey(&format!("Ctrl+{digit}")).is_some(),
+                "digit {digit} rejected"
+            );
+        }
+        // both symbol and spelled-name forms parse to one code
+        assert_eq!(parse_hotkey("Ctrl+`"), parse_hotkey("Ctrl+backquote"));
+    }
+
+    #[test]
+    fn full_code_vocabulary_parses() {
+        // any real key parses, not just the allowlist: F-keys, numpad,
+        // PageUp/PageDown, media-less layout keys
+        for token in ["KeyV", "Backquote", "F5", "Numpad2", "PageUp", "Minus"] {
+            assert!(
+                parse_hotkey(&format!("Ctrl+{token}")).is_some(),
+                "{token} rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_vocabulary_still_parses() {
+        // saved settings strings keep working
+        for token in [
+            "v", "keyd", "Left", "Space", "Enter", "Home", "End", "PageDown",
+        ] {
+            assert!(
+                parse_hotkey(&format!("Ctrl+{token}")).is_some(),
+                "{token} rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn every_punctuation_token_parses() {
+        for token in ["-", "=", "[", "]", "\\", ";", "'", ",", ".", "/"] {
+            assert!(
+                parse_hotkey(&format!("Ctrl+{token}")).is_some(),
+                "punctuation {token} rejected"
+            );
+        }
     }
 
     #[test]
