@@ -165,31 +165,41 @@ impl DictationState {
         transport: &dyn DictationTransport,
         id: u64,
     ) -> Result<String, String> {
-        let wav = {
+        // one context snapshot for both the wire and the redo receipt,
+        // taken from the entry's own chain receipt: the redo speaks for
+        // the app the take was spoken in (#230), never the click target —
+        // and wire and receipt therefore cannot disagree
+        let (wav, ctx) = {
             let mut store = self.store.lock().expect("dictation state poisoned");
-            store
-                .as_mut()
-                .ok_or("no dictation store attached")?
-                .saved_audio(id)
-                .map_err(|e| e.to_string())?
+            let store = store.as_mut().ok_or("no dictation store attached")?;
+            let chain = store.chain_of(id);
+            let wire = context::wire_from_receipt(chain.as_deref());
+            (store.saved_audio(id).map_err(|e| e.to_string())?, wire)
         };
         transport
-            .transcribe(wav, context::transcription_context())
+            .transcribe(wav, ctx.clone())
             .await
             .map_err(|e| e.to_string())
-            .and_then(|text| self.after_retranscribe(id, text))
+            .and_then(|text| self.after_retranscribe(id, text, ctx))
     }
 
     /// The success tail (factored for the transport error to fall straight
     /// through): the entry is reworded and its chain receipt names the
-    /// redo — the receipt must describe the text it sits on (and the app
-    /// context this redo ran against, #230).
-    fn after_retranscribe(&self, id: u64, text: String) -> Result<String, String> {
-        let receipt = context::ctx_receipt(context::transcription_context().as_deref());
+    /// redo — the receipt must describe the text it sits on, carrying the
+    /// same context snapshot the redo sent (#230; the replayed receipt's
+    /// app survives the redo — none stays none).
+    fn after_retranscribe(
+        &self,
+        id: u64,
+        text: String,
+        ctx: Option<String>,
+    ) -> Result<String, String> {
+        let receipt = format!("pipeline:redone;{}", context::ctx_receipt(ctx.as_deref()));
         let mut store = self.store.lock().expect("dictation state poisoned");
-        match store.as_mut().and_then(|s| {
-            s.update_transcript(id, text.clone(), Some(format!("pipeline:redone;{receipt}")))
-        }) {
+        match store
+            .as_mut()
+            .and_then(|s| s.update_transcript(id, text.clone(), Some(receipt)))
+        {
             Some(_) => Ok(text),
             // the entry vanished while the upload ran (another mutation
             // won the race): the transcript is dropped honestly
@@ -786,6 +796,53 @@ mod tests {
     use super::*;
     use crate::dictation::transport::RecordingStubTransport;
     use crate::dictation::wav::PCM16_SAMPLE_RATE;
+
+    #[test]
+    fn redo_receipt_names_the_redo_once_and_never_compounds() {
+        // one wrap per redo: the tail receipt is the whole chain, so a
+        // second redo (replaying its own receipt) stays a single prefix
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = DictationState::default();
+        state.init_store(Some(dir.path().join("dictations.json")));
+        let id = state
+            .store
+            .lock()
+            .expect("poisoned")
+            .as_mut()
+            .and_then(|s| {
+                s.record_take(TakeRecord {
+                    text: "first".into(),
+                    chain: Some("pipeline:gate=open;ctx=Code".into()),
+                    duration_ms: 2000,
+                    ..TakeRecord::default()
+                })
+            })
+            .expect("entry recorded")
+            .id;
+        state
+            .after_retranscribe(id, "new".into(), Some("app=Code".into()))
+            .expect("first redo");
+        let chain1 = state
+            .store
+            .lock()
+            .expect("poisoned")
+            .as_ref()
+            .and_then(|s| s.chain_of(id))
+            .expect("chain");
+        assert_eq!(chain1, "pipeline:redone;ctx=Code");
+        // a redo of the redo replays the same receipt shape — no stack-up
+        state
+            .after_retranscribe(id, "newer".into(), Some("app=Code".into()))
+            .expect("second redo");
+        let chain2 = state
+            .store
+            .lock()
+            .expect("poisoned")
+            .as_ref()
+            .and_then(|s| s.chain_of(id))
+            .expect("chain");
+        assert_eq!(chain2, "pipeline:redone;ctx=Code");
+    }
 
     #[test]
     fn endpoint_requires_configuration() {
