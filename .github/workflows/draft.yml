@@ -1,0 +1,85 @@
+# Reusable: stage a draft release for the tag the pipeline just built and
+# e2e-verified. The draft carries every installer plus its signature and a
+# generated latest.json (the updater feed asset), so shipping is a decision
+# made from GitHub's own Releases page: open the draft, press Publish.
+# Drafts are invisible to the updater feed (latest/download serves published
+# releases only), so "not published yet" keeps the old gate's semantics —
+# the release exists on the page as a visible, unshipped draft.
+# Called by pipeline.yml's stage-draft job on release-shaped runs, after
+# build and e2e; runs in the same run as its builds, so the artifacts are
+# downloaded without a cross-run reference.
+name: draft (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: release tag (vX) to stage
+        required: true
+        type: string
+
+jobs:
+  stage-draft:
+    name: stage draft release
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { fetch-depth: 0, fetch-tags: true }
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: bundles-*
+          path: bundles
+      - name: refuse to stage an already-shipped tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          if state="$(gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft -q .isDraft 2>/dev/null)"; then
+            [[ "$state" == "false" ]] && { echo "error: release: $TAG already shipped"; exit 1; }
+            echo "$TAG has a draft; restaging its assets"
+          else
+            echo "$TAG has no release yet; creating the draft"
+          fi
+      - name: write the release notes
+        # user-facing release body from the conventional commits since the
+        # previous tag; see scripts/release-notes.py
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          PREV_TAG=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
+          RANGE="${PREV_TAG:+$PREV_TAG..}$TAG"
+          python3 scripts/release-notes.py "$RANGE" | tee release-notes.md
+      - name: stage the draft with every asset plus latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          ASSETS=()
+          for f in bundles/*/*; do
+            case "$(basename "$f")" in
+              linuxdeploy*) echo "draft: skipping bundler tool artifact $f"; continue ;;
+            esac
+            ASSETS+=("$f")
+          done
+          [[ ${#ASSETS[@]} -gt 0 ]] || { echo "draft: no bundle artifacts"; exit 1; }
+          if [[ "$(gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft -q .isDraft 2>/dev/null || echo absent)" == "absent" ]]; then
+            # immutable releases seal a release at publish time and reject
+            # later asset uploads; the documented flow is draft, attach all
+            # assets, then publish from the Releases page
+            gh release create "$TAG" --repo "${{ github.repository }}" \
+              --draft --verify-tag \
+              --title "RipCut $TAG" \
+              --notes-file release-notes.md
+          fi
+          python3 scripts/make-latest-json.py "$TAG" bundles
+          # retry-safe: a partial restage clobbers every asset and the feed
+          gh release upload "$TAG" "${ASSETS[@]}" latest.json --repo "${{ github.repository }}" --clobber
+      - name: report the draft on the run page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release view "$TAG" --repo "${{ github.repository }}" --json isDraft,assets -q \
+            '"draft: " + (.isDraft | tostring) + "; assets: " + ([.assets[].name] | join(", "))' \
+            | tee -a "$GITHUB_STEP_SUMMARY"
