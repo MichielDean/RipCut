@@ -55,11 +55,9 @@ concurrency:
 # Caller job names ("build + sign", "e2e") are the first half of the required
 # check contexts — do not rename them without updating the main ruleset.
 # The version job's tag output resolves which tree each stage checks out:
-# the bumped tag on release pushes, the plain tree otherwise. Its
-# predicates (should_build, is_main_push) and bundles_* outputs are the
-# pipeline's named facts: consumers gate on needs.version.outputs.* instead
-# of re-deriving event-shaped conditions, and any trigger change happens in
-# the version job alone.
+# the bumped tag on release pushes, the plain tree otherwise; its predicate
+# and bundles_* outputs are the pipeline's named facts, so a trigger-semantics
+# change edits the version job alone.
 jobs:
   version:
     # conventional commits since the last tag decide the next version;
@@ -74,13 +72,10 @@ jobs:
     outputs:
       tag: ${{ steps.ref.outputs.tag || steps.rc.outputs.new_tag || steps.existing.outputs.tag }}
       week: ${{ steps.week.outputs.week }}
-      # the pipeline's named predicates: consumers gate on these instead of
-      # re-deriving event-shaped conditions. should_build is the build stage's
-      # gate (everything but a non-tagged main push — PRs, dispatch, and the
-      # weekly warm-up run still build, bins-only, to keep caches alive);
-      # is_main_push is the event shape (a plain push to main). predicates
-      # hold 'true' or '' (never a 'false' string: non-empty is truthy), so
-      # gates check them bare — any value is true, no value is false
+      # named predicates (should_build: everything but a non-tagged main
+      # push, so PR, dispatch, and the weekly warm-up keep building);
+      # predicates hold 'true' or nothing — never a 'false' string, which
+      # is truthy
       should_build: >-
         ${{ (github.event_name != 'push' || (steps.ref.outputs.tag
         || steps.rc.outputs.new_tag || steps.existing.outputs.tag) != '')
@@ -97,10 +92,9 @@ jobs:
       - name: shared week stamp (the apt cache key all downstream stages use)
         id: week
         run: echo "week=$(date -u +'%g-w%V')" >> "$GITHUB_OUTPUT"
-      - name: pipeline facts (event-derived values every consumer reuses)
-        # predicates are emitted only when true (empty otherwise), so gates
-        # check them bare: any value is true, no value is false. bundles_*
-        # are values rather than predicates and are always emitted
+      - name: pipeline facts
+        # predicates emit only when true (a 'false' string is truthy),
+        # so gates check bare; bundles are values and always emit
         id: facts
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
@@ -128,8 +122,6 @@ jobs:
         run: |
           echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
       - name: taggate (exit on a version-sync commit)
-        # skip is a predicate under the same convention: emitted as 'true'
-        # only when a sync commit landed (empty otherwise)
         id: taggate
         if: steps.facts.outputs.is_main_push
         run: |
@@ -218,11 +210,8 @@ jobs:
     name: build + sign
     needs: [version, classify]
     # builds on PRs (required checks; docs-only skip via heavy), dispatch,
-    # the weekly warm-up (bins-only to keep caches alive), and releases;
-    # version-sync and no-bump main pushes skip. release-shaped runs are
-    # pushes (a main release push or a tag) and build the full installer
-    # set; PR and dispatch runs build bins only — nothing downstream of
-    # e2e consumes installers.
+    # and the weekly warm-up (bins-only, to keep caches alive); non-tagged
+    # main pushes skip. nothing downstream of e2e consumes installers.
     if: ${{ needs.version.outputs.should_build }}
     uses: ./.github/workflows/build.yml
     with:
@@ -263,9 +252,8 @@ jobs:
     secrets: inherit
 
   e2e-linux:
-    # starts when the linux build lands, not when all builds finish
-    # (version is a direct need: its week output is read here, and the needs
-    # context only exposes direct dependencies)
+    # starts when the linux build lands; version is a direct need because
+    # its week output is read here (needs exposes direct deps only)
     name: e2e
     needs: [version, build-linux, classify]
     uses: ./.github/workflows/e2e.yml
