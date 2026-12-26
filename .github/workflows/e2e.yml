@@ -1,8 +1,8 @@
 # Reusable: full-chain e2e for one OS against the built binaries.
 # Called by pipeline.yml once per OS (three separate caller jobs, each
 # needing only its own build) so e2e pipelining works per OS. Kept as
-# its own file shape so the approval-gated promote can depend on the
-# e2e caller jobs in pipeline.yml.
+# its own file shape so draft staging can depend on the e2e caller
+# jobs in pipeline.yml.
 name: e2e (reusable)
 
 on:
