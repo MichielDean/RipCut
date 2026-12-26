@@ -292,11 +292,11 @@ const killApp = async () => {
   await pollUntil(() => ripcupCount() === 0, { timeoutMs: 5000, intervalMs: 250 });
 };
 
-const startApp = async () => {
+const startApp = async (extraArgs = []) => {
   fs.rmSync(store.storePath, { force: true });
   const stdout = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
   const stderr = fs.openSync(path.join(WORK, 'app-stderr.log'), 'a');
-  const child = spawn(APP, [], { stdio: ['ignore', stdout, stderr], detached: true, env: dns.env });
+  const child = spawn(APP, extraArgs, { stdio: ['ignore', stdout, stderr], detached: true, env: dns.env });
   child.unref();
   const settingsReady = await pollUntil(() => {
     try {
@@ -411,6 +411,12 @@ const api = {
   waitBezelVisible: (timeoutMs = 8000) => pollUntil(bezelVisible, { timeoutMs, intervalMs: 250 }),
   waitBezelGone: (timeoutMs = 3000) => pollUntil(async () => !(await bezelVisible()), { timeoutMs, intervalMs: 250 }),
   shot,
+  // the registered formats present on the pasteboard right now (the
+  // concealed dictation write carries the history-exclusion markers)
+  clipboardConcealMarkers: async () => {
+    const r = await beatSend('clipmarkers');
+    return r.ok ? r.result.split('|').filter(Boolean) : [];
+  },
   killApp,
   startApp,
   writeSettings,

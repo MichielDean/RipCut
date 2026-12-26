@@ -937,9 +937,18 @@ export async function runMac(ctx) {
 export async function runLinux(ctx) {
   ctx.profile = { readbackMatcher: 'endsWith' };
   // linux always runs the complete chain (no core/full split)
-  for (const name of ['captureText', 'bezelOpen', 'walk', 'searchPaste', 'roundTrip', 'dedupeCap', 'imageCapture', 'selfPasteGuard']) {
-    await scenarios[name](ctx);
-  }
+  await scenarios.captureText(ctx);
+  await scenarios.bezelOpen(ctx);
+  await scenarios.walk(ctx);
+  await scenarios.searchPaste(ctx);
+  await scenarios.roundTrip(ctx);
+  await scenarios.dedupeCap(ctx);
+  await scenarios.imageCapture(ctx);
+  await scenarios.selfPasteGuard(ctx);
+  // the dictation beats: deliver, slot, conceal markers, suppression,
+  // esc-cancel, silent hold — served by the harness dictation stub
+  const { dictationBeats } = await import('./dictation-beats.mjs');
+  await dictationBeats(ctx);
   return 0;
 }
 
