@@ -457,8 +457,18 @@ export async function dictationBeats(ctx) {
         // just after the release (attempt-3 run 52017566365: the resent
         // text in the final read, missed by a 300 ms poll tick) — the
         // released-chord watch keeps polling through it
+        // the paste lands ~150 ms after the dispatch, and a surface that
+        // maps in that window takes X focus with it (the pill error
+        // surface: run 52021549033 — the app logged outcome Ok and
+        // paste-back sent while the target buffer never grew) — the
+        // held poll ticks re-assert the paste address up to the paste
+        // itself, and a miss names the window that held focus
         const resent = (held ?? await pollUntil(
-          () => os.readTarget().slice(targetLen).includes(head),
+          async () => {
+            if (os.focusTarget) await os.focusTarget();
+            const t = os.readTarget();
+            return t.slice(targetLen).includes(head);
+          },
           { timeoutMs: 20_000, intervalMs: 300 },
         )) || await pollUntil(
           () => os.readTarget().slice(targetLen).includes(head),
@@ -467,7 +477,7 @@ export async function dictationBeats(ctx) {
         const targetLengthNow = os.readTarget().length;
         record('dictation-resend', verdict(resent), resent
           ? `the resend chord re-pasted the slot head into the focused mirror target (head '${head.slice(0, 40)}' delivered with zero capture; the head stays the head)`
-          : `the resend press pasted nothing (slot head '${head.slice(0, 60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase}, target tail '${os.readTarget().slice(-60)}', targetLen=${targetLengthNow} vs baseline ${targetLen}, held=${held})`);
+          : `the resend press pasted nothing (slot head '${head.slice(0, 60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase}, target tail '${os.readTarget().slice(-60)}', targetLen=${targetLengthNow} vs baseline ${targetLen}, held=${held}, focus='${os.activeWindowName?.() ?? 'n/a'}')`);
       }
     }
   } finally {

@@ -138,6 +138,15 @@ async function startTarget() {
   TARGET_WIN = windowId;
 }
 
+// the window that holds X focus right now: the paste delivers into
+// exactly this, so a missed paste names its address instead of a guess
+const activeWindowName = () => {
+  const id = xdotool(['getactivewindow']).stdout.split('\n').filter(Boolean)[0];
+  if (!id) return 'none';
+  return xdotool(['getwindowname', id]).stdout.trim() || `id ${id}`;
+};
+
+// focus the paste target AND verify
 const focusTarget = async () => {
   xdotool(['windowactivate', TARGET_WIN]);
   if (!xdotool(['windowactive', TARGET_WIN]).ok) {
@@ -749,6 +758,7 @@ const api = {
   readTarget,
   waitTargetText,
   focusTarget,
+  activeWindowName,
   resetTarget,
   chordOpen,
   chordRelease,
