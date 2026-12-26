@@ -46,6 +46,9 @@ without a time budget waits forever.
      slowest leg sets it — on this repo Windows e2e runs ~10 min, so 25-30 is
      the working floor).
    - `5` PR closed without merging — check why before any restart.
+   - `6` checks green, branch behind — reconcile (update the branch,
+     re-arm the squash auto-merge GitHub cleared on the last head move),
+     then re-run the watch.
 
 ## Boundary
 
@@ -60,16 +63,17 @@ run-gate waits there so the two bounded scripts stay single-purpose.
 
 ## Script mechanics (what it survives, and what it never does)
 
+- GitHub clears auto-merge whenever the head moves, so an all-green run
+  on a BEHIND branch cannot merge until the agent reconciles: the watch
+  exits 6 with that verdict (checks green, branch stale) instead of
+  waiting out its budget, and the agent updates the branch, re-arms the
+  squash auto-merge, and re-runs the watch. The watch itself never pushes
+  to the branch or re-arms auto-merge; a BLOCKED merge with auto-merge
+  disarmed exits 3 for the same reason (approvals or branch rules).
 - Every state transition (merge, hard failure, rerun, budget exit) lands
   on stderr and in the sidecar log at the moment it happens — a watch a
   shell wraps in `| tail` still surfaces its verdicts the moment the
   script decides them.
-- GitHub clears auto-merge whenever the head moves, and the branch bot's
-  update step can skip, so an all-green run on a BEHIND or BLOCKED branch
-  re-arms the squash auto-merge; a still-BEHIND branch gets at most two
-  watch-driven branch updates (the bot's job, taken over only when it
-  goes idle), and a merge that stays BLOCKED after re-arming exits 3 for
-  a human decision (approvals or branch rules the watch cannot satisfy).
 - A cancelled run re-arms the watch on the newest branch run; it never
   interprets a cancellation as a failure. An all-green branch run with a
   BEHIND branch updates the branch once (the bot goes idle), and an all-green
