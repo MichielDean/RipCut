@@ -22,11 +22,16 @@ export type {
 export { FIELD_PATCH_TAGS } from "./settingsFields";
 
 
-const HOTKEY_ROWS: Array<[string, "hotkey" | "hotkey_prev" | "hotkey_next" | "hotkey_dictate"]> = [
+const HOTKEY_ROWS: Array<
+  [string, "hotkey" | "hotkey_prev" | "hotkey_next" | "hotkey_dictate" | "hotkey_resend"]
+> = [
   ["Paste hotkey", "hotkey"],
   ["Walk-back hotkey", "hotkey_prev"],
   ["Walk-forward hotkey", "hotkey_next"],
   ["Dictation hotkey", "hotkey_dictate"],
+  // Empty = disabled (#198): the trailing hint names it, HotkeyInput
+  // commits the raw string ("" clears the binding).
+  ["Resend-last hotkey", "hotkey_resend"],
 ];
 
 const CHECK_ROWS: Array<
@@ -105,6 +110,7 @@ export default function SettingsPage() {
     hotkey_prev: "Ctrl+Shift+Left",
     hotkey_next: "Ctrl+Shift+Right",
     hotkey_dictate: "Ctrl+Shift+D",
+    hotkey_resend: "",
     history_limit: 100,
     start_minimized: false,
     move_pasted_to_top: true,
@@ -178,6 +184,7 @@ export default function SettingsPage() {
         // older persisted settings (or an older Rust build in a test
         // stub) may predate the dictation fields; the controls need
         // shapes, not undefineds
+        hotkey_resend: loaded.hotkey_resend ?? "",
         dictation_endpoint: loaded.dictation_endpoint ?? "",
         dictation_device: loaded.dictation_device ?? "",
         dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
@@ -334,6 +341,7 @@ export default function SettingsPage() {
         .then(({ exclusions, ...loaded }) =>
           setDraft((d) => ({
             ...loaded,
+            hotkey_resend: loaded.hotkey_resend ?? "",
             dictation_endpoint: loaded.dictation_endpoint ?? "",
             dictation_device: loaded.dictation_device ?? "",
             dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
@@ -360,7 +368,10 @@ export default function SettingsPage() {
 
       {HOTKEY_ROWS.map(([label, field]) => (
         <label key={field}>
-          {label} <span className="hint">(applies immediately)</span>
+          {label}{" "}
+          <span className="hint">
+            (applies immediately{field === "hotkey_resend" ? "; empty = disabled" : ""})
+          </span>
           <HotkeyInput
             label={label}
             value={draft[field] as string}

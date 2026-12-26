@@ -28,6 +28,7 @@ impl Settings {
             Role::Prev => &self.hotkey_prev,
             Role::Next => &self.hotkey_next,
             Role::Dictate => &self.hotkey_dictate,
+            Role::Resend => &self.hotkey_resend,
         }
     }
 
@@ -93,10 +94,16 @@ pub struct Settings {
     /// tap-toggle per `dictation_trigger_mode`. Release (or the toggle
     /// press) transcribes; Esc during a take discards it silently.
     pub hotkey_dictate: String,
+    /// Resend-last-dictation chord (#198): re-pastes the last take
+    /// through the dictation delivery path. Default empty — an empty or
+    /// unset value disables the hotkey entirely (the tray entry stays);
+    /// the tray entry carries the resend when no chord is bound.
     /// How the dictation chord nests: "hold" (press to talk, release to
     /// send) or "toggle" (press flips). Default "hold" — the donor
     /// rhythm (Wispr Flow / OpenWispr hold).
     pub dictation_trigger_mode: String,
+    /// The resend-last-dictation chord (#198). Empty = disabled.
+    pub hotkey_resend: String,
     pub history_limit: usize,
     /// Key that cancels the bezel (closes it and consumes the pending
     /// paste) while the chord is held: "escape" (mac/linux default) or
@@ -208,6 +215,9 @@ impl Default for Settings {
             } else {
                 "Ctrl+Alt+D".to_string()
             },
+            // #198: the resend chord ships unbound — an empty description
+            // is the disabled state, never an error.
+            hotkey_resend: String::new(),
             dictation_trigger_mode: "hold".to_string(),
             start_minimized: true,
             move_pasted_to_top: true,
@@ -375,6 +385,20 @@ pub fn parse_hotkey(desc: &str) -> Option<Shortcut> {
     Hotkey::parse(desc)?.to_shortcut()
 }
 
+/// The OS-facing shortcut for one role's description, with the resend
+/// role's nullable shape (#198): an empty description is the disabled
+/// state (None), never an error — for every other role emptiness stays
+/// the parse failure it has always been. Garbage descriptions on any
+/// role error so the strict all-or-nothing match surfaces them.
+pub fn role_shortcut(role: Role, desc: &str) -> Result<Option<Shortcut>, String> {
+    if matches!(role, Role::Resend) && desc.trim().is_empty() {
+        return Ok(None);
+    }
+    parse_hotkey(desc)
+        .map(Some)
+        .ok_or_else(|| format!("unrecognized hotkey {desc:?}"))
+}
+
 /// One setting's new value. A change is exactly one field: the settings UI
 /// commits a field when its value is complete (a hotkey on recording finish,
 /// a toggle or limit on change, exclusions on saving a rule row), so apply
@@ -387,6 +411,7 @@ pub enum FieldPatch {
     HotkeyPrev(String),
     HotkeyNext(String),
     HotkeyDictate(String),
+    HotkeyResend(String),
     DictationTriggerMode(String),
     HistoryLimit(usize),
     CancelKey(String),
@@ -419,9 +444,11 @@ pub enum FieldPatch {
 pub enum Effect {
     /// The hotkey set to register and the one it replaces: on failure the
     /// previous set restores, so the OS never ends up worse than before.
+    /// (Boxed: the set is not copied around by value — the variant-size
+    /// lint fires once the fifth description rides along.)
     ReRegisterHotkeys {
-        to: HotkeySet,
-        from: HotkeySet,
+        to: Box<HotkeySet>,
+        from: Box<HotkeySet>,
     },
     HistoryLimit(usize),
 }
@@ -434,6 +461,7 @@ pub struct HotkeySet {
     pub hotkey_prev: String,
     pub hotkey_next: String,
     pub hotkey_dictate: String,
+    pub hotkey_resend: String,
 }
 
 impl HotkeySet {
@@ -445,6 +473,7 @@ impl HotkeySet {
             Role::Prev => &self.hotkey_prev,
             Role::Next => &self.hotkey_next,
             Role::Dictate => &self.hotkey_dictate,
+            Role::Resend => &self.hotkey_resend,
         }
     }
 }
@@ -456,6 +485,7 @@ impl Settings {
             hotkey_prev: self.hotkey_prev.clone(),
             hotkey_next: self.hotkey_next.clone(),
             hotkey_dictate: self.hotkey_dictate.clone(),
+            hotkey_resend: self.hotkey_resend.clone(),
         }
     }
 }
@@ -554,6 +584,16 @@ fn commit(updated: &mut Settings, patch: FieldPatch) -> Result<Option<EffectKind
         FieldPatch::HotkeyDictate(next) => {
             parse_hotkey(&next).ok_or_else(|| format!("unrecognized hotkey {:?}", next))?;
             updated.hotkey_dictate = next;
+            hotkey_change = true;
+        }
+        FieldPatch::HotkeyResend(next) => {
+            // The resend role's nullable shape (#198): empty (after the
+            // trim the field normalizes with) is the disabled state,
+            // never an error; a non-empty description must still parse.
+            // Either way the OS set re-registers.
+            let next = next.trim().to_string();
+            role_shortcut(Role::Resend, &next)?;
+            updated.hotkey_resend = next;
             hotkey_change = true;
         }
         FieldPatch::DictationTriggerMode(mode) => {
@@ -679,8 +719,8 @@ pub fn apply(
     // a failed hotkey registration restores the previous set first.
     let effect = effect.map(|kind| match kind {
         EffectKind::Hotkeys => Effect::ReRegisterHotkeys {
-            to: updated.hotkey_set(),
-            from: from.expect("hotkey effect carries its rollback set"),
+            to: Box::new(updated.hotkey_set()),
+            from: Box::new(from.expect("hotkey effect carries its rollback set")),
         },
         EffectKind::HistoryLimit(limit) => Effect::HistoryLimit(limit),
     });
@@ -1129,6 +1169,55 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The resend field's commit protocol (#198): empty applies as the
+    /// disabled state (no error, and the OS set re-registers without the
+    /// chord), garbage rejects all-or-nothing like any hotkey, a valid
+    /// chord commits and re-registers.
+    #[test]
+    fn resend_field_patches_follow_the_commit_protocol() {
+        let mut effects = RecordingEffects::default();
+        let cell = SettingsCell::new(Settings::default());
+        let dir = std::env::temp_dir()
+            .join("ripcut-settings-test-apply")
+            .join("resend");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+
+        // (description as committed, whether apply() accepts it, patch maker)
+        type ResendPatch = (&'static str, bool, fn() -> FieldPatch);
+        let patches: [ResendPatch; 4] = [
+            ("Ctrl+Alt+R", true, || {
+                FieldPatch::HotkeyResend("Ctrl+Alt+R".into())
+            }),
+            ("", true, || FieldPatch::HotkeyResend(String::new())),
+            ("  ", true, || FieldPatch::HotkeyResend("  ".into())),
+            ("Nope+Phone", false, || {
+                FieldPatch::HotkeyResend("Nope+Phone".into())
+            }),
+        ];
+        for (desc, ok, make) in patches {
+            let result = apply(
+                &cell,
+                &RulesCell::new(ExclusionRules::none()),
+                Some(&path),
+                make(),
+                &mut effects,
+            );
+            let applied = result.is_ok();
+            assert_eq!(applied, ok, "resend {desc:?} → {result:?}");
+            // a rejected patch publishes nothing; an applied one is live
+            if applied {
+                assert_eq!(
+                    cell.snapshot().hotkey_resend,
+                    desc.trim(),
+                    "{desc:?} must be the live value"
+                );
+            }
+        }
+        assert_eq!(effects.hotkeys.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn cleared_dictation_endpoint_lands_empty_and_persists_so() {
         // clearing the URL (first-run state restores) is a valid commit
@@ -1141,6 +1230,54 @@ mod tests {
         assert_eq!(cell.with(|s| s.dictation_endpoint.clone()), "");
         assert_eq!(Settings::load(&path).dictation_endpoint, "");
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn the_resend_field_defaults_empty_and_persistent_files_keep_it() {
+        // Ship state: unbound (disabled), and a settings file written by
+        // an older build (no hotkey_resend key) loads "" identically —
+        // serde default fills it in.
+        let dir = std::env::temp_dir().join("ripcut-settings-test-legacy");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        let legacy = serde_json::json!({
+            "hotkey": "Cmd+Shift+V",
+            "hotkey_prev": "Ctrl+Shift+Left",
+            "hotkey_next": "Ctrl+Shift+Right",
+            "hotkey_dictate": "Cmd+Shift+D",
+            "dictation_trigger_mode": "hold",
+            "history_limit": 100,
+            "cancel_key": "escape",
+            "start_minimized": true,
+            "move_pasted_to_top": true,
+            "dictation_keep_in_history": false,
+            "exclusions": []
+        });
+        std::fs::write(&path, legacy.to_string()).unwrap();
+        let loaded = Settings::load(&path);
+        assert_eq!(Settings::default().hotkey_resend, "");
+        assert_eq!(loaded.hotkey_resend, "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn role_shortcut_treats_only_the_resend_emptiness_as_disabled() {
+        // The nullable shape is the resend role's, not a general empty
+        // tolerance: other roles keep their loud parse failure on "".
+        assert_eq!(
+            role_shortcut(Role::Resend, ""),
+            Ok(None),
+            "empty resend is the disabled state"
+        );
+        assert_eq!(
+            role_shortcut(Role::Resend, "   "),
+            Ok(None),
+            "blank resend is the disabled state"
+        );
+        assert!(role_shortcut(Role::Resend, "Ctrl+Alt+R").is_ok());
+        assert!(role_shortcut(Role::Main, "").is_err());
+        assert!(role_shortcut(Role::Dictate, "").is_err());
+        assert!(role_shortcut(Role::Resend, "Banana+Phone").is_err());
     }
 
     /// Records the effects apply() runs, standing in for the OS adapter.
@@ -1157,7 +1294,7 @@ mod tests {
                 return Err("effect failed".into());
             }
             match effect {
-                Effect::ReRegisterHotkeys { to, .. } => self.hotkeys.push(to.clone()),
+                Effect::ReRegisterHotkeys { to, .. } => self.hotkeys.push(to.as_ref().clone()),
                 Effect::HistoryLimit(limit) => self.limits.push(*limit),
             }
             Ok(())
@@ -1311,6 +1448,7 @@ mod tests {
             hotkey_prev: "Ctrl+Shift+Left".into(),
             hotkey_next: "Ctrl+Shift+Right".into(),
             hotkey_dictate: "Ctrl+Shift+K".into(),
+            hotkey_resend: "Ctrl+Alt+R".into(),
             dictation_trigger_mode: "toggle".into(),
             history_limit: 42,
             cancel_key: "space".into(),

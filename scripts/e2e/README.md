@@ -64,6 +64,7 @@ answering the deterministic transcript:
 | dictation-suppressed | `stores.json` history holds 0 copies of the take (the capture poller skips a marker-carrying write) |
 | dictate-esc-cancel / dictate-silent-hold | the registered chord drives a live take: `dictation take cancelled (discard gesture)` / `dictation take discarded` receipts, nothing pasted — mic-dependent legs that skip honestly on mic-less hosts (the pill pattern; live-chord runs on capture-capable hosts) |
 | dictation-settings-endpoint | the settings-sourced dictation endpoint beats the env override: a second stub server's transcript, written into `settings.json` as `dictation_endpoint`, is what the dev take delivers (slice #201) |
+| dictation-resend | the bound resend chord (`hotkey_resend`) re-pastes the persisted slot head into the focused mirror target with zero capture (`dictation resend dispatched` receipt; mac skips honestly — runner synthetic keys never reach the OS hotkey registration) |
 | dictation-auto-stop | the 5-minute watchdog + token-atomic stop, recorded live on #196 (a real 5-minute hold is out of run budget per leg) |
 
 CI runs one driver per runner (`pipeline.yml` job `e2e`, matrix

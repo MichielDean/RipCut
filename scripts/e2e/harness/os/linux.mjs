@@ -421,6 +421,20 @@ const dictateUp = () => {
   xdotool(['keyup', 'ctrl']);
 };
 
+// the resend chord (#198): Ctrl+Shift+R, the settings the dictation beats
+// write — the press re-pastes the slot head, the release decides nothing.
+// Replies returned so the leg's fail detail carries the injection facts.
+const resendDown = () => {
+  xdotool(['keydown', 'ctrl+shift']);
+  return xdotool(['keydown', 'r']);
+};
+
+const resendUp = () => {
+  xdotool(['keyup', 'r']);
+  xdotool(['keyup', 'shift']);
+  return xdotool(['keyup', 'ctrl']);
+};
+
 const pillWindowId = () => {
   const r = xdotool(['search', '--onlyvisible', '--name', '^RipCut Dictation$']);
   return r.stdout.split('\n').filter(Boolean)[0] || null;
@@ -493,6 +507,7 @@ const setDictationSettings = async () => {
     settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
   } catch {}
   settings.hotkey_dictate = 'Ctrl+Shift+D';
+  settings.hotkey_resend = 'Ctrl+Shift+R';
   settings.dictation_trigger_mode = 'hold';
   fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 1)}\n`);
   // restart the app so the chord re-registers with the new binding
@@ -623,6 +638,8 @@ const api = {
   appDataDir: () => APP_DATA,
   // the app reads settings.json from the XDG CONFIG dir on linux
   settingsPath: () => path.join(APP_CONFIG, 'settings.json'),
+  // the dictation store rides the data dir (settings::dictations_path)
+  dictationsPath: () => path.join(APP_DATA, 'dictations.json'),
   appVersionFromPackage,
   lastViewLine,
   viewLogContains,
@@ -651,6 +668,8 @@ const api = {
   writeSettings,
   dictateDown,
   dictateUp,
+  resendDown,
+  resendUp,
   waitPillVisible,
   waitPillGone,
   pillRect,

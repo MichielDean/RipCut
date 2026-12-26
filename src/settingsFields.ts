@@ -14,6 +14,7 @@ export interface SettingsSnapshot {
   hotkey_prev: string;
   hotkey_next: string;
   hotkey_dictate: string;
+  hotkey_resend: string;
   history_limit: number;
   cancel_key: string;
   dictation_trigger_mode: string;
@@ -31,6 +32,7 @@ export interface Draft {
   hotkey_prev: string;
   hotkey_next: string;
   hotkey_dictate: string;
+  hotkey_resend: string;
   history_limit: number;
   cancel_key: string;
   dictation_trigger_mode: string;
@@ -58,6 +60,7 @@ export const FIELD_PATCH_TAGS = [
   "hotkey_prev",
   "hotkey_next",
   "hotkey_dictate",
+  "hotkey_resend",
   "dictation_trigger_mode",
   "history_limit",
   "cancel_key",
