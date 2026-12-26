@@ -63,7 +63,10 @@ the update button in Settings.
 - **Dictate** with the dictation hotkey (default <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> on
   macOS, <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>D</kbd> elsewhere):
   hold it to talk and release to send polished text into the focused app, or
-  switch the trigger to toggle mode in settings. Esc (or the bound cancel
+  switch the trigger to toggle mode in settings. On sessions without a
+  global hotkey (Wayland without the portal) the tray menu's **Dictate**
+  entry is the trigger: one click starts the take, the same entry — or the
+  pill's stop button — stops and sends it. Esc (or the bound cancel
   key) mid-take discards silently; a take with no speech never pastes;
   an unreleased take auto-stops after 5 minutes. Requires a dictation
   server configured in settings (see below). If none is set yet, the pill
@@ -198,7 +201,13 @@ Modifier chords (Ctrl/Cmd+C, Ctrl+R…) are untouched.
   launch shows a one-time compositor dialog; the bezel header shows the live
   backend. Paste tries `ydotool` (needs `ydotoold` with uinput access),
   then `wtype`, then XWayland. With none available the clipboard write still
-  happens and the bezel says so — finish with manual Ctrl+V.
+  happens and the bezel says so — finish with manual Ctrl+V. Where the
+  portal is missing or refuses the bind, the bezel's mode line says
+  exactly what runs (for example `wayland · no global hotkeys ·
+  dictation: tray/pill button · paste wtype`), and dictation stays fully
+  usable: the tray's **Dictate** entry starts and stops a take (same
+  button, same dispatch the hotkey paths run), and the on-pill stop
+  button is the dependable cancel.
 
 ## Development
 

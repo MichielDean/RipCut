@@ -18,8 +18,11 @@ const usage = () => {
   console.error('usage: node run.mjs macos|linux|windows');
   process.exit(2);
 };
+// osName: 'linux-wayland' is the Wayland fallback rig (issue #202): a
+// headless sway session replaces Xvfb and the same scenarios run with
+// portal-fallback + button-trigger receipts in place of the X11 grabs.
 const osName = process.argv[2];
-if (!['macos', 'linux', 'windows'].includes(osName)) usage();
+if (!['macos', 'linux', 'windows', 'linux-wayland'].includes(osName)) usage();
 
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 const outDir = dns.env.E2E_OUT || path.join(repoRoot, 'e2e-out');

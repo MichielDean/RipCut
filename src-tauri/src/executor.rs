@@ -297,6 +297,38 @@ fn emit_dictation(
 /// both make it a no-op.
 const DICTATION_AUTO_STOP: std::time::Duration = std::time::Duration::new(5 * 60, 0);
 
+/// The tray "Dictate" toggle and the invoke-trigger seam for the Wayland
+/// fallback (#202): start when nothing is live, stop through the exact
+/// hotkey-release path when one is (#185 same-button stop). The pure
+/// decision is unit-testable; the executor keeps the start/stop handlers.
+fn dictate_toggle_action(live: bool) -> &'static str {
+    if live { "stop" } else { "start" }
+}
+
+/// The toggle execution: one tray/invoke click on the dictation surface.
+/// Neither half touches the router core's dictate latch — the latch pairs
+/// key presses with releases, semantics a button gesture does not carry.
+pub fn perform_dictate_toggle(app: &tauri::AppHandle<tauri::Wry>) {
+    let live = app
+        .try_state::<crate::dictation::DictationState>()
+        .map(|s| s.is_recording())
+        .unwrap_or(false);
+    let action = dictate_toggle_action(live);
+    crate::diag::app_log(app, &format!("dictation toggle: {action}"));
+    if action == "stop" {
+        perform_dictate_stop(app);
+    } else {
+        perform_dictate_start(app);
+    }
+}
+
+/// The invoke form of the tray toggle: the pill frontend and the e2e
+/// drivers share the exact dispatch the tray menu runs.
+#[tauri::command]
+pub fn dictate_toggle(app: AppHandle<tauri::Wry>) {
+    perform_dictate_toggle(&app);
+}
+
 fn perform_dictate_start(app: &AppHandle<tauri::Wry>) {
     let state = app.state::<crate::dictation::DictationState>();
     // The endpoint resolves before the mic opens: the first-run state
@@ -562,6 +594,23 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
     // The one emit rule: mutation publishes its own snapshot.
     if actions.iter().any(keyrouter::Action::mutates_view) {
         emit_view(app, &state);
+    }
+}
+
+#[cfg(test)]
+mod dictate_toggle_tests {
+    use super::dictate_toggle_action;
+
+    #[test]
+    fn the_same_button_stops_a_live_take() {
+        // #185 semantics on a button surface: the trigger that started the
+        // take is the trigger that stops it
+        assert_eq!(dictate_toggle_action(true), "stop");
+    }
+
+    #[test]
+    fn an_idle_surface_starts_a_take() {
+        assert_eq!(dictate_toggle_action(false), "start");
     }
 }
 

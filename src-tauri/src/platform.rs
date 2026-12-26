@@ -211,12 +211,30 @@ pub mod linux {
             .unwrap_or(false)
     }
 
+    /// Where ydotoold would be listening: the daemon socket, not the
+    /// client binary, decides whether the uinput path is usable — the
+    /// binary on PATH without a live daemon would only ever fail at
+    /// paste time and burn the honest wtype claim with it.
+    fn ydotoold_reachable() -> bool {
+        let socket = match std::env::var_os("YDOTOOL_SOCKET") {
+            Some(p) => std::path::PathBuf::from(p),
+            None => {
+                #[cfg(target_os = "linux")]
+                let uid = unsafe { libc::getuid() };
+                #[cfg(not(target_os = "linux"))]
+                let uid = 0u32;
+                std::path::PathBuf::from(format!("/run/user/{uid}/.ydotool/socket"))
+            }
+        };
+        socket.exists()
+    }
+
     /// Paste-back mechanism that would be chosen right now:
-    /// Wayland → ydotool → wtype → enigo (XWayland only);
-    /// X11 → enigo, then the Wayland emulators as fallback.
+    /// Wayland → ydotool (live ydotoold only) → wtype → enigo (XWayland
+    /// only); X11 → enigo, then the Wayland emulators as fallback.
     pub fn paste_mechanism() -> &'static str {
         if session_is_wayland() {
-            if on_path("ydotool") {
+            if on_path("ydotool") && ydotoold_reachable() {
                 "ydotool"
             } else if on_path("wtype") {
                 "wtype"
@@ -364,6 +382,7 @@ pub mod linux {
             let (listener_tx, listener_rx) =
                 tokio::sync::mpsc::channel::<(crate::keyrouter::Role, bool)>(8);
             let a_tx = listener_tx.clone();
+            let status_app = app.clone();
             tauri::async_runtime::spawn(async move {
                 use futures_util::StreamExt;
                 let mut activated = activated;
@@ -411,6 +430,10 @@ pub mod linux {
             if let Ok(mut s) = status_cell.lock() {
                 s.shortcuts = Some("portal".into());
             }
+            crate::diag::app_log(
+                &status_app,
+                "platform: wayland global shortcuts bound via portal (dictation key live)",
+            );
             Ok::<PortalOutcome, String>(PortalOutcome::Bound)
         }
         .await;
@@ -546,10 +569,19 @@ pub fn spawn_portal_fallback(
         .filter(|(_, trigger)| !trigger.is_empty())
         .collect::<Vec<_>>();
     tauri::async_runtime::spawn(async move {
-        let outcome = linux::portal_run(app, triggers, status_cell.clone()).await;
+        let outcome = linux::portal_run(app.clone(), triggers, status_cell.clone()).await;
         if outcome == linux::PortalOutcome::Failed {
             log::warn!(
                 "wayland: global shortcuts unavailable; use the tray menu to show the bezel"
+            );
+            // The honest status receipt (#202): what dictation actually
+            // is on this session — no phantom hotkey claims.
+            crate::diag::app_log(
+                &app,
+                &format!(
+                    "platform: wayland-portal-fallback · dictation: tray/pill button · paste {}",
+                    linux::paste_mechanism()
+                ),
             );
         }
     });
