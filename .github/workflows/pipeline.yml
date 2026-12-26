@@ -3,9 +3,10 @@
 #   - push to main: the version job computes the next version from
 #     conventional commits (feat/fix/breaking only), pushes the vX tag on
 #     main, and syncs the version modules; when it tags, the same run
-#     proceeds to build and e2e. Publishing is decoupled: promote.yml is
-#     dispatched separately and carries the approval gate, because a job
-#     pending approval holds this run and queues every later main push.
+#     proceeds to build, e2e, and stage-draft. Publishing is a human click
+#     afterwards: the staged draft shows on the Releases page, and press
+#     Publish there ships it (drafts are invisible to the updater feed, so
+#     an unpublished tag reads as "not released" on the page itself).
 #   - push of a vX tag: the version job takes the pushed tag (manual
 #     backfills).
 #   - PRs: test, build + e2e run on the PR tree across all three OSes so
@@ -15,8 +16,9 @@
 #     Classification lives in the reusable classify.yml, called only by
 #     this pipeline.
 # Stage logic lives in reusable workflows next to this file: test.yml,
-# build.yml, e2e.yml, and auto-update-branches.yml. promote.yml (promote +
-# feed verify, approval-gated) is dispatched separately. build and e2e are
+# build.yml, e2e.yml, draft.yml (stage draft release), and
+# auto-update-branches.yml. The updater feed is verified after publish by
+# verify-feed.yml's release-published listener. build and e2e are
 # called once per OS so each OS's e2e starts as soon as its own build completes.
 # The caller job names are the first half of the required check contexts
 # ("build + sign / linux", "test / rust tests", "e2e / linux", ...) —
@@ -30,7 +32,8 @@ on:
     tags: ['v*']
   pull_request:
   # weekly warm-up keeps the rust-cache entries alive (they expire after 7
-  # quiet days); a schedule run can never mint a tag or promote — the
+  # quiet days); a schedule run can never mint a tag or stage a release —
+  # the
   # version job requires a push event, so it executes test + build + e2e only
   schedule:
     - cron: '0 6 * * 1'
@@ -239,6 +242,27 @@ jobs:
       week: ${{ needs.version.outputs.week }}
       os: windows-latest
       name: windows
+    secrets: inherit
+
+  stage-draft:
+    # last pipeline stage: the builds are verified and every installer is
+    # attached to a draft release (draft.yml), so the Releases page shows
+    # the tag as a visible unshipped draft; the publish click there is the
+    # whole publish flow. Runs only when everything passed, so the draft
+    # is always a publishable candidate.
+    name: stage draft release
+    needs: [version, build-linux, build-macos, build-windows, e2e-linux, e2e-macos, e2e-windows]
+    if: >-
+      ${{ !cancelled() && needs.version.outputs.tag != '' &&
+          needs.build-linux.result == 'success' &&
+          needs.build-macos.result == 'success' &&
+          needs.build-windows.result == 'success' &&
+          needs.e2e-linux.result == 'success' &&
+          needs.e2e-macos.result == 'success' &&
+          needs.e2e-windows.result == 'success' }}
+    uses: ./.github/workflows/draft.yml
+    with:
+      tag: ${{ needs.version.outputs.tag }}
     secrets: inherit
 
   update-branches:
