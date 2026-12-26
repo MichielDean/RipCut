@@ -340,10 +340,14 @@ export async function dictationBeats(ctx) {
       // holds focus at the beat
       await (os.requireTarget ?? os.focusTarget)();
       const targetLen = os.readTarget().length;
-      os.resendDown();
-      os.resendUp();
+      const down = await os.resendDown();
+      const up = await os.resendUp();
       const head = slotHeadPath(os.dictationsPath?.() ?? path.join(os.appDataDir(), 'dictations.json'))?.text ?? '';
-      if (!head) {
+      if (!down.ok || !up.ok) {
+        // a beat-server rejection (SendInput retry exhaustion) is its own
+        // verdict — the press never existed
+        record('dictation-resend', 'fail', `the chord beats were rejected: down=${JSON.stringify(down)} up=${JSON.stringify(up)}`);
+      } else if (!head) {
         // an empty head would make the below includes('') assert vacuous —
         // the leg must fail honestly when there is nothing in the store
         record('dictation-resend', 'fail', 'the slot head is empty: no take recorded, nothing to re-paste');

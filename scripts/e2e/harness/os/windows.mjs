@@ -225,17 +225,20 @@ const dictateUp = async () => {
 };
 
 // the resend chord (#198): Ctrl+Shift+R, the settings the dictation beats
-// write — the press re-pastes the slot head, the release decides nothing
+// write — the press re-pastes the slot head, the release decides nothing.
+// The press is the suite's only down->up hotkey tap that must not ride
+// the hold legs' pacing, so the gap the SendInput protocol needs lives
+// here (the same `tap` primitive enforces 60ms server-side; the pill
+// pattern's hold legs never need it because the modifiers stay held)
 const resendDown = async () => {
   await keyDown(VK.CTRL);
   await keyDown(VK.SHIFT);
-  await keyDown('0x52');
+  return tap('0x52');
 };
 
 const resendUp = async () => {
-  await keyUp('0x52');
   await keyUp(VK.SHIFT);
-  await keyUp(VK.CTRL);
+  return keyUp(VK.CTRL); // both replies checked as the leg's own evidence
 };
 
 const pillRect = async () => {

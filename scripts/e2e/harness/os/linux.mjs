@@ -422,16 +422,17 @@ const dictateUp = () => {
 };
 
 // the resend chord (#198): Ctrl+Shift+R, the settings the dictation beats
-// write — the press re-pastes the slot head, the release decides nothing
+// write — the press re-pastes the slot head, the release decides nothing.
+// Replies returned so the leg's fail detail carries the injection facts.
 const resendDown = () => {
   xdotool(['keydown', 'ctrl+shift']);
-  xdotool(['keydown', 'r']);
+  return xdotool(['keydown', 'r']);
 };
 
 const resendUp = () => {
   xdotool(['keyup', 'r']);
   xdotool(['keyup', 'shift']);
-  xdotool(['keyup', 'ctrl']);
+  return xdotool(['keyup', 'ctrl']);
 };
 
 const pillWindowId = () => {
