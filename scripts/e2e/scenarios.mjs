@@ -702,11 +702,10 @@ async function searchBeats(ctx, beats) {
       await shot('bezel-search.png');
     }
     await beats.type(query);
-    // the query lands in the focused mirror as scratch too: wait for the
-    // typed query to arrive before pressing Enter (reactive, not a settle) —
-    // the System Events channel can sit dead for ~10s stretches, so the
-    // wait spans one of those (see ARM_WINDOW)
-    await pollUntil(() => (readTarget() || '').endsWith(query), { timeoutMs: 12_000, intervalMs: 250 });
+    // the router only types letters into the query while searching, so the
+    // app's own render receipt (query="ab") is the verdict the typing landed
+    await pollUntil(() => (ctx.os.lastViewLine?.() || '').includes(`query="${query}"`), { timeoutMs: 8000, intervalMs: 200 });
+    await beats.enter();
     await beats.enter();
     ok = await pollUntil(() => (readTarget() || '').endsWith(expected), { timeoutMs: 4000, intervalMs: 250 });
     if (!ok) {

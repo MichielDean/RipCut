@@ -612,6 +612,14 @@ const seChord = {
   esc: async () => seTap('esc'),
   release: async () => fast(['release']),
   clear: async () => fast(['chord', 'tap', 'a', 'pause', '0.4', 'release', 'tap', 'backspace']),
+  // the search query rides the sentinel channel too: the keyhook can
+  // miss the System Events keystrokes entirely on CI runners (observed:
+  // the mirror got 'ab' while the query field stayed empty)
+  type: async (text) => {
+    for (const ch of text) {
+      await bezelKeySentinel(ch);
+    }
+  },
 };
 
 const api = {
