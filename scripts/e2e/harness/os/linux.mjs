@@ -314,6 +314,26 @@ const lastViewLine = () => {
   }
 };
 
+// the step-render baseline: the log length before the step dispatch and
+// the first receipt line rendered past it (see scenarios.mjs walk leg)
+const viewLogLength = () => {
+  try {
+    return fs.statSync(VIEW_LOG).size;
+  } catch {
+    return 0;
+  }
+};
+
+const viewLineAfter = (offset) => {
+  try {
+    const body = fs.readFileSync(VIEW_LOG, 'utf8');
+    const at = body.indexOf('view rendered:', offset);
+    return at < 0 ? '' : body.slice(at, body.indexOf('\n', at));
+  } catch {
+    return '';
+  }
+};
+
 const viewLogContains = (needle) => {
   try {
     return fs.readFileSync(VIEW_LOG, 'utf8').includes(needle);
@@ -719,6 +739,8 @@ const api = {
   dictationsPath: () => path.join(APP_DATA, 'dictations.json'),
   appVersionFromPackage,
   lastViewLine,
+  viewLogLength,
+  viewLineAfter,
   viewLogContains,
   viewLogPath: () => VIEW_LOG,
   appStdoutPath: () => path.join(WORK, 'app-stdout.log'),

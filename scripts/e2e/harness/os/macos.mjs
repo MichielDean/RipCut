@@ -451,6 +451,28 @@ export const lastViewLine = () => {
   }
 };
 
+// the view log's length is the step-render baseline offset, and
+// viewLineAfter(offset) returns the first receipt line rendered past it —
+// the walk leg's race-free wait rides both (a render between two reads
+// must not satisfy a later step-wait by itself)
+export const viewLogLength = () => {
+  try {
+    return fs.statSync(VIEW_LOG).size;
+  } catch {
+    return 0;
+  }
+};
+
+export const viewLineAfter = (offset) => {
+  try {
+    const body = fs.readFileSync(VIEW_LOG, 'utf8');
+    const at = body.indexOf('view rendered:', offset);
+    return at < 0 ? '' : body.slice(at, body.indexOf('\n', at));
+  } catch {
+    return '';
+  }
+};
+
 export const shot = (name) => runCmd('/usr/sbin/screencapture', ['-x', path.join(OUT, name)]);
 
 export const appVersionFromPackage = () => {
@@ -652,6 +674,8 @@ const api = {
   waitBezelVisible,
   waitBezelGone,
   lastViewLine,
+  viewLogLength,
+  viewLineAfter,
   shot,
   appVersionFromPackage,
   tapLogExists,

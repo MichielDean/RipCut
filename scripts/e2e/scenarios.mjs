@@ -621,10 +621,17 @@ async function walkBeats(ctx, beats) {
       await ctx.os.activateRipcut();
       await shot('bezel-open.png');
     }
-    // the selection baseline is read BEFORE the step dispatch: the render
-    // that carries the new selection can land alongside the receipt, so a
-    // baseline read after the receipt can already contain the new selection
-    const startSel = selectionNow(ctx);
+    // the step baseline rides the log OFFSET, not the last line: the
+    // render carrying the new selection can land between the step's own
+    // receipt and the baseline read, and a read that sees the new
+    // selection makes `> startSel` unsatisfiable forever (two identical
+    // walk failures from this race). The wait accepts a new render (past
+    // the offset) whose selection moved — or a clamped selection
+    // (startSel already at the end, the step could not move it: the
+    // selection is still a real item to paste)
+    const logBefore = ctx.os.viewLogLength?.() ?? 0;
+    const selLine = ctx.os.viewLineAfter?.(0) ?? (ctx.os.lastViewLine?.() || '');
+    const startSel = receiptNum(selLine, 'selection');
     const stepped1 = await ctx.os.stepRight();
     if (!stepped1) {
       console.log(`e2e: walk take ${take}: the step dispatch receipt (ArrowRight) never arrived; taking again`);
@@ -633,9 +640,17 @@ async function walkBeats(ctx, beats) {
       continue;
     }
     // wait for the re-render to carry the new selection before reading it
-    const steppedUp = await pollUntil(() => selectionNow(ctx) > startSel, { timeoutMs: 4000, intervalMs: 150 });
+    const steppedUp = await pollUntil(() => {
+      const line = ctx.os.viewLineAfter ? ctx.os.viewLineAfter(logBefore) : (ctx.os.lastViewLine?.() || '');
+      if (!line || !line.includes('view rendered:')) return false;
+      const nowSel = receiptNum(line, 'selection');
+      if (nowSel > startSel) return true;
+      // the clamp: the selection was already at the end, the step moved
+      // nothing — the live selection is still the paste address
+      return startSel > 0 && nowSel === startSel;
+    }, { timeoutMs: 4000, intervalMs: 150 });
     if (!steppedUp) {
-      console.log(`e2e: walk take ${take}: the selection re-render never arrived; taking again`);
+      console.log(`e2e: walk take ${take}: the selection re-render never arrived (startSel=${startSel}, last='${(ctx.os.lastViewLine?.() || '').slice(-90)}'); taking again`);
       await beats.esc();
       await waitBezelGone();
       continue;
