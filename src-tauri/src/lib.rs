@@ -314,16 +314,26 @@ fn e2e_watch_release(app: &tauri::App) {
         .app_config_dir()
         .ok()
         .map(|d| d.join("e2e-bezel-enter"));
+    let key_trigger = app
+        .path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("e2e-bezel-key"));
     if let Some(trigger) = trigger {
         let _ = std::fs::remove_file(&trigger);
         let _ = enter_trigger.as_ref().map(|p| std::fs::remove_file(p));
+        let _ = key_trigger.as_ref().map(|p| std::fs::remove_file(p));
         std::thread::spawn(move || {
             loop {
+                // sequential checks, never an else-if chain: each trigger
+                // must be observed on every iteration (a chained else-if
+                // starves a later trigger whose file simply isn't there)
                 if trigger.exists() {
                     let _ = std::fs::remove_file(&trigger);
                     diag::app_log(&app_handle, "e2e release dispatch");
                     crate::executor::request_paste(&app_handle);
-                } else if let Some(p) = enter_trigger.as_ref() {
+                }
+                if let Some(p) = enter_trigger.as_ref() {
                     if p.exists() {
                         let _ = std::fs::remove_file(p);
                         diag::app_log(&app_handle, "e2e bezel-enter dispatch");
@@ -339,10 +349,21 @@ fn e2e_watch_release(app: &tauri::App) {
                                 v.query
                             ),
                         );
-                    } else {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
                     }
                 }
+                if let Some(p) = key_trigger.as_ref() {
+                    if p.exists() {
+                        let key = std::fs::read_to_string(p).unwrap_or_default();
+                        let _ = std::fs::remove_file(p);
+                        let key = key.trim().to_string();
+                        if !key.is_empty() {
+                            crate::executor::dispatch_bezel_key_for_e2e(&app_handle, &key);
+                        } else {
+                            diag::app_log(&app_handle, "e2e bezel-key dispatch skipped: empty key");
+                        }
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
         });
     }

@@ -707,10 +707,21 @@ pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
 /// --e2e-watch-release flag as the release sentinel.
 #[cfg(target_os = "macos")]
 pub(crate) fn dispatch_enter_for_e2e(app: &AppHandle<tauri::Wry>) {
+    dispatch_bezel_key_for_e2e(app, "Enter");
+}
+
+/// CI-only bezel-key dispatch, same routing as the webview's bezel_key:
+/// System Events delivers bezel keys to the runner's focused app seconds
+/// late or never (receipts observed arriving ~10s after the send), so the
+/// e2e driver touches e2e-bezel-key with the key name as content and this
+/// fires the identical router core. Gated behind the same explicit
+/// --e2e-watch-release flag as the release sentinel.
+#[cfg(target_os = "macos")]
+pub(crate) fn dispatch_bezel_key_for_e2e(app: &AppHandle<tauri::Wry>, key: &str) {
     bezel_key(
         app.clone(),
         BezelKeyInput {
-            key: "Enter".into(),
+            key: key.into(),
             ctrl: false,
             meta: false,
             alt: false,
