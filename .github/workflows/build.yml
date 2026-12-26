@@ -161,7 +161,6 @@ jobs:
             src-tauri/target/release/ripcut*
             src-tauri/target/release/hookdaemon*
             src-tauri/target/release/mirror-target*
-            src-tauri/target/release/mirror-target*
           if-no-files-found: error
       - name: stage release bundles
         if: inputs.heavy != 'false' && inputs.bundles != 'none'
