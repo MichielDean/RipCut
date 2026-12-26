@@ -42,7 +42,9 @@ permissions:
 
 # one pipeline per branch at a time: a fresh push cancels the stale run
 concurrency:
-  group: pipeline-${{ github.ref }}
+  # v2 renamed 2026-12-26: the old "pipeline-" group leaked — an orphaned
+  # run kept holding it and every later main run stayed pending forever.
+  group: pipeline-v2-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 # Caller job names ("build + sign", "e2e") are the first half of the required
