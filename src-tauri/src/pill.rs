@@ -138,6 +138,14 @@ pub fn create(app: &AppHandle<Wry>) {
         WebviewWindowBuilder::new(app, PILL_LABEL, WebviewUrl::default()).transparent(true);
     #[cfg(not(target_os = "macos"))]
     let builder = WebviewWindowBuilder::new(app, PILL_LABEL, WebviewUrl::default());
+    // Windows builds the pill hidden: a visible-then-hide build maps the
+    // window for a frame before the hide lands, flashing a small empty
+    // window at every app launch. Show/hidden state still behaves: the
+    // settings window has always been a hidden-built window that later
+    // shows fine on Windows. Linux keeps the visible-then-hide build: a
+    // hidden-built window never maps when later shown there (GTK quirk).
+    #[cfg(target_os = "windows")]
+    let builder = builder.visible(false);
     let window = match builder
         .title("RipCut Dictation")
         .decorations(false)
