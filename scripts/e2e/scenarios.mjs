@@ -157,9 +157,17 @@ async function keyUntilReceipt(ctx, send, matchFn, { timeoutMs = 4000, attempts 
   return false;
 }
 const receiptNum = (line, field) => Number((line.match(new RegExp(`${field}=(\\d+)`)) || [])[1] ?? -1);
-// the app's armed paste auto-fires 1.5s after arming (the self-paste
-// window): every armed-state beat must resolve inside it
-const ARM_WINDOW = { timeoutMs: 500, intervalMs: 120, attempts: 2 };
+// selection receipts compare against the selection the bezel shows at the
+// take's start: a System Events tap sits in the delivery queue for seconds
+// and can land on top of a re-issued one, so absolute numbers
+// (selection === 1) misread a take whose earlier tap arrived late
+const selectionNow = (ctx) => receiptNum(ctx.os.lastViewLine?.() || '', 'selection');
+// beat receipts can sit dead for ~10s stretches on busy CI runners (observed
+// at :26.7) — so each receipt window is patient: re-issue the key a few
+// times over seconds, never a settle-sleep. An armed paste does NOT
+// auto-fire on this path (observed: a bezel stayed armed 10+ seconds
+// without a write), so extra patience is safe here.
+const ARM_WINDOW = { timeoutMs: 6000, intervalMs: 250, attempts: 3 };
 
 
 // app-side paste receipt: 'paste write outcome: Ok' lines in the app log;
@@ -618,7 +626,8 @@ async function walkBeats(ctx, beats) {
       await ctx.os.activateRipcut();
       await shot('bezel-open.png');
     }
-    const stepped1 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
+    const baseline = selectionNow(ctx);
+    const stepped1 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') > baseline, ARM_WINDOW);
     if (!stepped1) {
       console.log(`e2e: walk take ${take}: step receipt (selection 1) never arrived; Enter skipped`);
       continue;
@@ -680,8 +689,10 @@ async function searchBeats(ctx, beats) {
     }
     await beats.type(query);
     // the query lands in the focused mirror as scratch too: wait for the
-    // typed query to arrive before pressing Enter (reactive, not a settle)
-    await pollUntil(() => (readTarget() || '').endsWith(query), { timeoutMs: 4000, intervalMs: 200 });
+    // typed query to arrive before pressing Enter (reactive, not a settle) —
+    // the System Events channel can sit dead for ~10s stretches, so the
+    // wait spans one of those (see ARM_WINDOW)
+    await pollUntil(() => (readTarget() || '').endsWith(query), { timeoutMs: 12_000, intervalMs: 250 });
     await beats.enter();
     ok = await pollUntil(() => (readTarget() || '').endsWith(expected), { timeoutMs: 4000, intervalMs: 250 });
     if (!ok) {
@@ -792,9 +803,11 @@ async function selfPasteGuardBeats(ctx, beats) {
       await waitBezelVisible();
       await ctx.os.activateRipcut();
     }
-    stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
+    const baseline = selectionNow(ctx);
+    stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') > baseline, ARM_WINDOW);
     if (stepped2) {
-      stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 2, ARM_WINDOW);
+      const afterStep1 = selectionNow(ctx);
+      stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') > afterStep1, ARM_WINDOW);
     }
     take += 1;
   } while (!stepped2 && take <= 2);
