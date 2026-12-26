@@ -21,6 +21,16 @@ without a time budget waits forever.
    from any checkout of the repo (defaults: 30 min, 2 flake reruns). Run it in
    the background; it exits with one status line.
 
+   Arm it with the **PR number only**, never a run id: the watcher resolves
+   the branch's newest run itself, so it follows head changes and rerun
+   churn without re-arming; a caller-supplied run id goes stale the moment
+   the head changes. Re-arm (same command) after every push to the branch.
+   While it runs, read verdicts live from the stderr (they escape a `| tail`
+   pipe, which buffers stdout until the script exits) or by polling the
+   sidecar log (`PR_WATCH_LOG`, default `/tmp/pr-watch-<pr>.log`) — a
+   buffered `| tail` waiting for the exit is how a failed run sits unseen
+   for its whole timeout.
+
 2. Read the exit code:
    - `0` merged — proceed with landing the plane (sync primary checkout,
      remove the worktree, verify the merge commit).
@@ -50,6 +60,10 @@ run-gate waits there so the two bounded scripts stay single-purpose.
 
 ## Script mechanics (what it survives, and what it never does)
 
+- Every state transition (merge, hard failure, rerun, budget exit) lands
+  on stderr and in the sidecar log at the moment it happens — a watch a
+  shell wraps in `| tail` still surfaces its verdicts the moment the
+  script decides them.
 - A cancelled run re-arms the watch on the newest branch run; it never
   interprets a cancellation as a failure. An all-green branch run with a
   BEHIND branch updates the branch once (the bot goes idle), and an all-green

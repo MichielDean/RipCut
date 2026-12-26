@@ -18,7 +18,21 @@ DEADLINE=$(( $(date +%s) + MAX_MIN * 60 ))
 HEAD_SHA="$(gh_pr pr view "$PR" --json headRefOid --jq .headRefOid 2>/dev/null | cut -c1-40)"
 
 gh_pr() { gh "$@" --repo "$REPO"; }
-say() { echo "-- pr-watch: $*"; }
+function say() {
+  # Verdicts land live in two places: the stderr (which escapes any
+  # `| tail` pipe the caller wrapped around this script, so a caller
+  # buffering stdout reads them immediately) and the sidecar log
+  # (PR_WATCH_LOG, default /tmp/pr-watch-<pr>.log), which a background
+  # caller polls mid-run instead of waiting for the shell to exit.
+  local line="-- pr-watch: $*"
+  echo "$line" >&2
+  if [ -n "${PR_WATCH_LOG:-}" ]; then
+    echo "$line" >> "$PR_WATCH_LOG"
+  else
+    echo "$line" >> /tmp/pr-watch-${PR}.log
+  fi
+  echo "$line"
+}
 
 state() {
   gh_pr pr view "$PR" --json state,mergedAt,mergeStateStatus \
@@ -70,7 +84,7 @@ fix_conflict() {
 RETRIES_DONE=0
 S=""
 while :; do
-  [ "$(date +%s)" -ge "$DEADLINE" ] && { say "time budget exhausted ($MAX_MIN min)"; exit 4; }
+  [ "$(date +%s)" -ge "$DEADLINE" ] && { say "time budget exhausted ($MAX_MIN min); latest: ${RUN:-unpolled}"; exit 4; }
 
   S="$(state)"; STATE="${S%%|*}"; MERGED_TIME="$(echo "$S" | cut -d'|' -f2)"
   if [ "$STATE" = "MERGED" ]; then
