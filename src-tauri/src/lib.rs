@@ -325,11 +325,15 @@ fn e2e_watch_release(app: &tauri::App) {
         let _ = key_trigger.as_ref().map(|p| std::fs::remove_file(p));
         std::thread::spawn(move || {
             loop {
+                // sequential checks, never an else-if chain: each trigger
+                // must be observed on every iteration (a chained else-if
+                // starves a later trigger whose file simply isn't there)
                 if trigger.exists() {
                     let _ = std::fs::remove_file(&trigger);
                     diag::app_log(&app_handle, "e2e release dispatch");
                     crate::executor::request_paste(&app_handle);
-                } else if let Some(p) = enter_trigger.as_ref() {
+                }
+                if let Some(p) = enter_trigger.as_ref() {
                     if p.exists() {
                         let _ = std::fs::remove_file(p);
                         diag::app_log(&app_handle, "e2e bezel-enter dispatch");
@@ -346,7 +350,8 @@ fn e2e_watch_release(app: &tauri::App) {
                             ),
                         );
                     }
-                } else if let Some(p) = key_trigger.as_ref() {
+                }
+                if let Some(p) = key_trigger.as_ref() {
                     if p.exists() {
                         let key = std::fs::read_to_string(p).unwrap_or_default();
                         let _ = std::fs::remove_file(p);
