@@ -589,28 +589,55 @@ async function walkBeats(ctx, beats) {
     ctx.record('walk-prev-paste', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
-  const expected = store.textAt(1);
-  let stepped1 = false;
-  if (expected === null) {
-    ctx.record('walk-prev-paste', 'fail', 'store lacks a second text item to step to');
-    return false;
-  }
-  await ctx.os.chordWarmup?.();
-  await beats.open();
-  await ctx.os.waitBezelVisible(8000);
-  await ctx.os.activateRipcut();
-  await shot('bezel-open.png');
-  stepped1 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
-  if (stepped1) {
+  let ok = false;
+  let got = '';
+  let expects = null;
+  for (let take = 1; !ok && take <= 2; take += 1) {
+    if (take > 1) {
+      // the arm window is tight: a dropped step receipt ends the take
+      // without an Enter, and the leg is repeatable — close the bezel,
+      // clear the target, reopen. A pasted-but-unread take moves the item
+      // to the front (move_pasted_to_top), so the expected item is
+      // recomputed per take to stay "stepped back once, pasted item 2"
+      await beats.esc();
+      await waitBezelGone();
+      await resetTarget();
+      await beats.open();
+      await ctx.os.waitBezelVisible(8000);
+      await ctx.os.activateRipcut();
+    }
+    expects = store.textAt(1);
+    if (expects === null) {
+      ctx.record('walk-prev-paste', 'fail', 'store lacks a second text item to step to');
+      return false;
+    }
+    await ctx.os.chordWarmup?.();
+    if (take === 1) {
+      await beats.open();
+      await ctx.os.waitBezelVisible(8000);
+      await ctx.os.activateRipcut();
+      await shot('bezel-open.png');
+    }
+    const stepped1 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
+    if (!stepped1) {
+      console.log(`e2e: walk take ${take}: step receipt (selection 1) never arrived; Enter skipped`);
+      continue;
+    }
     await beats.enter();
+    await beats.release();
+    ok = await pollReadbackGte(ctx, expects, 12_000);
+    got = readTarget();
+    if (ok) {
+      ctx.record('walk-prev-paste', 'pass', `stepped back once, pasted item 2: ${expects}`, ['bezel-open.png']);
+      await beats.esc();
+      await waitBezelGone();
+      return true;
+    }
+    console.log(`e2e: walk take ${take}: paste write did not reach the target (readback '${got.slice(0, 40)}')`);
+    await beats.esc();
+    await waitBezelGone();
   }
-  await beats.release();
-  const ok = stepped1 && await pollReadbackGte(ctx, expected, 12_000);
-  const got = readTarget();
-  ctx.record('walk-prev-paste', ok ? 'pass' : 'fail', ok
-    ? `stepped back once, pasted item 2: ${expected}` : `readback '${got.slice(0, 80)}', expected item 2 '${expected}'`, ['bezel-open.png']);
-  await beats.esc();
-  await waitBezelGone();
+  ctx.record('walk-prev-paste', 'fail', `readback '${got.slice(0, 80)}', expected item 2 '${expects}'`, ['bezel-open.png']);
   return ok;
 }
 
