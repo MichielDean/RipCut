@@ -18,11 +18,16 @@ export async function startDictationServer({ transcript } = {}) {
 
   // the multipart `context` field a dictation upload carried (#230: the
   // client attaches where-spoken context; the T10 dev-wav beat asserts it
-  // rides the wire). Value runs from the part's blank line to its closing
-  // \r\n; null when the field was honestly absent (no app name).
+  // rides the wire). reqwest puts part headers (Content-Disposition with
+  // `name="context"`) before the value, so scan from that name marker to
+  // the header/body blank line. null when the field was honestly absent.
   const contextOf = (body) => {
-    const m = /name="context"\r\n\r\n([^\r]*)/.exec(body || '');
-    return m ? m[1] : null;
+    const at = (body || '').indexOf('name="context"');
+    if (at < 0) return null;
+    const after = body.slice(at);
+    const blank = after.indexOf('\r\n\r\n');
+    if (blank < 0) return null;
+    return after.slice(blank + 4, after.indexOf('\r\n--', blank));
   };
   const server = http.createServer((req, res) => {
     let body = '';
