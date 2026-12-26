@@ -97,6 +97,10 @@ jobs:
         id: week
         run: echo "week=$(date -u +'%g-w%V')" >> "$GITHUB_OUTPUT"
       - name: pipeline facts (event-derived values every consumer reuses)
+        # emits true/false strings; consumers read them with fromJSON(),
+        # which converts the string to a real boolean (a bare string is
+        # always truthy, so == 'true' style gates and fromJSON both work —
+        # fromJSON is the spelling used throughout)
         id: facts
         run: |
           if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
@@ -131,7 +135,7 @@ jobs:
           echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
       - name: taggate (exit on a version-sync commit)
         id: taggate
-        if: steps.facts.outputs.is_main_push == 'true'
+        if: fromJSON(steps.facts.outputs.is_main_push)
         run: |
           # a sync commit just landed and it must not spawn another release
           if [[ "$(git log -1 --pretty=%s)" == *"sync version modules"* ]]; then
@@ -142,7 +146,7 @@ jobs:
           echo "skip=false" >> "$GITHUB_OUTPUT"
       - name: a tag already points at HEAD — re-release it (retry continuity)
         if: >-
-          steps.facts.outputs.is_main_push == 'true' &&
+          fromJSON(steps.facts.outputs.is_main_push) &&
           steps.taggate.outputs.skip != 'true'
         id: existing
         run: |
@@ -156,7 +160,7 @@ jobs:
           fi
       - uses: mathieudutour/github-tag-action@v7
         if: >-
-          steps.facts.outputs.is_main_push == 'true' &&
+          fromJSON(steps.facts.outputs.is_main_push) &&
           steps.taggate.outputs.skip != 'true' &&
           steps.existing.outputs.tag == ''
         id: rc
@@ -172,7 +176,7 @@ jobs:
         # log-only step, after the version calculus, so the gate sees its
         # real output and a skipped release reads as an expected outcome
         if: >-
-          steps.facts.outputs.is_main_push == 'true' &&
+          fromJSON(steps.facts.outputs.is_main_push) &&
           steps.taggate.outputs.skip != 'true' &&
           steps.existing.outputs.tag == '' &&
           steps.rc.outputs.new_version == ''
@@ -182,7 +186,7 @@ jobs:
         # sync main right after the tag push so the tagged tree stays the
         # build source; the sync commit's subject is read by taggate next
         if: >-
-          steps.facts.outputs.is_main_push == 'true' &&
+          fromJSON(steps.facts.outputs.is_main_push) &&
           steps.taggate.outputs.skip != 'true' &&
           (steps.existing.outputs.tag != '' || steps.rc.outputs.new_version != '')
         env:
@@ -223,7 +227,7 @@ jobs:
     # pushes (a main release push or a tag) and build the full installer
     # set; PR and dispatch runs build bins only — nothing downstream of
     # e2e consumes installers.
-    if: ${{ needs.version.outputs.should_build == 'true' }}
+    if: ${{ fromJSON(needs.version.outputs.should_build) }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
@@ -237,7 +241,7 @@ jobs:
   build-macos:
     name: build + sign
     needs: [version, classify]
-    if: ${{ needs.version.outputs.should_build == 'true' }}
+    if: ${{ fromJSON(needs.version.outputs.should_build) }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
@@ -251,7 +255,7 @@ jobs:
   build-windows:
     name: build + sign
     needs: [version, classify]
-    if: ${{ needs.version.outputs.should_build == 'true' }}
+    if: ${{ fromJSON(needs.version.outputs.should_build) }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
@@ -324,6 +328,6 @@ jobs:
     name: update outdated PR branches
     needs: [version]
     if: >-
-      ${{ !cancelled() && needs.version.outputs.is_main_push == 'true' }}
+      ${{ !cancelled() && fromJSON(needs.version.outputs.is_main_push) }}
     uses: ./.github/workflows/auto-update-branches.yml
     secrets: inherit
