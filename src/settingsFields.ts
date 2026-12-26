@@ -19,6 +19,9 @@ export interface SettingsSnapshot {
   dictation_trigger_mode: string;
   start_minimized: boolean;
   move_pasted_to_top: boolean;
+  dictation_endpoint: string;
+  dictation_device: string;
+  dictation_keep_in_history: boolean;
   exclusions: ExclusionRuleInput[];
   window_size?: { width: number; height: number };
 }
@@ -33,6 +36,9 @@ export interface Draft {
   dictation_trigger_mode: string;
   start_minimized: boolean;
   move_pasted_to_top: boolean;
+  dictation_endpoint: string;
+  dictation_device: string;
+  dictation_keep_in_history: boolean;
   exclusionsText: string;
 }
 
@@ -57,6 +63,9 @@ export const FIELD_PATCH_TAGS = [
   "cancel_key",
   "start_minimized",
   "move_pasted_to_top",
+  "dictation_endpoint",
+  "dictation_device",
+  "dictation_keep_in_history",
   "exclusions",
   "window_size",
 ] as const;

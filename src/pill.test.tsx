@@ -30,6 +30,16 @@ function emitState(stage: PillStage, error?: string) {
   });
 }
 
+function emitStateToken(
+  stage: PillStage,
+  token?: number | null,
+  error?: string,
+) {
+  act(() => {
+    handlerFor("dictation-state")({ payload: { stage, token, error } });
+  });
+}
+
 function emitLevel(level: number) {
   act(() => {
     handlerFor("dictation-level")({ payload: { level } });
@@ -99,6 +109,48 @@ describe("the pill view", () => {
     await renderPill();
     emitState("error", "dictation endpoint not configured");
     expect(screen.getByTestId("pill-error").title).toContain("endpoint not configured");
+  });
+
+  it("renders the server-unavailable state as its own visible stage", async () => {
+    await renderPill();
+    emitState("unavailable", "dictation server not responding");
+    const body = screen.getByTestId("pill-unavailable");
+    expect(body.title).toContain("not responding");
+    // the message renders, so the cooldown face carries the cause
+    expect(body.textContent).toContain("not responding");
+  });
+
+  it("a token-bearing stage from a different take never overwrites the live one", async () => {
+    await renderPill();
+    emitStateToken("recording", 2);
+    emitStateToken("unavailable", 1, "stale server timeout");
+    expect(screen.getByTestId("pill-live")).toBeTruthy();
+    // the stale stage also never schedules the older take's dismissal —
+    // the pill still shows take 2's recording render
+    expect(screen.queryByTestId("pill-unavailable")).toBeNull();
+  });
+
+  it("the current take's token-bearing stages still apply", async () => {
+    await renderPill();
+    emitStateToken("recording", 2);
+    emitStateToken("delivered", 2);
+    expect(screen.getByTestId("pill-done")).toBeTruthy();
+  });
+
+  it("token-less (old-schema) events still apply, defaulting gracefully", async () => {
+    await renderPill();
+    emitStateToken("recording", 2);
+    emitState("error", "old rust build");
+    expect(screen.getByTestId("pill-error").title).toContain("old rust build");
+  });
+
+  it("a fresh take's recording claims the pill identity after a late stage", async () => {
+    await renderPill();
+    emitStateToken("unavailable", 1, "old take's timeout");
+    // pill idle first: the stage applies; then a fresh recording must
+    // not be swallowed by the stale take's token
+    emitStateToken("recording", 2);
+    expect(screen.getByTestId("pill-live")).toBeTruthy();
   });
 
   it("discarded and cancelled keep the idle render (the window hides next)", async () => {

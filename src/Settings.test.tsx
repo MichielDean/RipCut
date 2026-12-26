@@ -15,6 +15,9 @@ const savedSettings = {
   history_limit: 250,
   start_minimized: true,
   move_pasted_to_top: false,
+  dictation_endpoint: "http://127.0.0.1:11435",
+  dictation_device: "",
+  dictation_keep_in_history: false,
 };
 
 const loadDefaults = () => {
@@ -25,6 +28,19 @@ const loadDefaults = () => {
     if (cmd === "check_update") return Promise.resolve(null);
     if (cmd === "get_autostart") return Promise.resolve(false);
     if (cmd === "set_autostart") return Promise.resolve(true);
+    if (cmd === "dictation_list_devices")
+      return Promise.resolve([
+        { name: "Blue Yeti", is_default: true },
+        { name: "Laptop Mic", is_default: false },
+      ]);
+    if (cmd === "dictation_test_connection")
+      return Promise.resolve({
+        ok: true,
+        ready: true,
+        model: "parakeet",
+        models: ["parakeet", "whisper-small"],
+        error: null,
+      });
     return Promise.resolve(undefined);
   });
 };
@@ -35,6 +51,204 @@ async function renderLoaded() {
 }
 
 beforeEach(loadDefaults);
+
+describe("dictation settings (slice #201)", () => {
+  it("loads the saved device into the picker and lists the cpal inputs", async () => {
+    mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+      if (cmd === "get_settings")
+        return Promise.resolve({ ...savedSettings, dictation_device: "Blue Yeti" });
+      if (cmd === "update_settings") return Promise.resolve(savedSettings);
+      if (cmd === "dictation_list_devices")
+        return Promise.resolve([
+          { name: "Blue Yeti", is_default: true },
+          { name: "Laptop Mic", is_default: false },
+        ]);
+      return Promise.resolve(undefined);
+    });
+    render(<SettingsPage />);
+    const select = screen.getByLabelText(/Microphone/i) as HTMLSelectElement;
+    await waitFor(() => expect(select.value).toBe("Blue Yeti"));
+    expect(screen.getByRole("option", { name: /System default/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /Laptop Mic/ })).toBeInTheDocument();
+  });
+
+  it("selecting a device commits the field and pre-warms the route", async () => {
+    await renderLoaded();
+    await userEvent.selectOptions(
+      screen.getByLabelText(/Microphone/i),
+      screen.getByRole("option", { name: /Laptop Mic/ }),
+    );
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: { field: "dictation_device", value: "Laptop Mic" },
+      }),
+    );
+    expect(mockedInvoke).toHaveBeenCalledWith("dictation_prewarm", {
+      device: "Laptop Mic",
+    });
+  });
+
+  it("selecting System default pre-warms with a null device", async () => {
+    await renderLoaded();
+    await userEvent.selectOptions(
+      screen.getByLabelText(/Microphone/i),
+      screen.getByRole("option", { name: /System default/ }),
+    );
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith("dictation_prewarm", {
+        device: null,
+      }),
+    );
+  });
+
+  it("shows an honest state when the device list read fails", async () => {
+    mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+      if (cmd === "get_settings")
+        return Promise.resolve({ ...savedSettings, dictation_device: "Unplugged BT" });
+      if (cmd === "update_settings") return Promise.resolve(savedSettings);
+      return cmd === "dictation_list_devices"
+        ? Promise.reject(new Error("nope"))
+        : Promise.resolve(undefined);
+    });
+    render(<SettingsPage />);
+    await waitFor(() =>
+      expect(screen.getByText(/microphone list unavailable/)).toBeInTheDocument(),
+    );
+    // the read failed, not the setting: the honest-path select stays
+    // live (the saved device can still be recommitted as its own value)
+    const select = screen.getByLabelText(/Microphone/i) as HTMLSelectElement;
+    await waitFor(() => expect(select.disabled).toBe(false));
+    expect(screen.getByRole("option", { name: /unavailable/i })).toBeTruthy();
+  });
+
+  it("the test-connection control stays dead while the endpoint is empty", async () => {
+    mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+      if (cmd === "get_settings")
+        return Promise.resolve({ ...savedSettings, dictation_endpoint: "" });
+      if (cmd === "update_settings") return Promise.resolve(savedSettings);
+      return Promise.resolve(undefined);
+    });
+    render(<SettingsPage />);
+    const button = (await screen.findByRole("button", {
+      name: /Test dictation connection/i,
+    })) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    expect(screen.getByLabelText(/Dictation server URL/i)).toHaveDisplayValue("");
+    expect(
+      screen.getByText(/nothing calls the network while it is empty/i),
+    ).toBeInTheDocument();
+  });
+
+  it("the test-connection probe reports health, model and proxy models", async () => {
+    await renderLoaded();
+    await userEvent.click(
+      screen.getByRole("button", { name: /Test dictation connection/i }),
+    );
+    expect(mockedInvoke).toHaveBeenCalledWith("dictation_test_connection", {
+      endpoint: "http://127.0.0.1:11435",
+    });
+    await waitFor(() => {
+      const result = screen.getByTestId("dictation-test-result").textContent ?? "";
+      expect(result).toMatch(/ready/);
+      expect(result).toMatch(/model parakeet/);
+      expect(result).toMatch(/whisper-small/);
+    });
+  });
+
+  it("a failed test-connection probe shows the failure, not a silent reset", async () => {
+    mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+      if (cmd === "get_settings") return Promise.resolve(savedSettings);
+      if (cmd === "update_settings") return Promise.resolve(savedSettings);
+      if (cmd === "dictation_test_connection")
+        return Promise.resolve({
+          ok: false,
+          ready: null,
+          model: null,
+          models: [],
+          error: "network error: connection refused",
+        });
+      return Promise.resolve(undefined);
+    });
+    render(<SettingsPage />);
+    const button = await screen.findByRole("button", {
+      name: /Test dictation connection/i,
+    });
+    await userEvent.click(button);
+    await waitFor(() => {
+      const result = screen.getByTestId("dictation-test-result").textContent ?? "";
+      expect(result).toMatch(/connection refused/i);
+    });
+  });
+
+  it("committing a new endpoint URL applies the trimmed value on blur", async () => {
+    await renderLoaded();
+    const input = screen.getByLabelText(/Dictation server URL/i);
+    fireEvent.change(input, { target: { value: " http://new:11435 " } });
+    fireEvent.blur(input);
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: { field: "dictation_endpoint", value: "http://new:11435" },
+      }),
+    );
+  });
+
+  it("a device missing from the host's list renders honestly instead of reading as the default", async () => {
+    mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+      if (cmd === "get_settings")
+        return Promise.resolve({ ...savedSettings, dictation_device: "Unplugged BT" });
+      if (cmd === "update_settings") return Promise.resolve(savedSettings);
+      if (cmd === "dictation_list_devices")
+        return Promise.resolve([{ name: "Laptop Mic", is_default: true }]);
+      return Promise.resolve(undefined);
+    });
+    render(<SettingsPage />);
+    const select = (await screen.findByLabelText(/Microphone/i)) as HTMLSelectElement;
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: /Unplugged BT \(unavailable\)/ })).toBeInTheDocument(),
+    );
+    // the value stays the saved name, so a recommit keeps working
+    expect(select.value).toBe("Unplugged BT");
+    await userEvent.selectOptions(
+      select,
+      screen.getByRole("option", { name: /Unplugged BT/ }),
+    );
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith("dictation_prewarm", {
+        device: "Unplugged BT",
+      }),
+    );
+  });
+
+  it("the saved device present in the list renders no extra option", async () => {
+    mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+      if (cmd === "get_settings")
+        return Promise.resolve({ ...savedSettings, dictation_device: "Blue Yeti" });
+      if (cmd === "update_settings") return Promise.resolve(savedSettings);
+      if (cmd === "dictation_list_devices")
+        return Promise.resolve([{ name: "Blue Yeti", is_default: true }]);
+      return Promise.resolve(undefined);
+    });
+    render(<SettingsPage />);
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText(/Microphone/i) as HTMLSelectElement).disabled,
+      ).toBe(false),
+    );
+    expect(screen.queryByRole("option", { name: /unavailable/ })).toBeNull();
+  });
+
+  it("keep-in-history commits as one field like the other toggles", async () => {
+    await renderLoaded();
+    await userEvent.click(
+      screen.getByLabelText(/Keep dictation takes in clipboard history/i),
+    );
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: { field: "dictation_keep_in_history", value: true },
+      }),
+    );
+  });
+});
 
 describe("Settings page", () => {
   it("loads saved settings into the controls", async () => {

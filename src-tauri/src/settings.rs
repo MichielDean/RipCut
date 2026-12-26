@@ -31,6 +31,15 @@ impl Settings {
         }
     }
 
+    /// The dictate hotkey as parseable, "hold"/"toggle", and so on — every
+    /// config-read helper in one impl. The dictation endpoint resolves
+    /// through dictation::resolve_endpoint (settings first, env fallback).
+    /// The remembered capture device: None when unset (system default).
+    pub fn dictation_device(&self) -> Option<String> {
+        let device = self.dictation_device.trim();
+        (!device.is_empty()).then(|| device.to_string())
+    }
+
     /// The dictation latch mode as the router core reads it: an
     /// unrecognized stored value falls back to the donor default (hold).
     pub fn dictation_mode(&self) -> DictateMode {
@@ -105,6 +114,14 @@ pub struct Settings {
     /// concealed from clipboard-history managers and suppressed from the
     /// capture poller; when on, the write is plain and recorded.
     pub dictation_keep_in_history: bool,
+    /// The dictation server root, e.g. `http://192.168.1.20:11435`
+    /// (decision #187: empty default — the app never calls anywhere
+    /// unconfigured; a dictation trigger with this unset shows the
+    /// first-run 'not configured' state instead of reaching the network).
+    pub dictation_endpoint: String,
+    /// The remembered capture device for dictation: an input-device name
+    /// from the cpal picker. Empty means the system default input.
+    pub dictation_device: String,
     /// Password/exclusion rules: skip capture on a content-regex match
     /// (optionally process-scoped), an excluded source process, or a
     /// do-not-monitor marker convention. Default: the major password
@@ -195,6 +212,8 @@ impl Default for Settings {
             start_minimized: true,
             move_pasted_to_top: true,
             dictation_keep_in_history: false,
+            dictation_endpoint: String::new(),
+            dictation_device: String::new(),
             exclusions: crate::exclusions::default_rules(),
             window_size: None,
         }
@@ -374,6 +393,17 @@ pub enum FieldPatch {
     StartMinimized(bool),
     MovePastedToTop(bool),
     Exclusions(Vec<ExclusionRule>),
+    /// The dictation server root. An empty value is valid and means the
+    /// first-run 'not configured' state — clearing the URL must never
+    /// strand the app calling a remembered one.
+    DictationEndpoint(String),
+    /// The remembered input-device name for dictation; empty = system
+    /// default. Any name is storable (a device can vanish — a mid-run
+    /// disconnect); the capture side resolves and errors honestly at
+    /// trigger time.
+    DictationDevice(String),
+    /// Whether dictation takes enter this app's clipboard history.
+    DictationKeepInHistory(bool),
     /// The settings window's remembered size. The window itself is the live
     /// consumer: the resize handler at the window applies settle values with
     /// a debounce, and the window's build restores from the cell. The
@@ -557,6 +587,29 @@ fn commit(updated: &mut Settings, patch: FieldPatch) -> Result<Option<EffectKind
         }
         FieldPatch::MovePastedToTop(value) => {
             updated.move_pasted_to_top = value;
+        }
+        FieldPatch::DictationEndpoint(url) => {
+            let trimmed = url.trim().to_string();
+            if !trimmed.is_empty() {
+                // The one format authority: what the transport's URL join
+                // accepts, validated at the settings seam instead of the
+                // first take. A non-http(s) scheme points the app
+                // somewhere no dictation server speaks.
+                let parsed = reqwest::Url::parse(&trimmed)
+                    .map_err(|e| format!("invalid dictation endpoint {trimmed:?}: {e}"))?;
+                if parsed.scheme() != "http" && parsed.scheme() != "https" {
+                    return Err(format!(
+                        "invalid dictation endpoint {trimmed:?} (expected an http(s):// URL)"
+                    ));
+                }
+            }
+            updated.dictation_endpoint = trimmed;
+        }
+        FieldPatch::DictationDevice(device) => {
+            updated.dictation_device = device.trim().to_string();
+        }
+        FieldPatch::DictationKeepInHistory(value) => {
+            updated.dictation_keep_in_history = value;
         }
         FieldPatch::Exclusions(exclusions) => {
             // Validate every content regex before saving so a typo in one
@@ -1030,6 +1083,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn dictation_field_patches_follow_the_commit_protocol() {
+        let mut effects = RecordingEffects::default();
+        let cell = SettingsCell::new(Settings::default());
+        let dir = std::env::temp_dir()
+            .join("ripcut-settings-test-apply")
+            .join("dictation-settings");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+
+        for (patch, ok) in [
+            (
+                FieldPatch::DictationEndpoint("http://127.0.0.1:11435".into()),
+                true,
+            ),
+            (FieldPatch::DictationEndpoint("  ".into()), true),
+            (FieldPatch::DictationEndpoint("not a url".into()), false),
+            (
+                FieldPatch::DictationEndpoint("ftp://host:11435".into()),
+                false,
+            ),
+            (FieldPatch::DictationDevice("Blue Yeti".into()), true),
+            (FieldPatch::DictationKeepInHistory(true), true),
+        ] {
+            let result = apply(
+                &cell,
+                &RulesCell::new(ExclusionRules::none()),
+                Some(&path),
+                patch,
+                &mut effects,
+            );
+            if result.is_ok() != ok {
+                panic!("patch ok mismatch: {result:?} (expected ok={ok})");
+            }
+        }
+        // The last accepted endpoint patch ("  ") trims to the first-run
+        // empty state; the device and toggle live alongside it, and the
+        // hotkey registry is untouched by dictation-only fields.
+        let snap = cell.snapshot();
+        assert_eq!(snap.dictation_endpoint, "");
+        assert_eq!(snap.dictation_device, "Blue Yeti");
+        assert!(snap.dictation_keep_in_history);
+        assert!(effects.hotkeys.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cleared_dictation_endpoint_lands_empty_and_persists_so() {
+        // clearing the URL (first-run state restores) is a valid commit
+        let mut effects = RecordingEffects::default();
+        let (cell, _rules, path) = test_apply(
+            "dictation-endpoint-clear",
+            FieldPatch::DictationEndpoint("   ".into()),
+            &mut effects,
+        );
+        assert_eq!(cell.with(|s| s.dictation_endpoint.clone()), "");
+        assert_eq!(Settings::load(&path).dictation_endpoint, "");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
     /// Records the effects apply() runs, standing in for the OS adapter.
     #[derive(Default)]
     struct RecordingEffects {
@@ -1204,6 +1317,8 @@ mod tests {
             start_minimized: true,
             move_pasted_to_top: true,
             dictation_keep_in_history: true,
+            dictation_endpoint: "http://192.168.1.20:11435".into(),
+            dictation_device: "Blue Yeti".into(),
             exclusions: vec![ExclusionRule::scoped("secret-[0-9]+", Some("Vault"))],
             window_size: Some(WindowSize {
                 width: 700,
@@ -1220,6 +1335,11 @@ mod tests {
         assert_eq!(loaded.exclusions[0].pattern, "secret-[0-9]+");
         assert_eq!(loaded.exclusions[0].process.as_deref(), Some("Vault"));
         assert!(loaded.dictation_keep_in_history);
+        assert_eq!(
+            loaded.dictation_endpoint.as_str(),
+            "http://192.168.1.20:11435"
+        );
+        assert_eq!(loaded.dictation_device.as_str(), "Blue Yeti");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

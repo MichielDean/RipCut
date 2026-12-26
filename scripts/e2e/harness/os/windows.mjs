@@ -396,6 +396,7 @@ const api = {
   store,
   appPath: () => APP,
   appDataDir: () => APP_DATA,
+  settingsPath: () => path.join(APP_DATA, 'settings.json'),
   appVersionFromPackage: () => JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version,
   lastViewLine,
   viewLogPath: () => VIEW_LOG,
