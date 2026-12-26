@@ -95,6 +95,30 @@ pub struct TakeRecord {
     pub note: Option<String>,
 }
 
+/// Why `saved_audio` refuses a read — the distinction the Re-transcribe
+/// surface reports visibly (#200): no such entry, the entry carries no
+/// saved audio (expired in the 30-day window or a text-only take), or
+/// the file vanished between the load's existence check and this read
+/// (the toctou case; the dead ref is dropped so the next reader hears it).
+#[derive(Debug, PartialEq, Eq)]
+pub enum AudioRefusal {
+    NoEntry(u64),
+    NoAudio(u64),
+    FileGone(u64),
+}
+
+impl std::fmt::Display for AudioRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoEntry(id) => write!(f, "entry {id} not found"),
+            Self::NoAudio(id) => {
+                write!(f, "entry {id} has no saved audio (expired or text-only)")
+            }
+            Self::FileGone(id) => write!(f, "entry {id}'s audio file is gone"),
+        }
+    }
+}
+
 pub struct DictationStore {
     path: PathBuf,
     audio_dir: PathBuf,
@@ -304,6 +328,114 @@ impl DictationStore {
             }
         }
         pruned
+    }
+
+    /// Removes one entry by id: the row leaves the persisted list and the
+    /// entry's own audio file goes with it — delete is total (the panel's
+    /// delete acts on text AND audio; a lone transcript with an audible
+    /// file behind it is data the user asked to be rid of). Crash-safe by
+    /// the same order as prune: the entry list is saved first, the file
+    /// deleted after, so an interrupted delete leaves an orphan the sweep
+    /// removes (never a dangling reference). Returns the removed entry, or
+    /// `None` when no row carries `id` (a stale panel list racing a
+    /// mutation elsewhere: the call is an honest no-op, not an error).
+    pub fn delete_entry(&mut self, id: u64) -> Option<DictationEntry> {
+        self.ensure_loaded();
+        let idx = self.entries.iter().position(|e| e.id == id)?;
+        let entry = self.entries.remove(idx);
+        self.save();
+        if let Some(name) = &entry.audio {
+            let path = self.audio_dir.join(name);
+            if let Err(e) = fs::remove_file(&path) {
+                log::warn!("dictation audio delete failed for {name}: {e}");
+            }
+        }
+        Some(entry)
+    }
+
+    /// Removes every entry and deletes every audio artifact under the
+    /// audio dir: the clear-all surface (#200), the same drain the tray's
+    /// store sync follows. Returns the number of removed entries.
+    pub fn clear_all(&mut self) -> usize {
+        self.ensure_loaded();
+        let removed = self.entries.len();
+        if removed == 0 {
+            return 0;
+        }
+        self.entries = Vec::new();
+        self.save();
+        if let Ok(names) = fs::read_dir(&self.audio_dir) {
+            for item in names.flatten() {
+                if let Ok(name) = item.file_name().into_string()
+                    && (name.ends_with(".wav") || name.ends_with(".wav.tmp"))
+                    && let Err(e) = fs::remove_file(item.path())
+                {
+                    log::warn!("dictation audio clear failed for {name}: {e}");
+                }
+            }
+        }
+        removed
+    }
+
+    /// Replaces one entry's transcript (the Re-transcribe write surface,
+    /// #200): id, created_ms, audio reference and receipt slots stay — the
+    /// update rewords the take that exists, it never re-dates it.
+    /// Returns the updated entry, or `None` when the id is gone (the same
+    /// stale-list posture as `delete_entry`). Nothing to save is skipped:
+    /// a write-through save keeps the file honest for the next load.
+    pub fn update_transcript(
+        &mut self,
+        id: u64,
+        text: String,
+        chain: Option<String>,
+    ) -> Option<DictationEntry> {
+        self.ensure_loaded();
+        let entry = self.entries.iter_mut().find(|e| e.id == id).map(|e| {
+            e.text = text;
+            if chain.is_some() {
+                e.chain = chain;
+            }
+            e.clone()
+        })?;
+        self.save();
+        Some(entry)
+    }
+
+    /// The saved WAV bytes for one entry: the Re-transcribe input. The
+    /// toctou case (the file gone at click time) refuses here — the
+    /// caller surfaces a visible failure, never a silent crash — and for
+    /// a `FileGone` the dead reference is dropped at once so the entry's
+    /// audio slot goes stale immediately.
+    pub fn saved_audio(&mut self, id: u64) -> Result<Vec<u8>, AudioRefusal> {
+        self.ensure_loaded();
+        let Some(name) = self
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.audio.clone())
+        else {
+            let has_entry = self.entries.iter().any(|e| e.id == id);
+            return Err(if has_entry {
+                AudioRefusal::NoAudio(id)
+            } else {
+                AudioRefusal::NoEntry(id)
+            });
+        };
+        match fs::read(self.audio_dir.join(&name)) {
+            Ok(bytes) => Ok(bytes),
+            Err(e) => {
+                log::warn!("dictation audio read failed for {name}: {e}");
+                if let Some(entry) = self
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.audio.as_deref() == Some(name.as_str()))
+                {
+                    entry.audio = None;
+                    self.save();
+                }
+                Err(AudioRefusal::FileGone(id))
+            }
+        }
     }
 
     /// Every entry, oldest first — the panel's read surface (#200). The
@@ -954,6 +1086,195 @@ mod tests {
             head.audio.as_deref(),
             entry.audio.as_deref(),
             "real refs stay"
+        );
+    }
+
+    // ——— the panel's mutations (#200) ———
+
+    #[test]
+    fn delete_entry_removes_the_row_and_its_audio_file() {
+        let (dir, mut s) = fresh();
+        let kept = s.record_take(take("kept", 1)).expect("stored");
+        let gone = s
+            .record_take(TakeRecord {
+                wav: Some(wav_bytes()),
+                ..take("gone with audio", 2)
+            })
+            .expect("stored");
+        let audio_path = dir
+            .path()
+            .join("dictations.json.audio")
+            .join(gone.audio.as_deref().expect("audio name"));
+
+        let removed = s.delete_entry(gone.id).expect("removed");
+        assert_eq!(removed.text, "gone with audio");
+        assert!(!audio_path.exists(), "the entry's own audio went with it");
+        let rows = s.history();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, kept.id, "the untouched take stays");
+        // the removal is persisted, not just in-memory
+        assert_eq!(
+            DictationStore::new(dir.path().join("dictations.json"))
+                .history()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn delete_of_an_unknown_id_is_a_honest_no_op() {
+        let (_dir, mut s) = fresh();
+        s.record_take(take("only", 1));
+        assert!(s.delete_entry(999).is_none());
+        assert_eq!(s.history().len(), 1, "nothing moved");
+    }
+
+    #[test]
+    fn clear_all_removes_every_row_and_every_audio_artifact() {
+        let (dir, mut s) = fresh();
+        s.record_take(TakeRecord {
+            wav: Some(wav_bytes()),
+            ..take("a", 1)
+        });
+        s.record_take(TakeRecord {
+            wav: Some(wav_bytes()),
+            ..take("b", 2)
+        });
+        s.record_take(take("text-only", 3));
+        let removed = s.clear_all();
+        assert_eq!(removed, 3);
+        assert!(s.history().is_empty());
+        assert!(s.last().is_none(), "the resend slot drains with the store");
+        let audio_dir = dir.path().join("dictations.json.audio");
+        assert!(
+            !fs::read_dir(&audio_dir).unwrap().any(|i| i
+                .unwrap()
+                .file_name()
+                .into_string()
+                .is_ok_and(|n| n.ends_with(".wav"))),
+            "no wav artifact survives clear-all"
+        );
+        // the drain is persisted
+        assert!(
+            DictationStore::new(dir.path().join("dictations.json"))
+                .history()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn clear_all_on_an_empty_store_is_zero() {
+        let (_dir, mut s) = fresh();
+        assert_eq!(s.clear_all(), 0);
+    }
+
+    #[test]
+    fn update_transcript_rewords_and_keeps_identity() {
+        let (dir, mut s) = fresh();
+        let entry = s
+            .record_take(TakeRecord {
+                wav: Some(wav_bytes()),
+                ..take("before polish", now_ms())
+            })
+            .expect("stored");
+        let updated = s
+            .update_transcript(
+                entry.id,
+                "after polish".into(),
+                Some("pipeline:redone".into()),
+            )
+            .expect("updated");
+        assert_eq!(updated.id, entry.id, "the id stays");
+        assert_eq!(
+            updated.created_ms, entry.created_ms,
+            "the take keeps its date"
+        );
+        assert_eq!(updated.audio, entry.audio, "the audio reference stays");
+        assert_eq!(updated.text, "after polish");
+        assert_eq!(updated.chain.as_deref(), Some("pipeline:redone"));
+        let reopened = DictationStore::new(dir.path().join("dictations.json"))
+            .last()
+            .expect("slot");
+        assert_eq!(reopened.text, "after polish", "the rewording is persisted");
+    }
+
+    #[test]
+    fn update_of_an_unknown_id_is_a_no_op() {
+        let (_dir, mut s) = fresh();
+        s.record_take(take("only", 1));
+        assert!(s.update_transcript(999, "x".into(), None).is_none());
+        assert_eq!(s.history()[0].text, "only");
+    }
+
+    #[test]
+    fn deleting_the_head_drains_the_resend_slot() {
+        // the tray-sync fact the panel's mutations must produce: the
+        // resend read (last()) reflects delete and clear
+        let (_dir, mut s) = fresh();
+        s.record_take(take("older", 1));
+        let head = s.record_take(take("newer", 2)).expect("head");
+        assert!(s.last().is_some());
+        s.delete_entry(head.id).expect("removed");
+        assert_eq!(
+            s.last().expect("the older take becomes the slot").text,
+            "older"
+        );
+        s.clear_all();
+        assert!(s.last().is_none(), "clear-all drains the slot");
+    }
+
+    #[test]
+    fn saved_audio_reads_the_wav_and_refuses_honestly() {
+        let (dir, mut s) = fresh();
+        let entry = s
+            .record_take(TakeRecord {
+                wav: Some(wav_bytes()),
+                ..take("with audio", now_ms())
+            })
+            .expect("stored");
+        let text_only = s.record_take(take("no audio", 2)).expect("stored");
+        // a live reference reads back the very bytes the store wrote
+        assert_eq!(
+            s.saved_audio(entry.id).expect("audio bytes"),
+            wav_bytes(),
+            "the re-transcribe input is the take's own wav"
+        );
+        assert_eq!(
+            s.saved_audio(text_only.id).unwrap_err(),
+            AudioRefusal::NoAudio(text_only.id),
+            "a text-only take has nothing to re-run"
+        );
+        assert_eq!(
+            s.saved_audio(999).unwrap_err(),
+            AudioRefusal::NoEntry(999),
+            "an unknown id refuses as itself"
+        );
+        // toctou: the file vanishes between the load's existence check and
+        // the click — the read refuses visibly, and the dead ref is
+        // cleared (and persisted) so the entry reads as audio-less
+        let audio_path = dir
+            .path()
+            .join("dictations.json.audio")
+            .join(entry.audio.as_deref().expect("audio name"));
+        fs::remove_file(&audio_path).unwrap();
+        assert_eq!(
+            s.saved_audio(entry.id).unwrap_err(),
+            AudioRefusal::FileGone(entry.id)
+        );
+        assert!(
+            s.history()
+                .iter()
+                .find(|e| e.id == entry.id)
+                .expect("entry")
+                .audio
+                .is_none(),
+            "the dead ref is dropped at the refusal"
+        );
+        assert!(
+            DictationStore::new(dir.path().join("dictations.json")).history()[0]
+                .audio
+                .is_none(),
+            "the cleared dead ref is persisted"
         );
     }
 

@@ -70,6 +70,23 @@ answering the deterministic transcript:
 | dictation-resend | the bound resend chord (`hotkey_resend`) re-pastes the persisted slot head into the focused mirror target with zero capture (`dictation resend dispatched` receipt; mac skips honestly — runner synthetic keys never reach the OS hotkey registration) |
 | dictation-auto-stop | the 5-minute watchdog + token-atomic stop, recorded live on #196 (a real 5-minute hold is out of run budget per leg) |
 
+Dictation-panel beats (`scripts/e2e/panel-beats.mjs`) run right after the
+dictation beats on every OS whose adapter exposes the panel primitives
+(linux; adapters without them skip honestly). The panel is tray-opened
+and no runner can reach a tray menu, so the beats ride `--panel-open` —
+the tray item's own show path (`panel::show`), fired at startup.
+Actions are driven on the panel's keyboard routes (the same handlers the
+buttons fire), so no beat depends on click geometry:
+
+| panel beat | assertion source |
+|---|---|
+| panel-open | the panel window's real map state + the `panel rendered: entries=N groups=M discarded=hidden app=<version>` receipt (one seeded take, through the app's dev trigger) |
+| panel-delete | the Delete key routes the delete handler: `panel mutation: delete … remaining=…` receipt + a drained `dictations.json` + `tray resend entry: drained` (the store-drain tray sync) |
+| panel-re-transcribe | the saved wav re-runs the transport (`panel re-transcribe: entry=… ok` receipt); the store head rewords to the stub's transcript with id/created_ms carried |
+| panel-re-transcribe-expired | the audio file deleted out from under the live entry: the `panel re-transcribe: entry=… failed: …audio file is gone` receipt, the entry's text unchanged (toctou, visible failure, no retry) |
+| panel-clear-all | the two-gesture clear (`a` again executes): `panel mutation: clear …` receipt, empty entries array, audio dir empty |
+| panel-show-discarded | a seeded discarded entry (note carries the reason) hidden behind the toggle: the `s` key flips the render receipt to `discarded=shown` with both entries counted |
+
 CI runs one driver per runner (`pipeline.yml` job `e2e`, matrix
 ubuntu/windows/macos; windows and linux each run their complete chain,
 macos the core gate by default) — all three now run the shared node

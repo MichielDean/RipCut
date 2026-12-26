@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import App from "./App";
 import Pill from "./Pill";
+import Panel from "./Panel";
 import "./index.css";
 
 // Windows WebView2 renders transparent windows as black: mark the OS so
@@ -21,16 +22,23 @@ if (getCurrentWebviewWindow().label === "pill") {
   document.body.classList.add("pill");
 }
 
+// The dictation history panel (ticket #200) is its own windowed view.
+if (getCurrentWebviewWindow().label === "panel") {
+  document.body.classList.add("panel");
+}
+
 // The dictation pill is its own window with its own view (decision #186);
 // everything else stays the bezel/settings App.
 const label = getCurrentWebviewWindow().label;
 const root =
   label === "pill"
     ? React.createElement(Pill)
-    : React.createElement(
-        React.StrictMode,
-        null,
-        React.createElement(App),
-      );
+    : label === "panel"
+      ? React.createElement(Panel)
+      : React.createElement(
+          React.StrictMode,
+          null,
+          React.createElement(App),
+        );
 
 ReactDOM.createRoot(document.getElementById("root")!).render(root);
