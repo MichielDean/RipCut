@@ -64,6 +64,12 @@ run-gate waits there so the two bounded scripts stay single-purpose.
   on stderr and in the sidecar log at the moment it happens — a watch a
   shell wraps in `| tail` still surfaces its verdicts the moment the
   script decides them.
+- GitHub clears auto-merge whenever the head moves, and the branch bot's
+  update step can skip, so an all-green run on a BEHIND or BLOCKED branch
+  re-arms the squash auto-merge; a still-BEHIND branch gets at most two
+  watch-driven branch updates (the bot's job, taken over only when it
+  goes idle), and a merge that stays BLOCKED after re-arming exits 3 for
+  a human decision (approvals or branch rules the watch cannot satisfy).
 - A cancelled run re-arms the watch on the newest branch run; it never
   interprets a cancellation as a failure. An all-green branch run with a
   BEHIND branch updates the branch once (the bot goes idle), and an all-green
