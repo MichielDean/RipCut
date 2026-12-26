@@ -122,6 +122,16 @@ pub trait ClipSource {
     fn carries_history_exclude(&mut self) -> bool {
         false
     }
+    /// Rescue read after the in-process clipboard handle stops serving
+    /// content (observed on CI linux runners: arboard's process-global X11
+    /// backend answers "not available" after an ownership event, while a
+    /// fresh-connection reader — xclip -o — reads the same selection
+    /// fine). Returns None on platforms or situations without the
+    /// subprocess reader; the poller counts failures and tries this once
+    /// the failures look persistent.
+    fn read_text_rescue(&mut self) -> Option<String> {
+        None
+    }
     /// Log macOS pasteboard-gate transitions once and report whether the
     /// watcher should keep attempting reads. Always allows on platforms
     /// without the gate.
@@ -148,8 +158,30 @@ impl TauriClip {
         }
     }
 }
-
 impl ClipSource for TauriClip {
+    #[cfg(target_os = "linux")]
+    fn read_text_rescue(&mut self) -> Option<String> {
+        // A fresh connection to the X selection: the same reader shape the
+        // e2e drivers rely on (`xclip -o`) while the in-process backend is
+        // answering "not available". DISPLAY travels the environment the
+        // app itself reads; a missing reader degrades to None quietly.
+        use std::process::Command;
+        let out = Command::new("/usr/bin/xclip")
+            .args(["-selection", "clipboard", "-out"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        if out.status.success() && !out.stdout.is_empty() {
+            String::from_utf8(out.stdout).ok()
+        } else {
+            None
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn read_text_rescue(&mut self) -> Option<String> {
+        None
+    }
     fn read_text(&mut self) -> Result<String, String> {
         use tauri_plugin_clipboard_manager::ClipboardExt;
         self.app.clipboard().read_text().map_err(|e| e.to_string())
@@ -275,7 +307,14 @@ pub struct Watcher<C: ClipSource> {
     last: Option<String>,
     /// macOS pasteboard privacy-gate state; None until the first probe.
     gate: Option<PasteboardAccess>,
+    /// Consecutive fully-failing polls (text and image both); the rescue
+    /// read fires once this looks persistent (see RESCUE_AFTER_FAILURES).
+    consecutive_failures: u32,
 }
+
+/// After this many consecutive failing polls, the rescue read runs once
+/// per subsequent failure (a success resets the count).
+const RESCUE_AFTER_FAILURES: u32 = 3;
 
 impl<C: ClipSource> Watcher<C> {
     pub fn new(clip: C) -> Self {
@@ -283,6 +322,7 @@ impl<C: ClipSource> Watcher<C> {
             clip,
             last: None,
             gate: None,
+            consecutive_failures: 0,
         }
     }
 
@@ -320,8 +360,32 @@ impl<C: ClipSource> Watcher<C> {
         on_capture: &mut dyn FnMut(),
     ) -> Tick {
         let process = self.clip.source_process();
-        match self.clip.read_text() {
+        // The rescue read: on Linux, after consecutive fully-failing
+        // polls, a fresh-connection subprocess read bypasses the
+        // in-process clipboard backend. Everything downstream (dedupe,
+        // rules, self-paste skip) runs on the rescued text exactly as a
+        // plugin read.
+        let read = match self.clip.read_text() {
+            Ok(text) => Ok(text),
+            Err(error) => {
+                if self.consecutive_failures + 1 >= RESCUE_AFTER_FAILURES
+                    && let Some(rescued) = self.clip.read_text_rescue()
+                {
+                    log::warn!(
+                        "clipboard read rescued after {} failing polls ({}); {} bytes via the fresh-connection reader",
+                        self.consecutive_failures,
+                        error,
+                        rescued.len()
+                    );
+                    Ok(rescued)
+                } else {
+                    Err(error)
+                }
+            }
+        };
+        match read {
             Ok(current) => {
+                self.consecutive_failures = 0;
                 let text = current.trim().to_string();
                 let html = self.clip.read_html();
                 // the marker check rides its own poll: a concealed write
@@ -392,9 +456,21 @@ impl<C: ClipSource> Watcher<C> {
                             );
                             return Tick::Immediate;
                         }
+                        // A rescue that returned data leaves the count
+                        // cleared (the Ok arm above never ran); the ones
+                        // that keep failing after the rescue count for it.
                         log::error!(
                             "clipboard read failed: text {text_error}; image {image_error}"
                         );
+                        self.consecutive_failures += 1;
+                        if self.consecutive_failures == RESCUE_AFTER_FAILURES
+                            && cfg!(target_os = "linux")
+                        {
+                            log::info!(
+                                "capture reader rescue enabled ({} consecutive failing polls): fresh-connection reads ride the poller",
+                                self.consecutive_failures
+                            );
+                        }
                         Tick::Sleep
                     }
                 }
@@ -577,6 +653,9 @@ mod tests {
         gate_denied: bool,
         conceal: bool,
         process: Option<String>,
+        /// The rescue reader's answer per poll (the fresh-connection read
+        /// the poller consults once failures look persistent).
+        rescues: VecDeque<Option<String>>,
     }
 
     /// HTML flavors to hand back per poll; None after the queue runs dry
@@ -594,6 +673,7 @@ mod tests {
                 gate_denied: false,
                 conceal: false,
                 process: None,
+                rescues: VecDeque::new(),
             }
         }
 
@@ -665,6 +745,21 @@ mod tests {
         fn carries_history_exclude(&mut self) -> bool {
             self.conceal
         }
+
+        fn read_text_rescue(&mut self) -> Option<String> {
+            self.rescues.pop_front().flatten()
+        }
+    }
+
+    impl MockClip {
+        /// Queue the rescue reader's answers: one per failing poll after
+        /// the threshold, None where the subprocess reader finds nothing.
+        fn rescue(mut self, reads: Vec<Option<String>>) -> Self {
+            for read in reads {
+                self.rescues.push_back(read);
+            }
+            self
+        }
     }
 
     fn state() -> AppState {
@@ -673,6 +768,53 @@ mod tests {
 
     fn no_rules() -> crate::exclusions::ExclusionRules {
         crate::exclusions::ExclusionRules::none()
+    }
+    #[test]
+    fn rescue_read_revives_capture_after_persistent_failures() {
+        // Three failing polls arm the rescue read; the fresh-connection
+        // reader's text enters the store exactly like a plugin read, and
+        // a success resets the count (later failures re-arm it from zero).
+        let state = state();
+        let rules = no_rules();
+        let mut watcher = Watcher::new(
+            MockClip::text(vec![
+                Err("not available".into()),
+                Err("not available".into()),
+                Err("not available".into()),
+                Err("not available".into()),
+                Err("not available".into()),
+            ])
+            .rescue(vec![
+                // poll 3 is the first poll past the threshold: the first
+                // rescue call consumes this entry (None: the subprocess
+                // reader finds nothing yet), and poll 4's rescue lands
+                None,
+                Some("rescued take".into()),
+                None,
+                None,
+            ]),
+        );
+        let (mut cb, captured) = counter();
+
+        // four polls: three failures arm the rescue, the fourth lands it
+        for _p in 1..=4 {
+            watcher.poll_one(&state, &rules, &mut cb);
+        }
+        assert_eq!(
+            store_front(&state),
+            "rescued take",
+            "poll 4's rescue landed"
+        );
+        assert_eq!(captured.get(), 1, "one rescued capture");
+    }
+
+    /// The store's front text (or empty when the store is).
+    fn store_front(state: &AppState) -> String {
+        let view = state.view();
+        match view.items.first() {
+            Some(item) => item.content.clone(),
+            None => String::new(),
+        }
     }
 
     /// A poll callback that counts every capture, paired with the counter
