@@ -72,7 +72,25 @@ the update button in Settings.
   (unbound by default; empty = disabled) and press it to re-paste the
   most recent take into the focused app. The tray's “Resend last
   dictation” entry does the same — enabled whenever a take exists,
-  greyed while none does.
+  greyed while none does, and re-synced after any panel change
+  (delete / clear / re-transcribe).
+- **Browse the dictation history**: tray icon → “Dictation history…”.
+
+  The panel lists every take grouped by local calendar day, newest
+  first, with each take's cleaned text and time. Per item: **Copy**
+  (the cleaned text), **Raw** (the server's pre-cleanup transcript —
+  the current server returns final text only, so the raw view shows the
+  cleaned copy labeled as such), **Re-transcribe** (re-runs the take's
+  saved audio through the configured server and rewords the entry;
+  buttons grey while it runs, and a failed or missing audio file shows
+  an error on the item — one click is one attempt, never a retry loop),
+  and the hover ✕ to **delete** the item (its text and its saved audio
+  go together). **Clear all** in the header drains everything — the
+  first click arms it (“Really clear?”), the second executes. The
+  **Show discarded** toggle (off by default; also the <kbd>S</kbd> key)
+  reveals entries saved from discarded takes, with the reason shown as
+  the note.
+
 - While a take is live a small **dictation pill** floats in the
   bottom-right of your cursor's monitor: it pulses blue with a live
   waveform while you speak, turns orange the instant you release
@@ -147,6 +165,22 @@ Dictation settings:
   in dictation history (Show Discarded), with their own audio kept 30
   days for re-transcribe. Takes under one second are never saved,
   either way; text is kept indefinitely and audio pruned after 30 days.
+
+### Dictation history panel keys
+
+When the panel window has focus (destructive and mutation keys act on the
+<kbd>↓</kbd>/<kbd>↑</kbd>-selected row — clicking a row also selects it):
+
+| Key | Action |
+|---|---|
+| <kbd>↓</kbd> / <kbd>↑</kbd> | select the next / previous row (mutations act on it) |
+| <kbd>r</kbd> | re-transcribe the selected take |
+| <kbd>Delete</kbd> / <kbd>Backspace</kbd> | delete the selected take |
+| <kbd>c</kbd> | copy the selected take's text |
+| <kbd>a</kbd> | arm clear all (press again to execute) |
+| <kbd>s</kbd> | toggle Show Discarded |
+
+Modifier chords (Ctrl/Cmd+C, Ctrl+R…) are untouched.
 
 ## Platform notes
 

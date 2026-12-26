@@ -42,6 +42,15 @@ export const commands = {
   // the terminal states' dismiss gesture: their take is gone, only the
   // pill hides (pill.rs dismiss_pill)
   dismissPill: "dismiss_pill",
+  // Dictation history panel (ticket #200): list, mutations, re-transcribe,
+  // and the render receipt command. Mutations ride the store's own
+  // surfaces; the tray resend item re-syncs Rust-side on every mutation.
+  dictationHistory: "dictation_history",
+  dictationPanelDelete: "dictation_panel_delete",
+  dictationPanelClear: "dictation_panel_clear",
+  dictationPanelRedo: "dictation_panel_retranscribe",
+  panelReport: "dictation_panel_report",
+  panelLog: "panel_log",
 } as const;
 
 export const events = {

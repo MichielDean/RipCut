@@ -63,6 +63,10 @@ export async function runLinux(ctx) {
   // write → suppression, then the registered-chord cancel/silence legs
   const { dictationBeats } = await import('../../dictation-beats.mjs');
   await dictationBeats(ctx);
+  // the dictation panel beats (#200): open-from-tray + mutation and
+  // re-transcribe receipts, served by the harness dictation stub
+  const { panelBeats } = await import('../../panel-beats.mjs');
+  await panelBeats(ctx);
   os.copyTapLog();
   return 0;
 }

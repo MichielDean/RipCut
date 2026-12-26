@@ -41,6 +41,7 @@ mod keyhook;
 #[path = "keyhook_stub.rs"]
 mod keyhook;
 mod keyrouter;
+mod panel;
 mod paste;
 #[cfg(target_os = "windows")]
 mod paste_win;
@@ -204,6 +205,9 @@ fn setup_app(
     // keeps the platform config's windows arrays out of the picture (the
     // macOS override replaces app.windows wholesale).
     pill::create(&app.handle().clone());
+    // The dictation history panel (#200): same Rust-side build, a regular
+    // tray-opened window hidden until the tray item shows it.
+    panel::create(&app.handle().clone());
 
     // Deterministic mode check: what URL is the webview actually wired to?
     let config = app.config();
@@ -278,6 +282,13 @@ fn setup_app(
     build_tray(app)?;
 
     configure_windows(app, &settings);
+
+    // Dev/e2e panel opener (--panel-open): the tray item's show path,
+    // fired at startup. The panel's e2e beats ride it because no runner
+    // can reach a tray menu; the show path is the tray item's own.
+    if std::env::args().any(|arg| arg == "--panel-open") {
+        panel::show(&app.handle().clone());
+    }
 
     // Start the clipboard watcher once the window exists
     std::thread::spawn(move || {
@@ -390,6 +401,15 @@ pub(crate) fn tray_resend_available(app: &tauri::AppHandle<tauri::Wry>) {
     let Some(cell) = item else {
         return;
     };
+    // the sync receipt: one line per re-sync, the panel mutations'
+    // store-drain leg observable in the e2e view-receipt chain
+    diag::app_log(
+        app,
+        &format!(
+            "tray resend entry: {}",
+            if available { "available" } else { "drained" }
+        ),
+    );
     let _ = app.run_on_main_thread(move || {
         if let Some(item) = crate::sync::lock(&cell).clone() {
             let _ = item.set_enabled(available);
@@ -547,6 +567,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let arbiter = Arc::new(Mutex::new(TrayClickArbiter::default()));
     let show_item = MenuItemBuilder::with_id("show", "Show RipCut").build(app)?;
     let settings_item = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
+    let dictation_item =
+        MenuItemBuilder::with_id("dictation_panel", "Dictation history…").build(app)?;
     let clear_item = MenuItemBuilder::with_id("clear", "Clear history").build(app)?;
     // The resend entry (#198): enabled while the last-dictation slot
     // holds a take, greyed when the store is empty. A disabled item is
@@ -568,6 +590,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
     let menu = MenuBuilder::new(app)
         .item(&show_item)
+        .separator()
+        .item(&dictation_item)
         .separator()
         .item(&resend_item)
         .separator()
@@ -605,6 +629,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 }
                 "settings" => {
                     show_window_focused(app, "settings", true);
+                }
+                "dictation_panel" => {
+                    panel::show(app);
                 }
                 "check_updates" => {
                     updates::tray_check_update(app.clone());
@@ -714,7 +741,7 @@ pub(crate) fn show_window_focused(app: &tauri::AppHandle<tauri::Wry>, label: &st
 }
 
 /// Close means hide (the app lives in the tray).
-fn hide_on_close(window: &tauri::WebviewWindow<tauri::Wry>) {
+pub(crate) fn hide_on_close(window: &tauri::WebviewWindow<tauri::Wry>) {
     let window_clone = window.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -732,6 +759,12 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.center();
         disable_bezel_keyboard_focus(&window);
+    }
+
+    // The panel window: close means hide, no geometry memory the settings
+    // window's WindowSize apply would need (its list is a session view).
+    if let Some(window) = app.get_webview_window(panel::PANEL_LABEL) {
+        hide_on_close(&window);
     }
 
     // Settings window: hide on close, the app lives in the tray. The
@@ -911,6 +944,12 @@ pub fn run() {
             dictation::dictation_list_devices,
             dictation::dictation_prewarm,
             dictation::dictation_test_connection,
+            panel::panel_log,
+            panel::dictation_panel_report,
+            panel::dictation_history,
+            panel::dictation_panel_delete,
+            panel::dictation_panel_clear,
+            panel::dictation_panel_retranscribe,
             executor::dictate_cancel,
             executor::dictate_pill_stop,
             executor::report_pill,

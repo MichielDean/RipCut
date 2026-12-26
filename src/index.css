@@ -1,6 +1,6 @@
 /* RipCut — single shared stylesheet.
    Sections: 1) tokens 2) base 3) bezel (paste history) 4) search
-             5) settings 6) favorites tint */
+             5) settings 6) favorites tint 8) dictation history panel */
 
 /* ── 1. tokens (walnut/cream, from the icon) ─────────────────────── */
 :root {
@@ -556,4 +556,207 @@ body.pill {
 
 body.pill.mac {
   background: transparent;
+}
+
+/* ── 8. dictation history panel (#200) ─────────────────────────────
+   The window is Rust-created (panel.rs), decorated, 460x620 logical.
+   The head / toolbar / day-head / item heights are FIXED on purpose:
+   the e2e panel beats click header and item controls at computed
+   window fractions, so keep them exact (52 / 44 / 32 / 76 px). */
+body.panel {
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.panel-root {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-head {
+  height: 52px;
+  box-sizing: border-box;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 14px;
+}
+
+.panel-title {
+  font-size: 14px;
+  color: var(--title-ink);
+  letter-spacing: 0.02em;
+}
+
+.panel-head-spacer {
+  flex: 1;
+}
+
+.panel-toggle,
+.panel-clear {
+  font: inherit;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 4px 10px;
+  height: 28px;
+  cursor: pointer;
+}
+
+.panel-toggle.on {
+  background: var(--accent);
+  color: #fdf9ef;
+  border-color: var(--accent);
+}
+
+.panel-clear.armed {
+  background: #b91c1c;
+  color: #fef2f2;
+  border-color: #b91c1c;
+}
+
+.panel-list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 8px 12px;
+  box-sizing: border-box;
+}
+
+.panel-empty {
+  padding: 24px 8px;
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.panel-load-error {
+  padding: 12px 8px;
+  color: #b91c1c;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.panel-day-head {
+  height: 32px;
+  box-sizing: border-box;
+  line-height: 32px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+}
+
+.panel-item {
+  height: 76px;
+  box-sizing: border-box;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  overflow: hidden;
+}
+
+.panel-item.discarded {
+  opacity: 0.72;
+}
+
+.panel-item-main {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.panel-item-text {
+  font-size: 12px;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-item.discarded .panel-item-text {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+.panel-item-time {
+  font-size: 10px;
+  color: var(--ink-muted);
+  flex: none;
+}
+
+.panel-item-note {
+  font-size: 10px;
+  color: #b45309;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-item-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.panel-item-actions button {
+  font: inherit;
+  font-size: 11px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: 6px;
+  padding: 2px 8px;
+  height: 24px;
+  cursor: pointer;
+}
+
+.panel-item-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.panel-item-actions .panel-delete {
+  width: 24px;
+  padding: 0;
+}
+
+.panel-item-error {
+  font-size: 10px;
+  color: #b91c1c;
+  margin-top: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-raw {
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  overflow-wrap: anywhere;
+}
+
+.panel-raw-substitute {
+  white-space: pre-line;
+}
+
+.panel-item.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.panel-audio-warn {
+  flex: none;
+  padding: 6px 14px;
+  font-size: 11px;
+  color: #b45309;
 }
