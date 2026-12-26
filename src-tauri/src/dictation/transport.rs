@@ -543,6 +543,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn retry_attempts_carry_the_identical_context_part() {
+        let server = StubServer::spawn(&[503, 200]);
+        let transport =
+            HttpTransport::with_retry(&stub_url(&server), quick_retry(), Duration::from_secs(5))
+                .unwrap();
+        transport
+            .transcribe(
+                encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE),
+                Some("app=Code".into()),
+            )
+            .await
+            .expect("503 retried to success");
+        for body in server.bodies.lock().expect("bodies").iter() {
+            assert!(
+                body.contains("name=\"context\"") && body.contains("app=Code"),
+                "every retry attempt must carry the same context part"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn retries_503_with_backoff() {
         let server = StubServer::spawn(&[503, 200]);
         let transport =

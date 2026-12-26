@@ -422,6 +422,17 @@ impl DictationStore {
     /// caller surfaces a visible failure, never a silent crash — and for
     /// a `FileGone` the dead reference is dropped at once so the entry's
     /// audio slot goes stale immediately.
+    /// The chain receipt of entry `id` — the redo context's source: a
+    /// re-transcribe (#200/#230) replays the app context the take was
+    /// spoken in, not whatever holds focus at the click. `None` is simply
+    /// "the entry's chain names no context" (old entries, receipts).
+    pub fn chain_of(&self, id: u64) -> Option<String> {
+        self.entries
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.chain.clone())
+    }
+
     pub fn saved_audio(&mut self, id: u64) -> Result<Vec<u8>, AudioRefusal> {
         self.ensure_loaded();
         let Some(name) = self

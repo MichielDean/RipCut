@@ -60,20 +60,59 @@ pub fn ctx_receipt(ctx: Option<&str>) -> String {
     format!("ctx={app}")
 }
 
+/// The wire context a redo (#200) sends, recovered from the entry's
+/// stored chain receipt: the take is re-cleaned for the app it was
+/// spoken in, not for whatever holds focus at the click. `ctx=none` and
+/// receipts without a ctx record replay the honest None — no field.
+pub fn wire_from_receipt(chain: Option<&str>) -> Option<String> {
+    let receipt = chain?;
+    let app = receipt.split(';').find_map(|part| {
+        let part = part.trim();
+        part.starts_with("ctx=")
+            .then(|| part.trim_start_matches("ctx="))
+    })?;
+    if app == "none" || app.is_empty() {
+        None
+    } else {
+        Some(format!("app={app}"))
+    }
+}
+
 /// One-line printable text: newlines and control characters collapse to
 /// spaces so an app name can never inject prompt structure, interior
-/// whitespace collapses, and an all-blank value yields None.
+/// whitespace collapses, and an all-blank value yields None. Unicode
+/// format characters (bidi overrides, zero-width joins) are dropped
+/// outright — they render invisibly but would visually reverse anything
+/// the receipt or prompt renders. Semicolons collapse with them: the wire
+/// form (`app=X; window=Y`) uses `"; "` as its part separator, so the
+/// separator never appears inside a part value (`;` is also dropped to
+/// keep `ctx_receipt`'s parse unambiguous).
 fn sanitize(value: &str) -> Option<String> {
-    let joined: String = value
+    // control characters become plain spaces (word boundaries, like the
+    // server-side normalization reads them); the invisible format set and
+    // the wire separator are dropped outright
+    let spaced: String = value
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
+        .filter(|c| !ignorable(*c) && *c != ';')
         .collect();
-    let joined = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+    let joined = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
     if joined.is_empty() {
         None
     } else {
         Some(joined)
     }
+}
+
+/// Control and format characters with no visible shape: Cc plus the bidi
+/// and zero-width/format ranges that is_control() misses.
+fn ignorable(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{feff}'
+        )
 }
 
 #[cfg(test)]
@@ -100,7 +139,7 @@ mod tests {
         );
         assert_eq!(
             ctx.as_deref(),
-            Some("app=Code; window=AGENTS.md — RipCut; selection=const x = 1;")
+            Some("app=Code; window=AGENTS.md — RipCut; selection=const x = 1")
         );
     }
 
@@ -135,5 +174,41 @@ mod tests {
         assert_eq!(ctx_receipt(Some("app=Visual Studio")), "ctx=Visual Studio");
         assert_eq!(ctx_receipt(Some("app=Code; window=Y")), "ctx=Code");
         assert_eq!(ctx_receipt(None), "ctx=none");
+    }
+
+    #[test]
+    fn redo_replays_the_receipts_context() {
+        assert_eq!(
+            wire_from_receipt(Some("pipeline:gate=open;ctx=Code")).as_deref(),
+            Some("app=Code")
+        );
+        // none and legacy receipts (no ctx record) replay the honest None
+        assert_eq!(wire_from_receipt(Some("pipeline:gate=open;ctx=none")), None);
+        assert_eq!(wire_from_receipt(Some("pipeline:gate=open")), None);
+        assert_eq!(wire_from_receipt(None), None);
+    }
+
+    #[test]
+    fn zero_width_and_bidi_characters_never_reach_the_value() {
+        // the receipt and wire value render anywhere: no invisible
+        // reversal or shadow text may ride the app name — isolates
+        // (U+2066–U+2069) included
+        let ctx = build_context(Some("ap\u{202e}p\u{feff}o".into()), None, None);
+        assert_eq!(ctx.as_deref(), Some("app=appo"));
+        let ctx = build_context(Some("a\u{2066}pp\u{2069}o".into()), None, None);
+        assert_eq!(
+            ctx.as_deref(),
+            Some("app=appo"),
+            "an isolate must never reach the wire value or the receipt built from it"
+        );
+    }
+
+    #[test]
+    fn semicolons_never_split_a_part_value() {
+        // the wire separator ("; ") must not appear inside a value, or
+        // ctx_receipt's part parse goes ambiguous
+        let ctx = build_context(Some("Foo;Bar".into()), None, None);
+        assert_eq!(ctx.as_deref(), Some("app=FooBar"));
+        assert_eq!(ctx_receipt(ctx.as_deref()), "ctx=FooBar");
     }
 }

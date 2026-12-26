@@ -37,7 +37,7 @@ export async function startDictationServer({ transcript } = {}) {
     req.on('end', () => {
       // only the transcription POST rides on lastBody: /health polls (the
       // gate pings readiness) must never clobber the wire assert state
-      if (req.url === '/audio/transcriptions' || req.url.includes('/audio/transcriptions')) {
+      if (req.url.includes('/audio/transcriptions')) {
         state.lastBody = body;
         state.lastUrl = req.url;
       }
