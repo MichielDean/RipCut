@@ -850,7 +850,11 @@ async function selfPasteGuardBeats(ctx, beats) {
     return false;
   }
   await beats.enter();
+  // the paste receipt offset is taken BEFORE the Enter dispatch: the app
+  // writes the pasteboard within milliseconds of the Enter (a snapshot
+  // after the send can land after the receipt and starve the match)
   const receiptOffsetBefore = logLen(ctx);
+  await beats.enter();
   await beats.release();
   await waitBezelGone();
   // the 1.5s self-paste window is watched, never slept: a re-capture
@@ -861,14 +865,23 @@ async function selfPasteGuardBeats(ctx, beats) {
   const clip = String(await clipRead());
   const front = store.frontText();
   const dup = store.occurrencesOf(expected ?? '\u0000');
+  // the target keystroke delivery can trail the pasteboard write: poll the
+  // readback instead of a single read
+  const readbackOk = await compareBackedPoll(ctx, expected);
   const got = readTarget();
   const appPasted = await pasteReceiptAfter(ctx, receiptOffsetBefore);
-  const ok = (got.endsWith(expected) || (clip === expected && appPasted.ok)) && front === 'e2e-selfp-d' && dup === 1 && store.length() === lenB + 4;
+  const ok = (readbackOk || (clip === expected && appPasted.ok)) && front === 'e2e-selfp-d' && dup === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted into the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)`
     : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}, len=${store.length()}, receipt=${appPasted.ok}`);
   await beats.esc();
   return ok;
+}
+
+// readback poll on the exact item (mac profile) or the ends-with match —
+// one pollUntil over the target mirror instead of a single read
+async function compareBackedPoll(ctx, expected) {
+  return pollUntil(() => compareReadback(ctx, ctx.os.readTarget(), expected), { timeoutMs: 12_000, intervalMs: 250 });
 }
 
 // mac walk tolerance: a single Right tap may dispatch twice (documented
