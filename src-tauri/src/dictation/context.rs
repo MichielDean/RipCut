@@ -110,7 +110,8 @@ fn ignorable(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
-            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}'
+            '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{feff}'
         )
 }
 
@@ -190,9 +191,16 @@ mod tests {
     #[test]
     fn zero_width_and_bidi_characters_never_reach_the_value() {
         // the receipt and wire value render anywhere: no invisible
-        // reversal or shadow text may ride the app name
+        // reversal or shadow text may ride the app name — isolates
+        // (U+2066–U+2069) included
         let ctx = build_context(Some("ap\u{202e}p\u{feff}o".into()), None, None);
         assert_eq!(ctx.as_deref(), Some("app=appo"));
+        let ctx = build_context(Some("a\u{2066}pp\u{2069}o".into()), None, None);
+        assert_eq!(
+            ctx.as_deref(),
+            Some("app=appo"),
+            "an isolate must never reach the wire value or the receipt built from it"
+        );
     }
 
     #[test]
