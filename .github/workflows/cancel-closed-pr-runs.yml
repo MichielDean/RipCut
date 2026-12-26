@@ -1,0 +1,58 @@
+# A merge is never a push to the PR's ref, so concurrency cancel-in-progress
+# cannot see it: when a PR is closed (merged or not), its pull_request runs
+# keep burning runners to a verdict nobody reads. This workflow cancels every
+# unfinished pull_request run belonging to the closed PR — queued and
+# in-progress. A run belongs to the PR when its pull_requests association
+# lists the PR number, or when it runs at the PR's final head commit; runs
+# from other PRs on the same branch name are left alone. The pipeline's own
+# main run after a merge is a different event and is never touched.
+name: cancel closed PR runs
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: cancel-closed-pr-v2-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  cancel:
+    name: cancel the closed PR's runs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          ids="$(gh run list -R "$REPO" -e pull_request --branch "$BRANCH" \
+            --json databaseId --jq 'map(.databaseId) | join(" ")')"
+          [[ -n "$ids" ]] || { echo "pull_request runs on branch $BRANCH: none"; exit 0; }
+          cancelled=""
+          for id in $ids; do
+            # association empties for closed PRs, so the head-sha match on
+            # the branch carries the just-closed PR's latest run
+            state="$(gh api "repos/$REPO/actions/runs/$id" \
+              --jq '.status + "|" + ([.pull_requests[] | select(.number == '"$PR"')] | length | tostring) + "|" + .head_sha')" || continue
+            status="${state%%|*}"
+            rest="${state#*|}"
+            assoc="${rest%%|*}"
+            run_sha="${rest#*|}"
+            [[ "$status" != "completed" ]] || continue
+            if [[ "$assoc" -lt 1 && "$run_sha" != "$HEAD_SHA" ]]; then
+              echo "run $id ($status) is not PR #$PR by association or head commit; leaving it"
+              continue
+            fi
+            gh run cancel "$id" -R "$REPO" &&
+              cancelled="$cancelled $id" ||
+              echo "could not cancel run $id (it probably finished first)"
+          done
+          echo "cancelled runs of PR #$PR:$cancelled" | tee -a "$GITHUB_STEP_SUMMARY"
