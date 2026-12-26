@@ -715,16 +715,38 @@ async function selfPasteGuardBeats(ctx, beats) {
     return false;
   }
   await ctx.os.chordWarmup?.();
-  await beats.open();
-  await waitBezelVisible();
-  await ctx.os.activateRipcut();
-  let stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
-  if (stepped2) {
-    stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 2, ARM_WINDOW);
-  }
-  const receiptOffsetBefore = stepped2 ? logLen(ctx) : 0;
-  if (stepped2) {
-    await beats.enter();
+  // the stepped paste is state-verified with a bounded re-arm loop (the
+  // roundTrip contract): a missed selection receipt or a missed delivery
+  // re-arms from a clean bezel instead of declaring — a slow runner can
+  // drop one beat and the 1.5s arm window makes a blind re-enter wrong
+  let stepped2 = false;
+  let recOff = 0;
+  for (let attempt = 0; attempt < 3 && !stepped2; attempt += 1) {
+    if (attempt > 0) {
+      await beats.esc();
+      await waitBezelGone();
+      if (!(await requireTarget()) || !(await resetTarget())) {
+        break;
+      }
+    }
+    await beats.open();
+    await waitBezelVisible();
+    await ctx.os.activateRipcut();
+    stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
+    if (stepped2) {
+      stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 2, ARM_WINDOW);
+    }
+    if (stepped2) {
+      recOff = logLen(ctx);
+      await beats.enter();
+      // the delivery is armed 1.5s: wait for its pasteboard write here
+      const pasted = await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 4000, intervalMs: 300 });
+      if (pasted) {
+        break;
+      }
+      stepped2 = false;
+    }
+    await beats.release();
   }
   await beats.release();
   await waitBezelGone();
@@ -737,7 +759,7 @@ async function selfPasteGuardBeats(ctx, beats) {
   const front = store.frontText();
   const dup = store.occurrencesOf(expected ?? '\u0000');
   const got = readTarget();
-  const appPasted = await pasteReceiptAfter(ctx, receiptOffsetBefore);
+  const appPasted = await pasteReceiptAfter(ctx, recOff);
   const ok = (got.endsWith(expected) || (clip === expected && appPasted.ok)) && front === 'e2e-selfp-d' && dup === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted into the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)`
