@@ -786,12 +786,15 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
     #[cfg(not(target_os = "macos"))]
     let needs_permission = false;
 
-    // Closing the window hides it instead of quitting
+    // Closing the window hides it instead of quitting.
+    // On Windows the "main" window is built hidden from
+    // tauri.windows.conf.json (a visible-then-hidden build flashes a small
+    // empty window at every launch, visible with start_minimized before the
+    // hide lands); other platforms build visible and hide here instead, so
+    // the hide is still required. A hidden-built window shows fine when a
+    // start or the bezel hotkey needs it (the settings window has always
+    // done exactly that with its config-side visible:false entry).
     if let Some(window) = app.get_webview_window("main") {
-        // Windows-only quirk: WebView2 fails with "Invalid window
-        // handle" when a window is created with visible:false, so the
-        // window is always created visible, then hidden when the user
-        // asked for a minimized start.
         if settings.start_minimized && !needs_permission {
             let _ = window.hide();
         }
@@ -971,6 +974,66 @@ mod tests {
 
     fn role_keys(parsed: &[PluginShortcut]) -> Vec<(Code, Modifiers)> {
         parsed.iter().map(|s| (s.key, s.mods)).collect()
+    }
+
+    // ── launch visibility: no visible-then-hide window flash ───────────
+    // The flashing windows themselves are composition-timing behavior; the
+    // contract lives in the configs and the build: Windows builds "main"
+    // and the pill hidden at creation, macOS/Linux keep visible-then-hide
+    // (GTK there cannot map a hidden-built window when shown later). These
+    // tests pin the compiled-at-build-time JSON surface.
+    #[test]
+    fn windows_conf_builds_main_and_settings_hidden() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.windows.conf.json")).unwrap();
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        // The platform override replaces the whole app.windows array (the
+        // same merge rule tauri.macos.conf.json rides on), so both entries
+        // must be restated here in full.
+        assert_eq!(
+            windows.len(),
+            2,
+            "windows override must restate all windows"
+        );
+        for (label, expected_visible) in [("main", false), ("settings", false)] {
+            let entry = windows.iter().find(|w| w["label"] == label).unwrap();
+            assert_eq!(
+                entry["visible"], expected_visible,
+                "{label} must build hidden on Windows"
+            );
+        }
+        let main = windows.iter().find(|w| w["label"] == "main").unwrap();
+        assert_eq!(main["alwaysOnTop"], true, "bezel stays always-on-top");
+        assert_eq!(main["visible"], false, "main stays hidden-built");
+    }
+
+    #[test]
+    fn base_conf_keeps_visible_build_on_mac_and_linux() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let main = conf["app"]["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["label"] == "main")
+            .unwrap();
+        assert_eq!(
+            main["visible"], true,
+            "base build stays visible (mac/Linux)"
+        );
+    }
+
+    #[test]
+    fn mac_conf_overrides_with_visible_build() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        let main = conf["app"]["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["label"] == "main")
+            .unwrap();
+        assert_eq!(main["visible"], true, "macOS keeps the visible build");
     }
 
     // ── tray double-click arbiter: cross-platform pairing ──────────────
