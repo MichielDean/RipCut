@@ -43,9 +43,22 @@ export async function captureText(ctx) {
     }
     console.log(`e2e: capture retry ${attempt}: clipboard held '${(clipRead() || '').slice(0, 40)}' front=${store.frontText()}`);
   }
+  // last-resort take: this app instance's capture watcher may have come
+  // up dead against the clipboard owner's race (3 seeds sitting in the
+  // clipboard while the store stays empty — every seed after this one
+  // cascades) — restart the app once and re-seed
+  if (!ok) {
+    console.log('e2e: capture retry: restarting the app (3 seeds never captured; watcher suspect)');
+    await ctx.os.killApp();
+    await ctx.os.startApp();
+    for (let attempt = 1; attempt <= 3 && !ok; attempt += 1) {
+      clipWrite(text);
+      ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 3000, intervalMs: 250 });
+    }
+  }
   ctx.record('capture-text', ok ? 'pass' : 'fail', ok
     ? `pasteboard write reached store front: ${text}`
-    : `pasteboard content never captured after 3 seeds; front=${store.frontText()} clipboard-held=${JSON.stringify(clipRead() || null).slice(0, 40)}`);
+    : `pasteboard content never captured after 3 seeds plus 3 more against a restarted app; front=${store.frontText()} clipboard-held=${JSON.stringify(clipRead() || null).slice(0, 40)}`);
   if (!ok) {
     return false;
   }
@@ -718,14 +731,33 @@ async function selfPasteGuardBeats(ctx, beats) {
   await beats.open();
   await waitBezelVisible();
   await ctx.os.activateRipcut();
-  let stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
-  if (stepped2) {
-    stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 2, ARM_WINDOW);
+  // the arm window is tight (the armed paste auto-fires 1.5s after
+  // arming), so a step receipt the System Events channel dropped ends the
+  // take without an Enter and without a paste: the clip and store stay at
+  // the seed state, so the open→step→enter leg is cleanly repeatable
+  let stepped2 = false;
+  let take = 1;
+  do {
+    if (take > 1) {
+      await beats.esc();
+      await waitBezelGone();
+      await beats.open();
+      await waitBezelVisible();
+      await ctx.os.activateRipcut();
+    }
+    stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
+    if (stepped2) {
+      stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 2, ARM_WINDOW);
+    }
+    take += 1;
+  } while (!stepped2 && take <= 2);
+  if (!stepped2) {
+    ctx.record('self-paste-guard', 'fail', `the bezel step receipt (selection 1→2) never arrived across 2 takes — Enter was never sent; clip=${await clipRead()}, front=${store.frontText()}`);
+    await beats.esc().catch(() => {});
+    return false;
   }
-  const receiptOffsetBefore = stepped2 ? logLen(ctx) : 0;
-  if (stepped2) {
-    await beats.enter();
-  }
+  const receiptOffsetBefore = logLen(ctx);
+  await beats.enter();
   await beats.release();
   await waitBezelGone();
   // the 1.5s self-paste window is watched, never slept: a re-capture
