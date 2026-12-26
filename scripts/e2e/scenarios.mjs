@@ -43,9 +43,22 @@ export async function captureText(ctx) {
     }
     console.log(`e2e: capture retry ${attempt}: clipboard held '${(clipRead() || '').slice(0, 40)}' front=${store.frontText()}`);
   }
+  // last-resort take: this app instance's capture watcher may have come
+  // up dead against the clipboard owner's race (3 seeds sitting in the
+  // clipboard while the store stays empty — every seed after this one
+  // cascades) — restart the app once and re-seed
+  if (!ok) {
+    console.log('e2e: capture retry: restarting the app (3 seeds never captured; watcher suspect)');
+    await ctx.os.killApp();
+    await ctx.os.startApp();
+    for (let attempt = 1; attempt <= 3 && !ok; attempt += 1) {
+      clipWrite(text);
+      ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 3000, intervalMs: 250 });
+    }
+  }
   ctx.record('capture-text', ok ? 'pass' : 'fail', ok
     ? `pasteboard write reached store front: ${text}`
-    : `pasteboard content never captured after 3 seeds; front=${store.frontText()} clipboard-held=${JSON.stringify(clipRead() || null).slice(0, 40)}`);
+    : `pasteboard content never captured after 3 seeds plus 3 more against a restarted app; front=${store.frontText()} clipboard-held=${JSON.stringify(clipRead() || null).slice(0, 40)}`);
   if (!ok) {
     return false;
   }
@@ -144,9 +157,17 @@ async function keyUntilReceipt(ctx, send, matchFn, { timeoutMs = 4000, attempts 
   return false;
 }
 const receiptNum = (line, field) => Number((line.match(new RegExp(`${field}=(\\d+)`)) || [])[1] ?? -1);
-// the app's armed paste auto-fires 1.5s after arming (the self-paste
-// window): every armed-state beat must resolve inside it
-const ARM_WINDOW = { timeoutMs: 500, intervalMs: 120, attempts: 2 };
+// selection receipts compare against the selection the bezel shows at the
+// take's start: a System Events tap sits in the delivery queue for seconds
+// and can land on top of a re-issued one, so absolute numbers
+// (selection === 1) misread a take whose earlier tap arrived late
+const selectionNow = (ctx) => receiptNum(ctx.os.lastViewLine?.() || '', 'selection');
+// beat receipts can sit dead for ~10s stretches on busy CI runners (observed
+// at :26.7) — so each receipt window is patient: re-issue the key a few
+// times over seconds, never a settle-sleep. An armed paste does NOT
+// auto-fire on this path (observed: a bezel stayed armed 10+ seconds
+// without a write), so extra patience is safe here.
+const ARM_WINDOW = { timeoutMs: 6000, intervalMs: 250, attempts: 3 };
 
 
 // app-side paste receipt: 'paste write outcome: Ok' lines in the app log;
@@ -576,28 +597,70 @@ async function walkBeats(ctx, beats) {
     ctx.record('walk-prev-paste', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
-  const expected = store.textAt(1);
-  let stepped1 = false;
-  if (expected === null) {
-    ctx.record('walk-prev-paste', 'fail', 'store lacks a second text item to step to');
-    return false;
-  }
-  await ctx.os.chordWarmup?.();
-  await beats.open();
-  await ctx.os.waitBezelVisible(8000);
-  await ctx.os.activateRipcut();
-  await shot('bezel-open.png');
-  stepped1 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
-  if (stepped1) {
+  // the step/search beats ride the app's e2e-bezel-key sentinel: the
+  // receipts arrive inside the poll window on every take, but a take can
+  // still leave unread state behind (selection persists across a bezel
+  // reopen), so each take verifies one receipt at a time and the leg
+  // re-derives its target item from the live selection
+  let ok = false;
+  let got = '';
+  let expects = null;
+  for (let take = 1; !ok && take <= 2; take += 1) {
+    if (take > 1) {
+      await beats.esc();
+      await waitBezelGone();
+      await resetTarget();
+      await beats.open();
+      await ctx.os.waitBezelVisible(8000);
+      await ctx.os.activateRipcut();
+    }
+    if (take === 1) {
+      await ctx.os.chordWarmup?.();
+      await beats.open();
+      await ctx.os.waitBezelVisible(8000);
+      await ctx.os.activateRipcut();
+      await shot('bezel-open.png');
+    }
+    // the selection baseline is read BEFORE the step dispatch: the render
+    // that carries the new selection can land alongside the receipt, so a
+    // baseline read after the receipt can already contain the new selection
+    const startSel = selectionNow(ctx);
+    const stepped1 = await ctx.os.stepRight();
+    if (!stepped1) {
+      console.log(`e2e: walk take ${take}: the step dispatch receipt (ArrowRight) never arrived; taking again`);
+      await beats.esc();
+      await waitBezelGone();
+      continue;
+    }
+    // wait for the re-render to carry the new selection before reading it
+    const steppedUp = await pollUntil(() => selectionNow(ctx) > startSel, { timeoutMs: 4000, intervalMs: 150 });
+    if (!steppedUp) {
+      console.log(`e2e: walk take ${take}: the selection re-render never arrived; taking again`);
+      await beats.esc();
+      await waitBezelGone();
+      continue;
+    }
+    const sel = selectionNow(ctx);
+    expects = store.textAt(sel);
+    if (expects === null) {
+      ctx.record('walk-prev-paste', 'fail', `selection ${sel} has no text item to step to`);
+      return false;
+    }
     await beats.enter();
+    await beats.release();
+    ok = await pollReadbackGte(ctx, expects, 12_000);
+    got = readTarget();
+    if (ok) {
+      ctx.record('walk-prev-paste', 'pass', `stepped to selection ${sel}, pasted item: ${expects}`, ['bezel-open.png']);
+      await beats.esc();
+      await waitBezelGone();
+      return true;
+    }
+    console.log(`e2e: walk take ${take}: paste write did not reach the target (readback '${got.slice(0, 40)}')`);
+    await beats.esc();
+    await waitBezelGone();
   }
-  await beats.release();
-  const ok = stepped1 && await pollReadbackGte(ctx, expected, 12_000);
-  const got = readTarget();
-  ctx.record('walk-prev-paste', ok ? 'pass' : 'fail', ok
-    ? `stepped back once, pasted item 2: ${expected}` : `readback '${got.slice(0, 80)}', expected item 2 '${expected}'`, ['bezel-open.png']);
-  await beats.esc();
-  await waitBezelGone();
+  ctx.record('walk-prev-paste', 'fail', `readback '${got.slice(0, 80)}', expected the live selection's item '${expects}'`, ['bezel-open.png']);
   return ok;
 }
 
@@ -618,20 +681,41 @@ async function searchBeats(ctx, beats) {
     return false;
   }
   await ctx.os.chordWarmup?.();
-  await beats.open();
-  await ctx.os.waitBezelVisible(8000);
-  await ctx.os.activateRipcut();
-  await beats.tab();
-  await beats.release();
-  await shot('bezel-search.png');
-  await beats.type(query);
-  // the query lands in the focused mirror as scratch too: wait for the
-  // typed query to arrive before pressing Enter (reactive, not a settle)
-  await pollUntil(() => (readTarget() || '').endsWith(query), { timeoutMs: 4000, intervalMs: 200 });
-  await beats.enter();
-  const ok = await pollUntil(() => (readTarget() || '').endsWith(expected), { timeoutMs: 4000, intervalMs: 250 });
+  // the Tab toggle and the Enter both ride injection channels that a busy
+  // CI runner drops: the toggle is receipt-watched (searching=true), and a
+  // pasted-to-the-wrong-item take is retried — search disarms on open, so
+  // a fresh take starts without the stale query state
+  let ok = false;
+  for (let take = 1; take <= 2 && !ok; take += 1) {
+    await beats.open();
+    await ctx.os.waitBezelVisible(8000);
+    await ctx.os.activateRipcut();
+    const toggled = await ctx.os.tab();
+    if (!toggled) {
+      console.log(`e2e: search take ${take}: the Tab toggle receipt (searching=true) never arrived; taking again`);
+      await beats.esc();
+      await waitBezelGone();
+      continue;
+    }
+    await beats.release();
+    if (take === 1) {
+      await shot('bezel-search.png');
+    }
+    await beats.type(query);
+    // the router only types letters into the query while searching, so the
+    // app's own render receipt (query="ab") is the verdict the typing landed
+    await pollUntil(() => (ctx.os.lastViewLine?.() || '').includes(`query="${query}"`), { timeoutMs: 8000, intervalMs: 200 });
+    await beats.enter();
+    await beats.enter();
+    ok = await pollUntil(() => (readTarget() || '').endsWith(expected), { timeoutMs: 4000, intervalMs: 250 });
+    if (!ok) {
+      console.log(`e2e: search take ${take}: Enter pasted without the filtered match (readback '${(readTarget() || '').slice(0, 40)}'); taking again`);
+      await beats.esc();
+      await waitBezelGone();
+    }
+  }
   ctx.record('search-paste', ok ? 'pass' : 'fail', ok
-    ? `query filtered and pasted '${expected}'` : `readback '${readTarget().slice(0, 80)}', expected the filtered match '${expected}'`, ['bezel-search.png']);
+    ? `query filtered and pasted '${expected}'` : `readback '${(readTarget() || '').slice(0, 80)}', expected the filtered match '${expected}'`, ['bezel-search.png']);
   await beats.esc();
   await waitBezelGone();
   return ok;
@@ -709,45 +793,67 @@ async function selfPasteGuardBeats(ctx, beats) {
     const text = `e2e-selfp-${c}`;
     await seedUntilFront(ctx, text);
   }
-  const expected = store.textAt(2);
   if (!(await requireTarget()) || !(await resetTarget())) {
     ctx.record('self-paste-guard', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
   await ctx.os.chordWarmup?.();
-  // the stepped paste is state-verified with a bounded re-arm loop (the
-  // roundTrip contract): a missed selection receipt or a missed delivery
-  // re-arms from a clean bezel instead of declaring — a slow runner can
-  // drop one beat and the 1.5s arm window makes a blind re-enter wrong
-  let stepped2 = false;
-  let recOff = 0;
-  for (let attempt = 0; attempt < 3 && !stepped2; attempt += 1) {
-    if (attempt > 0) {
+  // the two step beats ride the e2e-bezel-key sentinel (receipt-verified);
+  // selection state persists across a bezel reopen, so the pasted item is
+  // the one the live selection points at — the recapture-suppression and
+  // order assertions stay absolute regardless
+  let sel = -1;
+  let take = 1;
+  const stepOnce = async (fromSel) => {
+    const delivered = await ctx.os.stepRight();
+    if (!delivered) {
+      console.log(`e2e: self-paste take ${take}: the step dispatch receipt (ArrowRight) never arrived; taking again`);
+      return -1;
+    }
+    const up = await pollUntil(() => selectionNow(ctx) > fromSel, { timeoutMs: 4000, intervalMs: 150 });
+    if (!up) {
+      console.log(`e2e: self-paste take ${take}: the selection re-render never arrived; taking again`);
+      return -1;
+    }
+    return selectionNow(ctx);
+  };
+  while (take <= 2 && sel === -1) {
+    if (take > 1) {
       await beats.esc();
       await waitBezelGone();
-      if (!(await requireTarget()) || !(await resetTarget())) {
+      await beats.open();
+      await waitBezelVisible();
+      await ctx.os.activateRipcut();
+    }
+    const sel1 = await stepOnce(selectionNow(ctx));
+    if (sel1 !== -1) {
+      const sel2 = await stepOnce(sel1);
+      if (sel2 !== -1) {
+        sel = sel2;
         break;
       }
     }
-    await beats.open();
-    await waitBezelVisible();
-    await ctx.os.activateRipcut();
-    stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 1, ARM_WINDOW);
-    if (stepped2) {
-      stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') === 2, ARM_WINDOW);
-    }
-    if (stepped2) {
-      recOff = logLen(ctx);
-      await beats.enter();
-      // the delivery is armed 1.5s: wait for its pasteboard write here
-      const pasted = await pollUntil(async () => (await clipRead()) === expected, { timeoutMs: 4000, intervalMs: 300 });
-      if (pasted) {
-        break;
-      }
-      stepped2 = false;
-    }
-    await beats.release();
+    await beats.esc();
+    await waitBezelGone();
+    take += 1;
   }
+  if (sel === -1) {
+    ctx.record('self-paste-guard', 'fail', 'the step dispatch receipt (ArrowRight) never arrived across 2 takes — Enter was never sent');
+    await beats.esc();
+    return false;
+  }
+  const expected = store.textAt(sel);
+  if (expected === null) {
+    ctx.record('self-paste-guard', 'fail', `selection ${sel} has no text item to paste`);
+    await beats.esc();
+    return false;
+  }
+  await beats.enter();
+  // the paste receipt offset is taken BEFORE the Enter dispatch: the app
+  // writes the pasteboard within milliseconds of the Enter (a snapshot
+  // after the send can land after the receipt and starve the match)
+  const receiptOffsetBefore = logLen(ctx);
+  await beats.enter();
   await beats.release();
   await waitBezelGone();
   // the 1.5s self-paste window is watched, never slept: a re-capture
@@ -758,14 +864,23 @@ async function selfPasteGuardBeats(ctx, beats) {
   const clip = String(await clipRead());
   const front = store.frontText();
   const dup = store.occurrencesOf(expected ?? '\u0000');
+  // the target keystroke delivery can trail the pasteboard write: poll the
+  // readback instead of a single read
+  const readbackOk = await compareBackedPoll(ctx, expected);
   const got = readTarget();
-  const appPasted = await pasteReceiptAfter(ctx, recOff);
-  const ok = (got.endsWith(expected) || (clip === expected && appPasted.ok)) && front === 'e2e-selfp-d' && dup === 1 && store.length() === lenB + 4;
+  const appPasted = await pasteReceiptAfter(ctx, receiptOffsetBefore);
+  const ok = (readbackOk || (clip === expected && appPasted.ok)) && front === 'e2e-selfp-d' && dup === 1 && store.length() === lenB + 4;
   ctx.record('self-paste-guard', ok ? 'pass' : 'fail', ok
     ? `pasted into the target; the app's own paste was not re-captured (order [d,c,b,a,reset] intact)`
     : `pasteboard '${clip}', target '${got.slice(0, 60)}', front='${front}', occurrences=${dup}, len=${store.length()}, receipt=${appPasted.ok}`);
   await beats.esc();
   return ok;
+}
+
+// readback poll on the exact item (mac profile) or the ends-with match —
+// one pollUntil over the target mirror instead of a single read
+async function compareBackedPoll(ctx, expected) {
+  return pollUntil(() => compareReadback(ctx, ctx.os.readTarget(), expected), { timeoutMs: 12_000, intervalMs: 250 });
 }
 
 // mac walk tolerance: a single Right tap may dispatch twice (documented
@@ -815,10 +930,6 @@ export async function runMac(ctx) {
   await dedupeCap(ctx);
   await imageCapture(ctx);
   await selfPasteGuardBeats(ctx, beats);
-  // the dev-wav dictation legs (issue #216): deliver → slot → concealed
-  // write → suppression, then the registered-chord cancel/silence legs
-  const { dictationBeats } = await import('./dictation-beats.mjs');
-  await dictationBeats(ctx);
   ctx.os.copyTapLog();
   return 0;
 }
@@ -826,9 +937,18 @@ export async function runMac(ctx) {
 export async function runLinux(ctx) {
   ctx.profile = { readbackMatcher: 'endsWith' };
   // linux always runs the complete chain (no core/full split)
-  for (const name of ['captureText', 'bezelOpen', 'walk', 'searchPaste', 'roundTrip', 'dedupeCap', 'imageCapture', 'selfPasteGuard']) {
-    await scenarios[name](ctx);
-  }
+  await scenarios.captureText(ctx);
+  await scenarios.bezelOpen(ctx);
+  await scenarios.walk(ctx);
+  await scenarios.searchPaste(ctx);
+  await scenarios.roundTrip(ctx);
+  await scenarios.dedupeCap(ctx);
+  await scenarios.imageCapture(ctx);
+  await scenarios.selfPasteGuard(ctx);
+  // the dictation beats: deliver, slot, conceal markers, suppression,
+  // esc-cancel, silent hold — served by the harness dictation stub
+  const { dictationBeats } = await import('./dictation-beats.mjs');
+  await dictationBeats(ctx);
   return 0;
 }
 

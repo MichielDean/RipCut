@@ -185,9 +185,12 @@ cold-starts in about a second.
 
 Single tier: every OS runs the complete chain — no core/full split. On
 macOS the chord opens/closes via the registered hotkey (cgevent CGEvents)
-while the bezel keys travel through System Events (the accessibility
-channel the app's own paste delivery uses, which runner taps do see),
-so the CI gate's scenarios are identical across all three OSes.
+while the bezel's walk/step, search-toggle and query keystrokes ride the
+app's own `e2e-bezel-key` file sentinel (the identical `bezel_key` router
+core, receipt-verified in the app log) — System Events delivers those keys
+seconds late or never on CI runners, so the scenarios verify app-side state
+instead of trusting injection. The CI gate's scenarios are identical across
+all three OSes.
 ## macOS platform fact (proven, December 2026)
 
 CGEventTaps at every location (HID included) receive no synthetic events

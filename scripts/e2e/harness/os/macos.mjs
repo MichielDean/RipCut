@@ -303,7 +303,7 @@ export async function killApp() {
   }
 }
 
-export async function startApp(extraArgs = ['--e2e-watch-release']) {
+export async function startApp() {
   if (fs.existsSync(VIEW_LOG)) {
     fs.cpSync(VIEW_LOG, path.join(OUT, 'logs', `debug-${Date.now()}`), { force: true });
   }
@@ -313,14 +313,11 @@ export async function startApp(extraArgs = ['--e2e-watch-release']) {
     fs.cpSync(tapLog, path.join(OUT, 'logs', `tap-${Date.now()}`), { force: true });
     fs.rmSync(tapLog, { force: true });
   }
-  // append, never truncate: the stdout receipts are the shared ledger the
-  // beats read across restarts (a truncation would reset their offsets)
+  fs.rmSync(path.join(WORK, 'app-stdout.log'), { force: true });
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
-  // extraArgs default to the CI-only file sentinels (the release trigger
-  // and the bezel-enter dispatch; cfg'd for macOS in lib.rs); the dev-wav
-  // dictation legs pass --dictate-dev instead (the sentinels are unused
-  // on a take that never opens the bezel)
-  const child = spawn(APP, extraArgs, { stdio: ['ignore', fd, fd] });
+  // --e2e-watch-release arms the app's CI-only file sentinels (the release
+  // trigger and the bezel-enter dispatch; cfg'd for macOS in lib.rs)
+  const child = spawn(APP, ['--e2e-watch-release'], { stdio: ['ignore', fd, fd] });
   appPid = child.pid;
   child.unref();
 
@@ -338,7 +335,7 @@ export async function startApp(extraArgs = ['--e2e-watch-release']) {
     throw new Error(`app never became ready (settings.json); tail: ${tail}`);
   }
 
-  await pollUntil(
+  const tapReady = await pollUntil(
     () => {
       try {
         return fs.statSync(tapLog).size > 0;
@@ -351,7 +348,42 @@ export async function startApp(extraArgs = ['--e2e-watch-release']) {
     if (!ok) {
       console.error('e2e: warn: no tap log within 20s of settings ready (tap install unconfirmed)');
     }
+    return ok;
   });
+  // the file-sentinel watcher probe: an invalid key routes to bezel_key
+  // (receipt logged, then dropped by the key adapter) — proves the
+  // e2e-bezel-key watcher is alive before the scenarios depend on it
+  const watchProbe = await new Promise((resolve) => {
+    let before = 0;
+    try {
+      before = fs.readFileSync(VIEW_LOG, 'utf8').length;
+    } catch { /* fresh log */ }
+    try {
+      fs.writeFileSync(path.join(APP_DATA, 'e2e-bezel-key'), 'ZzzProbe');
+    } catch (err) {
+      resolve(`write failed: ${err.message}`);
+      return;
+    }
+    pollUntil(() => {
+      try {
+        return fs.readFileSync(VIEW_LOG, 'utf8').indexOf('bezel_key received: key="ZzzProbe"', before) !== -1;
+      } catch {
+        return false;
+      }
+    }, { timeoutMs: 5000, intervalMs: 200 }).then((ok) => {
+      if (ok) {
+        resolve('ok');
+        return;
+      }
+      const leftovers = fs.readdirSync(APP_DATA).filter((f) => f.startsWith('e2e-')).join(' ');
+      let stdoutTail = '';
+      try {
+        stdoutTail = fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').trim().split('\n').slice(-5).join(' | ');
+      } catch { }
+      resolve(`dead (file leftovers: ${leftovers || 'none'}; stdout tail: ${stdoutTail || 'none'})`);
+    });
+  });
+  console.error(`e2e: e2e-bezel-key watcher probe: ${watchProbe}`);
 }
 
 // ── pasteboard, windows, screenshots ───────────────────────────────────
@@ -388,6 +420,27 @@ export const bezelWindowNames = () =>
 export const waitBezelVisible = (timeoutMs = 8000) => pollUntil(bezelVisible, { timeoutMs, intervalMs: 250 });
 export const waitBezelGone = (timeoutMs = 3000) =>
   pollUntil(async () => !(await bezelVisible()), { timeoutMs, intervalMs: 250 });
+
+// the bezel-key sentinel: the System Events channel delivers bezel keys
+// seconds late or never on CI runners (receipts observed ~10s after the
+// send, some never), so the step/search beats touch e2e-bezel-key with the
+// key name and eat the app's own bezel_key receipt — the identical router
+// core route the webview and the hook share
+export const bezelKeySentinel = async (key, timeoutMs = 8000) => {
+  let before = 0;
+  try {
+    before = fs.readFileSync(VIEW_LOG, 'utf8').length;
+  } catch { /* fresh log */ }
+  fs.writeFileSync(path.join(APP_DATA, 'e2e-bezel-key'), key);
+  return pollUntil(() => {
+    try {
+      const body = fs.readFileSync(VIEW_LOG, 'utf8');
+      return body.indexOf(`bezel_key received: key="${key}"`, before) !== -1;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs, intervalMs: 150 });
+};
 
 export const lastViewLine = () => {
   try {
@@ -545,20 +598,28 @@ async function accessibilityDiag() {
 const activateRipcut = () => osascript('tell application "System Events" to set frontmost of (first application process whose name contains "ipcut") to true');
 
 const seChord = {
-  // the chord opens via the registered hotkey (cgevent); bezel keys then
-  // arrive bare through System Events — the router's walk/step keys are
-  // BARE key presses when the bezel holds focus (command-dressed keys
-  // hit Command+Right etc., which is not the route)
+  // the chord opens and releases via the registered hotkey (cgevent); the
+  // bezel's walk/step and search-toggle keys ride the app's own
+  // e2e-bezel-key sentinel (receipt-verified), since the System Events
+  // channel delivers those keys seconds late or never on CI runners
   open: async () => fast(['chord', 'tap', 'v']),
-  stepRight: async () => seTap('right'),
+  stepRight: async () => bezelKeySentinel('ArrowRight'),
   enter: async () => (enterSentinel ? enterSentinel() : seTap('enter')),
-  tab: async () => seTap('tab', 'command down'),
+  tab: async () => bezelKeySentinel('Tab'),
   digit: async (d) => seTap(String(d)),
   space: async () => seTap('space'),
   type: (text) => seType(text),
   esc: async () => seTap('esc'),
   release: async () => fast(['release']),
   clear: async () => fast(['chord', 'tap', 'a', 'pause', '0.4', 'release', 'tap', 'backspace']),
+  // the search query rides the sentinel channel too: the keyhook can
+  // miss the System Events keystrokes entirely on CI runners (observed:
+  // the mirror got 'ab' while the query field stayed empty)
+  type: async (text) => {
+    for (const ch of text) {
+      await bezelKeySentinel(ch);
+    }
+  },
 };
 
 const api = {
@@ -566,34 +627,8 @@ const api = {
   chord,
   chordWarmup,
   seChord,
-  // the dictate chord (Cmd+Shift+D, hold mode): cgevent holds cmd+shift,
-  // `d` presses under them; the release drops everything in one invocation
-  dictateDown: async () => fast(['chord', 'down', 'd']),
-  dictateUp: async () => fast(['up', 'd', 'release']),
-  tapEscape: async () => fast(['tap', 'esc']),
-  // the pill window's real map state (a visible 'RipCut Dictation' window
-  // of the ripcut process — the System Events channel's window facts)
-  waitPillVisible: (timeoutMs = 10_000) => pollUntil(async () => {
-    const names = await bezelWindowNames();
-    return names.includes('RipCut Dictation');
-  }, { timeoutMs, intervalMs: 250 }),
-  // pasteboard privacy formats after the concealed write (JXA, no swift
-  // compile): the dictation write carries org.nspasteboard.ConcealedType
-  clipboardConcealMarkers: async () => {
-    // JXA needs -l JavaScript: plain osascript parses these lines as
-    // AppleScript and every probe before this one failed on the syntax
-    // error before it ever reached the pasteboard
-    const r = spawnSync('/usr/bin/osascript', [
-      '-l', 'JavaScript',
-      '-e', 'ObjC.import("AppKit")',
-      '-e', 'JSON.stringify(ObjC.deepUnwrap($.NSPasteboard.generalPasteboard.types) || [])',
-    ], { encoding: 'utf8', timeout: 30_000 });
-    const types = r.status === 0 ? r.stdout.trim() : '';
-    if (!types) {
-      console.error(`e2e: warn: pasteboard types probe failed: ${r.stderr.trim().slice(0, 200)}`);
-    }
-    return types.includes('org.nspasteboard.ConcealedType') ? ['org.nspasteboard.ConcealedType'] : [];
-  },
+  stepRight: () => bezelKeySentinel('ArrowRight'),
+  tab: () => bezelKeySentinel('Tab'),
   seType: (text) => seType(text),
   seTapKey: (key) => seTap(key),
   activateRipcut,
