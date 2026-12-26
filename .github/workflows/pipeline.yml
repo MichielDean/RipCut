@@ -248,18 +248,13 @@ jobs:
     # last pipeline stage: the builds are verified and every installer is
     # attached to a draft release (draft.yml), so the Releases page shows
     # the tag as a visible unshipped draft; the publish click there is the
-    # whole publish flow. Runs only when everything passed, so the draft
-    # is always a publishable candidate.
+    # whole publish flow. needs covers the success requirement entirely
+    # (a job only runs when every need succeeded); the tag condition is
+    # the only extra thing to check, so no release-shaped work happens on
+    # a run that produced no tag
     name: stage draft release
     needs: [version, build-linux, build-macos, build-windows, e2e-linux, e2e-macos, e2e-windows]
-    if: >-
-      ${{ !cancelled() && needs.version.outputs.tag != '' &&
-          needs.build-linux.result == 'success' &&
-          needs.build-macos.result == 'success' &&
-          needs.build-windows.result == 'success' &&
-          needs.e2e-linux.result == 'success' &&
-          needs.e2e-macos.result == 'success' &&
-          needs.e2e-windows.result == 'success' }}
+    if: ${{ needs.version.outputs.tag != '' }}
     uses: ./.github/workflows/draft.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
