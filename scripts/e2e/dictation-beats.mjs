@@ -453,13 +453,21 @@ export async function dictationBeats(ctx) {
         // the leg must fail honestly when there is nothing in the store
         record('dictation-resend', 'fail', 'the slot head is empty: no take recorded, nothing to re-paste');
       } else {
-        const resent = held ?? await pollUntil(
+        // the held poll runs while only Ctrl is down; the paste can land
+        // just after the release (attempt-3 run 52017566365: the resent
+        // text in the final read, missed by a 300 ms poll tick) — the
+        // released-chord watch keeps polling through it
+        const resent = (held ?? await pollUntil(
           () => os.readTarget().slice(targetLen).includes(head),
           { timeoutMs: 20_000, intervalMs: 300 },
+        )) || await pollUntil(
+          () => os.readTarget().slice(targetLen).includes(head),
+          { timeoutMs: 5_000, intervalMs: 250 },
         );
+        const targetLengthNow = os.readTarget().length;
         record('dictation-resend', verdict(resent), resent
           ? `the resend chord re-pasted the slot head into the focused mirror target (head '${head.slice(0, 40)}' delivered with zero capture; the head stays the head)`
-          : `the resend press pasted nothing (slot head '${head.slice(0, 60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase}, target tail '${os.readTarget().slice(-60)}')`);
+          : `the resend press pasted nothing (slot head '${head.slice(0, 60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase}, target tail '${os.readTarget().slice(-60)}', targetLen=${targetLengthNow} vs baseline ${targetLen}, held=${held})`);
       }
     }
   } finally {
