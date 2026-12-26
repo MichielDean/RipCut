@@ -232,6 +232,7 @@ fn setup_app(
         let app_handle = app.handle().clone();
         let delay = dictation::dev_delay_ms();
         std::thread::spawn(move || {
+            log::info!("dev dictate: take thread up (wav={wav_path:?}, delay_ms={delay})");
             if let Err(e) = dictation::run_dev_wav(&app_handle, &wav_path, delay) {
                 log::error!("dev dictate failed: {e}");
             }

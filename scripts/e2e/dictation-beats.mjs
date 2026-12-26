@@ -141,8 +141,14 @@ export async function dictationBeats(ctx) {
     await os.startApp(['--dictate-dev', wav, '--dictate-delay', '4000']);
 
     let markers = null;
+    // a dev take that errors fast-fails the leg with the reason: the
+    // transport's per-attempt timeout can outlive this leg's budget, so a
+    // hung transcribe would otherwise read as a silent 30 s timeout
+    const failBase = countOf(os, 'dev dictate failed');
     const delivered = await pollUntil(async () => {
+      await (os.requireTarget ?? os.focusTarget)?.();
       const ok = os.readTarget().includes(TRANSCRIPT);
+      if (countOf(os, 'dev dictate failed') > failBase) return true; // the app named the failure; the verdict is false
       // read the conceal markers on the same tick the delivery lands:
       // the pasteboard still holds the concealed write right then
       if (ok && markers === null && os.clipboardConcealMarkers) {
@@ -150,10 +156,13 @@ export async function dictationBeats(ctx) {
       }
       return ok;
     }, { timeoutMs: 30_000, intervalMs: 300 });
-    record('dictation-deliver', verdict(delivered), delivered
+    const failLines = readIf(os.appStdoutPath()).split('\n').filter((l) => l.includes('dev dictate failed')).slice(failBase);
+    const devFailLine = failLines.slice(-1)[0] || '';
+    const deliveredOk = delivered && devFailLine === '';
+    record('dictation-deliver', verdict(deliveredOk), deliveredOk
       ? 'the dev wav rode the real chain: upload → slot → paste plan → the focused mirror target'
       : `the transcript never reached the mirror target ('${
-        os.readTarget().slice(-120)}'); stdout tail: ${readIf(os.appStdoutPath()).trim().split('\n').slice(-3).join(' | ').slice(-300)}`);
+        os.readTarget().slice(-120)}')${devFailLine ? `; app said: '${devFailLine.slice(0, 180)}'` : '; no dev-take failure receipt'}`);
 
     // leg 3 — the slot: the transcript recorded as dictations.json `head`,
     // same text that got pasted, with the entry shape intact — and the
@@ -413,21 +422,38 @@ export async function dictationBeats(ctx) {
       // holds focus at the beat
       await (os.requireTarget ?? os.focusTarget)();
       const targetLen = os.readTarget().length;
-      const down = await os.resendDown();
-      const up = await os.resendUp();
       const head = slotHeadPath(os.dictationsPath?.() ?? path.join(os.appDataDir(), 'dictations.json'))?.text ?? '';
       const beatOk = (reply) => Boolean(reply && reply.ok);
+      const down = await os.resendDown();
+      // the chord's r+shift leave immediately: holding the full chord is
+      // the bezel leg (the bezel opens over the paste address), and a
+      // Ctrl keyup landing between the app's delivery Ctrl press and the
+      // v click turned the paste into a typed literal 'v' (three identical
+      // failures) — so Ctrl stays held until the paste is observed, and
+      // only then releases
+      let releaseKeep = null;
+      let held;
+      if (os.resendReleaseKeepCtrl) {
+        releaseKeep = await os.resendReleaseKeepCtrl();
+        held = head
+          ? await pollUntil(
+              () => os.readTarget().slice(targetLen).includes(head),
+              { timeoutMs: 20_000, intervalMs: 300 },
+            )
+          : false;
+      }
+      const up = await os.resendUp();
       if (!beatOk(down) || !beatOk(up)) {
         // a beat-server rejection (SendInput retry exhaustion) is its own
         // verdict — the press never existed; a missing reply shape is as
         // loud, so no access ever rides on an undefined envelope
-        record('dictation-resend', 'fail', `the chord beats were rejected: down=${JSON.stringify(down)} up=${JSON.stringify(up)}`);
+        record('dictation-resend', 'fail', `the chord beats were rejected: down=${JSON.stringify(down)} up=${JSON.stringify(up)} keep=${JSON.stringify(releaseKeep)}`);
       } else if (!head) {
         // an empty head would make the below includes('') assert vacuous —
         // the leg must fail honestly when there is nothing in the store
         record('dictation-resend', 'fail', 'the slot head is empty: no take recorded, nothing to re-paste');
       } else {
-        const resent = await pollUntil(
+        const resent = held ?? await pollUntil(
           () => os.readTarget().slice(targetLen).includes(head),
           { timeoutMs: 20_000, intervalMs: 300 },
         );

@@ -244,8 +244,22 @@ const killApp = async () => {
   await pollUntil(() => spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8', timeout: 5000 }).status !== 0, { timeoutMs: 5000, intervalMs: 200 });
 };
 
-const startApp = async (extraArgs = []) => {
+// the previous app instance's receipt log, archived per phase: every
+// startApp wipes the log, so a leg that fails after the next launch has
+// no evidence left — the archive keeps every phase's receipts in the
+// artifact (e2e-out/logs/ripcut-debug-<n>.log)
+let archiveIndex = 0;
+const archiveViewLog = () => {
+  try {
+    if (fs.existsSync(VIEW_LOG)) {
+      fs.cpSync(VIEW_LOG, path.join(OUT, 'logs', `ripcut-debug-${archiveIndex++}.log`), { force: true });
+    }
+  } catch {}
   fs.rmSync(VIEW_LOG, { force: true });
+};
+
+const startApp = async (extraArgs = []) => {
+  archiveViewLog();
   fs.rmSync(store.storePath, { force: true });
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
   // a session bus: the tray/StatusNotifier path wants D-Bus even on X11
@@ -435,6 +449,17 @@ const resendUp = () => {
   return xdotool(['keyup', 'ctrl']);
 };
 
+// release the chord's r+shift but keep Ctrl held: the app dispatches the
+// resend while the keys are still down, and its delivery's Ctrl press
+// racing a harness Ctrl keyup turned pastes into a typed literal 'v'.
+// Only Ctrl stays held — the full chord held (the bezel leg) opens the
+// bezel over the paste address, so r+shift leave before any hold.
+const resendReleaseKeepCtrl = () => {
+  xdotool(['keyup', 'r']);
+  xdotool(['keyup', 'shift']);
+  return { ok: true };
+};
+
 const pillWindowId = () => {
   const r = xdotool(['search', '--onlyvisible', '--name', '^RipCut Dictation$']);
   return r.stdout.split('\n').filter(Boolean)[0] || null;
@@ -523,6 +548,14 @@ const panelFocus = async () => {
   // activate only: a titlebar click arms the WM's move state and swallows
   // the synthetic key that follows (measured on this Xvfb/openbox pair)
   xdotool(['windowactivate', id], { loud: true });
+  // verify the activation took: a recurring press failure needs facts —
+  // name the window that actually holds focus when it is not the panel
+  const active = xdotool(['getactivewindow']).stdout.split('\n').filter(Boolean)[0] || 'none';
+  if (active !== id) {
+    const name = xdotool(['getwindowname', active], { loud: true }).stdout.trim();
+    console.error(`e2e: panel focus: active window '${name}' (${active}) is not the panel (${id})`);
+    return false;
+  }
   return true;
 };
 
@@ -714,6 +747,7 @@ const api = {
   dictateUp,
   resendDown,
   resendUp,
+  resendReleaseKeepCtrl,
   waitPanelVisible,
   panelRect,
   panelFocus,

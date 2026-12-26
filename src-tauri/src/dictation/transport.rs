@@ -10,7 +10,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use reqwest::multipart::{Form, Part};
 
@@ -260,6 +260,8 @@ impl DictationTransport for HttpTransport {
                     let backoff = self.retry.base_backoff * attempt;
                     tokio::time::sleep(backoff).await;
                 }
+                log::info!("dictation transport: attempt {attempt} begin");
+                let started = Instant::now();
                 let part = Part::bytes(wav.clone())
                     .file_name("dictation.wav")
                     .mime_str("audio/wav")
@@ -284,11 +286,26 @@ impl DictationTransport for HttpTransport {
                 {
                     Ok(resp) => match resp.status().as_u16() {
                         200..=299 => return parse_text(resp).await,
-                        503 => last_err = Some(TransportError::Http(503)),
+                        503 => {
+                            log::warn!(
+                                "dictation transport: attempt {attempt} got 503 ({} ms)",
+                                started.elapsed().as_millis()
+                            );
+                            last_err = Some(TransportError::Http(503));
+                        }
                         status => return Err(TransportError::Http(status)),
                     },
-                    Err(e) if e.is_timeout() => last_err = Some(TransportError::Timeout),
-                    Err(e) => return Err(TransportError::Network(e.to_string())),
+                    Err(e) if e.is_timeout() => {
+                        log::warn!(
+                            "dictation transport: attempt {attempt} timed out ({} ms)",
+                            started.elapsed().as_millis()
+                        );
+                        last_err = Some(TransportError::Timeout);
+                    }
+                    Err(e) => {
+                        log::warn!("dictation transport: attempt {attempt} network error: {e}");
+                        return Err(TransportError::Network(e.to_string()));
+                    }
                 }
             }
             Err(last_err.expect("retry loop ran at least once"))
