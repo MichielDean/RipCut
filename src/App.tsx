@@ -284,18 +284,36 @@ export function AxCard(props: {
   );
 }
 
-/// Small mode line for the Linux bezel: the session and any degraded
-/// capability, so a Wayland user can see at a glance what is working.
+/// The settings-page dictation note for the session's real trigger
+/// surface (#202): a Wayland fallback session gets one honest line where
+/// users configure the dictation key, so the first-run config flow never
+/// promises a hotkey the session cannot carry.
+export function linuxDictationNote(platform: PlatformStatus): string {
+  if (
+    platform.platform === "linux" &&
+    platform.session === "wayland" &&
+    platform.shortcuts === "unavailable"
+  ) {
+    return "Wayland session without global shortcuts: dictate from the tray menu (RipCut ▸ Dictate), stop on the pill.";
+  }
+  return "";
+}
+
+/// Small mode line for the Linux bezel: the session and the honest
+/// capability facts (#202). A Wayland session without global shortcuts
+/// never claims a hotkey: dictation is tray/pill-button only there.
 export function linuxModeLabel(platform: PlatformStatus): string {
-  if (platform.shortcuts === "unavailable" && platform.paste === "unavailable") {
-    return "no hotkeys · no paste (use the tray)";
-  }
-  if (platform.shortcuts === "unavailable") {
-    return `no global hotkeys · paste ${platform.paste}`;
-  }
   const parts: string[] = [];
   if (platform.session) parts.push(platform.session);
-  if (platform.shortcuts) parts.push(platform.shortcuts);
-  if (platform.paste) parts.push(platform.paste);
+  if (platform.shortcuts === "unavailable") {
+    parts.push("no global hotkeys");
+    if (platform.session === "wayland") parts.push("dictation: tray/pill button");
+  } else if (platform.shortcuts) {
+    parts.push(platform.shortcuts);
+  }
+  if (platform.paste) parts.push(`paste ${platform.paste}`);
+  if (parts.length === 0) {
+    return "no hotkeys · no paste (use the tray)";
+  }
   return parts.join(" · ");
 }
