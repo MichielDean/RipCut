@@ -1,0 +1,31 @@
+# After a release is published from its staged draft (the Releases page
+# publish button), verify the updater feed on all three operating systems:
+# fetch the live latest.json each installed app queries and check the
+# update contract — version, payloads, signatures — on the platform it can
+# break on.
+name: verify release feed
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  verify-feed:
+    name: verify updater feed
+    timeout-minutes: 10
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+      - shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python3 scripts/verify-latest-json.py "$TAG"
