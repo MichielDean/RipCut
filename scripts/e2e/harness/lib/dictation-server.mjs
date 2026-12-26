@@ -12,7 +12,17 @@ export async function startDictationServer({ transcript } = {}) {
     transcript: transcript ?? 'e2e dictated transcript from the stub server',
     requests: 0,
     lastBody: null,
+    lastUrl: null,
     healths: 0,
+  };
+
+  // the multipart `context` field a dictation upload carried (#230: the
+  // client attaches where-spoken context; the T10 dev-wav beat asserts it
+  // rides the wire). Value runs from the part's blank line to its closing
+  // \r\n; null when the field was honestly absent (no app name).
+  const contextOf = (body) => {
+    const m = /name="context"\r\n\r\n([^\r]*)/.exec(body || '');
+    return m ? m[1] : null;
   };
   const server = http.createServer((req, res) => {
     let body = '';
@@ -20,7 +30,12 @@ export async function startDictationServer({ transcript } = {}) {
       body += chunk;
     });
     req.on('end', () => {
-      state.lastBody = body;
+      // only the transcription POST rides on lastBody: /health polls (the
+      // gate pings readiness) must never clobber the wire assert state
+      if (req.url === '/audio/transcriptions' || req.url.includes('/audio/transcriptions')) {
+        state.lastBody = body;
+        state.lastUrl = req.url;
+      }
       if (req.url === '/health') {
         state.healths += 1;
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -54,6 +69,7 @@ export async function startDictationServer({ transcript } = {}) {
     requestCount: () => state.requests,
     healthCount: () => state.healths,
     lastBody: () => state.lastBody,
+    contextField: () => contextOf(state.lastBody),
     stop: () => new Promise((resolve) => server.close(resolve)),
   };
 }
