@@ -343,9 +343,11 @@ export async function dictationBeats(ctx) {
       const down = await os.resendDown();
       const up = await os.resendUp();
       const head = slotHeadPath(os.dictationsPath?.() ?? path.join(os.appDataDir(), 'dictations.json'))?.text ?? '';
-      if (!down.ok || !up.ok) {
+      const beatOk = (reply) => Boolean(reply && reply.ok);
+      if (!beatOk(down) || !beatOk(up)) {
         // a beat-server rejection (SendInput retry exhaustion) is its own
-        // verdict — the press never existed
+        // verdict — the press never existed; a missing reply shape is as
+        // loud, so no access ever rides on an undefined envelope
         record('dictation-resend', 'fail', `the chord beats were rejected: down=${JSON.stringify(down)} up=${JSON.stringify(up)}`);
       } else if (!head) {
         // an empty head would make the below includes('') assert vacuous —

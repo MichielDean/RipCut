@@ -233,7 +233,11 @@ const dictateUp = async () => {
 const resendDown = async () => {
   await keyDown(VK.CTRL);
   await keyDown(VK.SHIFT);
-  return tap('0x52');
+  // paced through the beat server's own tap (the keydown->keyup gap the
+  // injection protocol needs); its reply envelope is the leg's evidence
+  const tapped = await beatSend('tap 0x52');
+  await sleep(120);
+  return tapped;
 };
 
 const resendUp = async () => {
