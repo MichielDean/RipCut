@@ -44,7 +44,7 @@ Rules:
   the summary then describes the title commit's scope. A PR whose subject
   undercuts its own contents is the defect to check before merge.
 - Non-draft release-state changes (`chore(release): vX.Y.Z`) are produced
-  by the pipeline approval gate itself; write that exact form only when
+  by the release pipeline itself; write that exact form only when
   bumping versions by hand per the release skill.
 
 ## Verify a push before landing it
