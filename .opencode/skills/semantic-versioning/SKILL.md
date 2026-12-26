@@ -36,10 +36,12 @@ next to `pipeline.yml`):
    a tauri inline config override, then rust + frontend tests and e2e run
    on the tagged tree across all three OSes.
 2. Publishing is a separate `workflow_dispatch` on `.github/workflows/
-   promote.yml` (`gh workflow run promote --ref main -f tag=vX.Y.Z`, run
-   only when the release is wanted): its approval-gated job drafts the
-   release, attaches every asset plus `latest.json`, then publishes
-   (immutable releases: assets attach to drafts only).
+   promote.yml` (`gh workflow run promote --ref vX.Y.Z` — on the run page
+   the tag is picked from the ref dropdown; tags predating promote.yml go
+   via `gh workflow run promote --ref main -f tag=vX.Y.Z`), run only when
+   the release is wanted: its approval-gated job drafts the release,
+   attaches every asset plus `latest.json`, then publishes (immutable
+   releases: assets attach to drafts only).
 
 Plain main pushes never build or promote — only pushes that produced a
 tag (and manual `v*` tag pushes) do.

@@ -19,8 +19,11 @@ description: RipCut release procedure. Triggers on releasing, tagging, bumping v
    done, and start with the "Release push identity" note in Reference.
    Publishing is deliberate and decoupled from the pipeline (a pending
    approval gate can never queue later pipeline runs): when the release is
-   wanted, dispatch `gh workflow run promote --ref main -f tag=vX.Y.Z`
-   (skip it to not release). When the promote run waits at the approval
+   wanted, dispatch the promote workflow **on the tag ref** — Actions →
+   promote → Run workflow → pick the tag in the ref dropdown, or
+   `gh workflow run promote --ref vX.Y.Z` (skip it to not release; tags
+   predating promote.yml dispatch on main with `-f tag=vX.Y.Z` instead).
+   When the promote run waits at the approval
    gate, approve and verify with
    `.opencode/skills/ripcut-release/approve-promote.sh <promote-run-id>`
    (find the id with `gh run list --workflow promote -R MichielDean/RipCut
