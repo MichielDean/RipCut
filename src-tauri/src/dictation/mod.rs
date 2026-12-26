@@ -41,6 +41,11 @@ pub struct DictationState {
     /// The persisted dictation store (last-dictation slot, ticket #195).
     /// `None` keeps the slot in memory only — shots mode never persists.
     store: std::sync::Mutex<Option<DictationStore>>,
+    /// Entry ids with a re-transcribe in flight (#200): the backend's
+    /// one-attempt invariant — a concurrent same-id attempt refuses
+    /// visibly instead of double-uploading; the ref-count lives with the
+    /// guard's drop (success, failure, and the race all clear it).
+    retranscribing: std::sync::Mutex<std::collections::HashSet<u64>>,
     /// Save-discarded (#199): a cancelled, failed, or empty take is stored
     /// as a flagged entry when this is on. Off by default (decision
     /// #183's sibling posture); read at startup from settings — the flag
@@ -55,6 +60,7 @@ impl Default for DictationState {
             generations: Generation::default(),
             recording: std::sync::Mutex::new(None),
             store: std::sync::Mutex::new(None),
+            retranscribing: std::sync::Mutex::new(std::collections::HashSet::new()),
             save_discarded: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -164,6 +170,7 @@ impl DictationState {
         transport: &dyn DictationTransport,
         id: u64,
     ) -> Result<String, String> {
+        let _inflight = self.begin_retranscribe(id)?;
         let wav = {
             let mut store = self.store.lock().expect("dictation state poisoned");
             store
@@ -172,11 +179,42 @@ impl DictationState {
                 .saved_audio(id)
                 .map_err(|e| e.to_string())?
         };
-        transport
-            .transcribe(wav)
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|text| self.after_retranscribe(id, text))
+        match transport.transcribe(wav).await {
+            Ok(text) => {
+                drop(_inflight);
+                self.after_retranscribe(id, text)
+            }
+            Err(e) => {
+                drop(_inflight);
+                Err(e.to_string())
+            }
+        }
+    }
+
+    /// Arms one re-transcribe attempt for `id`: the entry joins the
+    /// in-flight set, left when the guard drops (success, failure, or a
+    /// mid-upload mutation — `Drop` clears all three). A concurrent
+    /// same-id attempt refuses here: the frontend busy flag is advisory,
+    /// the backend guard is the invariant.
+    fn begin_retranscribe(&self, id: u64) -> Result<RetranscribeGuard<'_>, String> {
+        let mut in_flight = self
+            .retranscribing
+            .lock()
+            .expect("retranscribing set poisoned");
+        if !in_flight.insert(id) {
+            return Err(format!("entry {id} is already re-transcribing"));
+        }
+        Ok(RetranscribeGuard { state: self, id })
+    }
+
+    /// Whether `id` currently holds a re-transcribe attempt (the tests'
+    /// reactive wait on the claim; the busy surface stays the frontend's).
+    #[cfg(test)]
+    fn retranscribe_inflight(&self, id: u64) -> bool {
+        self.retranscribing
+            .lock()
+            .expect("retranscribing set poisoned")
+            .contains(&id)
     }
 
     /// The success tail (factored for the transport error to fall straight
@@ -193,6 +231,24 @@ impl DictationState {
             // won the race): the transcript is dropped honestly
             None => Err(format!("entry {id} left the store while re-transcribing")),
         }
+    }
+}
+
+/// The in-flight re-transcribe claim for one entry: dropping it releases
+/// the id (explicit drops in the success/failure arms; the mid-upload
+/// mutation race unwinds through here too — the future drops the guard).
+struct RetranscribeGuard<'a> {
+    state: &'a DictationState,
+    id: u64,
+}
+
+impl Drop for RetranscribeGuard<'_> {
+    fn drop(&mut self) {
+        self.state
+            .retranscribing
+            .lock()
+            .expect("retranscribing set poisoned")
+            .remove(&self.id);
     }
 }
 
@@ -1030,6 +1086,99 @@ mod tests {
                 .expect("row")
                 .text
                 == "text only"
+        );
+    }
+
+    // ——— the re-transcribe in-flight guard (backend one-attempt) ———
+
+    #[tokio::test]
+    async fn a_concurrent_same_id_retranscribe_refuses() {
+        let (dir, _seed, state) = panel_state();
+        let _keep_dir = dir;
+        let id = state.history()[0].id;
+        // a transport gated on a oneshot holds the first attempt in flight
+        struct GatedTransport {
+            release: std::sync::Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+        }
+        impl DictationTransport for GatedTransport {
+            fn transcribe<'a>(
+                &'a self,
+                _wav: Vec<u8>,
+            ) -> crate::dictation::transport::TranscribeFut<'a> {
+                let rx = self
+                    .release
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("gated transport used twice");
+                Box::pin(async move {
+                    rx.await.map_err(|_| {
+                        crate::dictation::transport::TransportError::Network("gate dropped".into())
+                    })?;
+                    Ok("after gate".to_string())
+                })
+            }
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let transport = std::sync::Arc::new(GatedTransport {
+            release: std::sync::Mutex::new(Some(rx)),
+        });
+        let state = std::sync::Arc::new(state);
+        let spawner = state.clone();
+        let handle =
+            tokio::spawn(async move { spawner.retranscribe(transport.as_ref(), id).await });
+        // the attempt is in flight once the claim lands (reactive, no sleep)
+        for _ in 0..1_000 {
+            if state.retranscribe_inflight(id) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(state.retranscribe_inflight(id), "the claim must be armed");
+        // a concurrent same-id attempt refuses visibly, without a retry
+        let second = state
+            .retranscribe(
+                &crate::dictation::transport::RecordingStubTransport::ok("x"),
+                id,
+            )
+            .await;
+        assert!(
+            second
+                .err()
+                .unwrap_or_default()
+                .contains("already re-transcribing"),
+            "the concurrent same-id attempt must refuse"
+        );
+        // releasing the gate completes the first attempt and frees the id
+        tx.send(()).unwrap();
+        assert_eq!(handle.await.unwrap().unwrap(), "after gate");
+        assert!(!state.retranscribe_inflight(id), "the attempt freed its id");
+    }
+
+    #[tokio::test]
+    async fn the_inflight_id_frees_after_a_failure() {
+        let (_dir, _seed, state) = panel_state();
+        let id = state.history()[0].id;
+        // a failing attempt clears its claim at the failure (the guard
+        // drops on the error arm), so a retry by hand is runnable
+        let failing = crate::dictation::transport::RecordingStubTransport {
+            log: std::sync::Mutex::new(Vec::new()),
+            result: Err(crate::dictation::transport::TransportError::Http(500)),
+        };
+        assert!(
+            state.retranscribe(&failing, id).await.is_err(),
+            "the upload failed"
+        );
+        assert!(!state.retranscribe_inflight(id));
+        assert!(
+            state
+                .retranscribe(
+                    &crate::dictation::transport::RecordingStubTransport::ok("x"),
+                    id
+                )
+                .await
+                .is_ok(),
+            "the failure freed the id for the next hand-run attempt"
         );
     }
 

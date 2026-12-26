@@ -20,3 +20,9 @@ pub const DICTATION_STATE_EVENT: &str = "dictation-state";
 /// The dictation pill's waveform consumes it; throttled inside the capture
 /// callback so the audio-hot path stays cheap.
 pub const DICTATION_LEVEL_EVENT: &str = "dictation-level";
+
+/// The dictation history panel just became visible (#200): the webview
+/// re-reads the store through `dictation_history` on it, so an open is
+/// always fresh (the panel loads while hidden at startup and hide/close
+/// never reloads otherwise — a reopened panel would show a drained past).
+pub const PANEL_SHOWN_EVENT: &str = "panel-shown";

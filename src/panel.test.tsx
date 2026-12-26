@@ -8,6 +8,7 @@
 import { render, screen, cleanup, fireEvent, act, waitFor } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import Panel, { groupByDay, type DictationEntryView } from "./Panel";
 
 const mockedInvoke = vi.mocked(invoke);
@@ -181,6 +182,75 @@ describe("delete", () => {
   });
 });
 
+describe("reload on show (the B1 seam)", () => {
+  const shownHandler = (): (payload: unknown) => void => {
+    const call = vi.mocked(listen).mock.calls.find(([name]) => name === "panel-shown");
+    if (!call) throw new Error("panel-shown listener not wired");
+    return call[1] as unknown as (payload: unknown) => void;
+  };
+
+  it("listens for the panel window's focus event and re-reads the store on it", async () => {
+    // the webview mounts hidden with an empty store...
+    await renderPanel([]);
+    const handler = shownHandler();
+    // ...takes land while hidden, then the user opens the panel from the tray
+    mockedInvoke.mockImplementation((cmd: string) =>
+      cmd === "dictation_history"
+        ? Promise.resolve([entry({ id: 1, created_ms: DAY_A, text: "fresh on open", audio: "f.wav" })])
+        : Promise.resolve(undefined),
+    );
+    await act(async () => {
+      handler(undefined);
+      await Promise.resolve();
+    });
+    // the reopened panel renders the post-mutation store, and a fresh
+    // render receipt records the re-read
+    expect(screen.getByTestId("panel-item-1").textContent).toContain("fresh on open");
+    const receipts = mockedInvoke.mock.calls.filter(
+      ([cmd, args]) => cmd === "dictation_panel_report" && (args as { entries: number }).entries === 1,
+    );
+    expect(receipts.length).toBeGreaterThan(0);
+  });
+
+  it("a stale selection id clears when the re-read no longer holds it", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    await renderPanel([entry({ id: 1, created_ms: DAY_A, text: "one" })]);
+    fireEvent.keyDown(document, { key: "ArrowDown" }); // select entry 1
+    const handler = shownHandler();
+    mockedInvoke.mockImplementation((cmd: string) =>
+      cmd === "dictation_history"
+        ? Promise.resolve([entry({ id: 2, created_ms: DAY_B, text: "two" })])
+        : Promise.resolve(undefined),
+    );
+    await act(async () => {
+      handler(undefined);
+      await Promise.resolve();
+    });
+    // the stale id (1) is gone: keys must not act on the wrong take
+    fireEvent.keyDown(document, { key: "c" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(writeText).not.toHaveBeenCalled();
+  });
+
+  it("keys from a text field keep their own input", async () => {
+    await renderPanel([entry({ id: 1, created_ms: DAY_A, text: "one", audio: "f.wav" })]);
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    input.focus();
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    fireEvent.keyDown(input, { key: "s" });
+    // no discard toggle flipped from an input's keys
+    expect(
+      mockedInvoke.mock.calls.some(([cmd]) => cmd === "panel_log"),
+    ).toBe(false);
+    input.blur();
+    input.remove();
+  });
+});
+
 describe("the keyboard routes (the e2e affordance)", () => {
   const keyDown = (key: string, init: Partial<KeyboardEvent> = {}) =>
     fireEvent.keyDown(document, { key, ...init });
@@ -301,13 +371,14 @@ describe("re-transcribe", () => {
   });
 
   it("fails visibly on the item and leaves the old text", async () => {
-    await renderPanel([
-      entry({ id: 1, created_ms: DAY_A, text: "kept text", audio: "gone.wav" }),
-    ]);
+    const rows = [entry({ id: 1, created_ms: DAY_A, text: "kept text", audio: "gone.wav" })];
+    await renderPanel(rows);
     mockedInvoke.mockImplementation((cmd: string) =>
       cmd === "dictation_panel_retranscribe"
         ? Promise.reject(new Error("entry 1's audio file is gone"))
-        : Promise.resolve(undefined),
+        : cmd === "dictation_history"
+          ? Promise.resolve(rows)
+          : Promise.resolve(undefined),
     );
     fireEvent.click(screen.getByRole("button", { name: "Re-transcribe" }));
     await waitFor(() => {

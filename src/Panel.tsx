@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { commands } from "./commands";
+import { listen } from "@tauri-apps/api/event";
+import { commands, events } from "./commands";
 
 /**
  * The dictation history panel (ticket #200): the tray-opened window
@@ -87,27 +88,40 @@ export default function Panel() {
   const [rawOpenId, setRawOpenId] = useState<number | null>(null);
   const [clearArmed, setClearArmed] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  /** The selected row (index into `visible`), the keyboard actions'
-   * context: keys never act without an explicit selection, so a stray
-   * keypress cannot destroy a take (a destructive action with no undo). */
-  const [selIdx, setSelIdx] = useState<number | null>(null);
+  /** The selected row, keyed by ENTRY ID (never a list position: a
+   * delete collapses the row it sat on and a positional selection would
+   * silently move to the next take — an irreversible wrong-take risk).
+   * Keys never act without an explicit selection, so a stray keypress
+   * cannot destroy a take (a destructive action with no undo). */
+  const [selId, setSelId] = useState<number | null>(null);
   /** What a mutation reports as partially failed: audio files that
    * refused deletion stay until the next sweep — visible, not silent. */
   const [audioWarn, setAudioWarn] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
 
+  const reload = async () => {
+    try {
+      const rows = await invoke<DictationEntryView[]>(commands.dictationHistory);
+      setEntries(rows);
+      // the world changed under the selection: a stale id may be gone
+      setSelId((cur) => (rows.some((row) => row.id === cur) ? cur : null));
+    } catch (error) {
+      setLoadError(String(error));
+    }
+    // even on error the read settled (the receipt gate keys off loaded)
+    setLoaded(true);
+  };
+
   useEffect(() => {
-    const load = async () => {
-      try {
-        const rows = await invoke<DictationEntryView[]>(commands.dictationHistory);
-        setEntries(rows);
-      } catch (error) {
-        setLoadError(String(error));
-      }
-      // even on error the read settled (the receipt gate keys off loaded)
-      setLoaded(true);
+    void reload();
+    // re-read on every show/focus: the panel loads while hidden at
+    // startup, and close means hide — without a fresh read on the tray's
+    // show path a reopened panel would render a drained past world
+    const unlisten = listen(events.panelShown, () => void reload());
+    return () => {
+      void unlisten.then((off) => off());
     };
-    void load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const visible = useMemo(
@@ -167,6 +181,9 @@ export default function Panel() {
       // transport error): stamped on the item, never a silent retry loop
       setRedo((cur) =>
         new Map(cur).set(entry.id, { kind: "error", message: String(error) }));
+      // the refusal may have changed the store behind the page (a
+      // FileGone drops the dead ref at the read): render matches store
+      await reload();
     }
   };
 
@@ -190,6 +207,9 @@ export default function Panel() {
         return;
       }
       setEntries((rows) => rows.filter((row) => row.id !== entry.id));
+      // the selected row is gone: the selection dies with it (a surviving
+      // selection would aim the next Delete at the wrong take)
+      setSelId((cur) => (cur === entry.id ? null : cur));
       setRedo((cur) => {
         const next = new Map(cur);
         next.delete(entry.id);
@@ -219,6 +239,7 @@ export default function Panel() {
       }
       setEntries([]);
       setRedo(new Map());
+      setSelId(null);
     } catch (error) {
       console.error("panel clear failed:", error);
     }
@@ -239,6 +260,12 @@ export default function Panel() {
       if (event.ctrlKey || event.metaKey || event.altKey) {
         return;
       }
+      // the keymap owns the panel window only; a text field inside (none
+      // today, future-proof) keeps its own keys
+      const target = event.target;
+      if (target instanceof HTMLInputElement || (target instanceof HTMLElement && target.isContentEditable)) {
+        return;
+      }
       if (event.key === "s") {
         fire(`panel gesture: show-discarded ${showDiscarded ? "off" : "on"}`);
         setShowDiscarded(!showDiscarded);
@@ -249,17 +276,24 @@ export default function Panel() {
         return;
       }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-        setSelIdx((cur) => {
-          if (visible.length === 0) {
-            return null;
-          }
-          const idx = cur ?? (event.key === "ArrowDown" ? -1 : visible.length);
-          return Math.max(0, Math.min(visible.length - 1, idx + (event.key === "ArrowDown" ? 1 : -1)));
-        });
+        if (visible.length === 0) {
+          return;
+        }
+        const curPos = selId !== null ? visible.findIndex((row) => row.id === selId) : -1;
+        const nextPos =
+          curPos < 0
+            ? event.key === "ArrowDown"
+              ? 0
+              : visible.length - 1
+            : Math.max(
+                0,
+                Math.min(visible.length - 1, curPos + (event.key === "ArrowDown" ? 1 : -1)),
+              );
+        setSelId(visible[nextPos].id);
         return;
       }
-      const selected = selIdx !== null ? visible[selIdx] : undefined;
-      if (!selected || (selIdx ?? 0) >= visible.length) {
+      const selected = selId !== null ? visible.find((row) => row.id === selId) : undefined;
+      if (!selected) {
         return;
       }
       if (event.key === "r") {
@@ -321,11 +355,11 @@ export default function Panel() {
                   key={entry.id}
                   className={
                     (entry.discarded ? "panel-item discarded" : "panel-item") +
-                    (visible[selIdx ?? -1] === entry ? " selected" : "")
+                    (selId === entry.id ? " selected" : "")
                   }
                   data-testid={`panel-item-${entry.id}`}
                   onClick={() => {
-                    setSelIdx(visible.indexOf(entry));
+                    setSelId(entry.id);
                   }}
                 >
                   <div className="panel-item-main">

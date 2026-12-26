@@ -15,7 +15,7 @@
 //! (`panel rendered: …`, `panel mutation: …`, `panel re-transcribe: …`).
 
 use tauri::State;
-use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder, Wry};
+use tauri::{AppHandle, Emitter, WebviewUrl, WebviewWindowBuilder, Wry};
 
 use crate::dictation::DictationState;
 use crate::dictation::store::DictationEntry;
@@ -45,6 +45,17 @@ pub fn create(app: &AppHandle<Wry>) {
     if let Err(e) = window.hide() {
         log::error!("panel initial hide failed: {e}");
     }
+    // the show/focus seam: a Focused(true) from any show path (tray item,
+    // --panel-open at startup) makes the webview re-read the store, so the
+    // panel never opens on the list it loaded while hidden at startup
+    let app_handle = app.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::Focused(true) = event
+            && let Err(e) = app_handle.emit_to(PANEL_LABEL, crate::events::PANEL_SHOWN_EVENT, ())
+        {
+            log::warn!("panel show event failed: {e}");
+        }
+    });
 }
 
 /// The tray-opened reveal: centered on first show like the settings

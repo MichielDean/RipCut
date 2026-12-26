@@ -59,4 +59,6 @@ export const events = {
   dictationState: "dictation-state",
   // throttled RMS mic level (0..1) while a take records
   dictationLevel: "dictation-level",
+  // the panel's window focus/show (#200): the webview re-reads the store
+  panelShown: "panel-shown",
 } as const;
