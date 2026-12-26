@@ -3,7 +3,10 @@
 #   - push to main: the version job computes the next version from
 #     conventional commits (feat/fix/breaking only), pushes the vX tag on
 #     main, and syncs the version modules; when it tags, the same run
-#     proceeds to build, e2e, and the approval-gated promote.
+#     proceeds to build, e2e, and stage-draft. Publishing is a human click
+#     afterwards: the staged draft shows on the Releases page, and press
+#     Publish there ships it (drafts are invisible to the updater feed, so
+#     an unpublished tag reads as "not released" on the page itself).
 #   - push of a vX tag: the version job takes the pushed tag (manual
 #     backfills).
 #   - PRs: test, build + e2e run on the PR tree across all three OSes so
@@ -13,9 +16,10 @@
 #     Classification lives in the reusable classify.yml, called only by
 #     this pipeline.
 # Stage logic lives in reusable workflows next to this file: test.yml,
-# build.yml, e2e.yml, release.yml (promote + feed verify), and
-# auto-update-branches.yml. build and e2e are called once per OS so each
-# OS's e2e starts as soon as its own build completes.
+# build.yml, e2e.yml, draft.yml (stage draft release), and
+# auto-update-branches.yml. The updater feed is verified after publish by
+# verify-feed.yml's release-published listener. build and e2e are
+# called once per OS so each OS's e2e starts as soon as its own build completes.
 # The caller job names are the first half of the required check contexts
 # ("build + sign / linux", "test / rust tests", "e2e / linux", ...) —
 # do not rename them without updating the main ruleset's
@@ -28,7 +32,8 @@ on:
     tags: ['v*']
   pull_request:
   # weekly warm-up keeps the rust-cache entries alive (they expire after 7
-  # quiet days); a schedule run can never mint a tag or promote — the
+  # quiet days); a schedule run can never mint a tag or stage a release —
+  # the
   # version job requires a push event, so it executes test + build + e2e only
   schedule:
     - cron: '0 6 * * 1'
@@ -239,13 +244,18 @@ jobs:
       name: windows
     secrets: inherit
 
-  release:
-    # gated by the release-approval environment: runs only for a release
-    # tag, after approval; promotes the built artifacts (no rebuilds)
-    name: promote release (approval gate)
+  stage-draft:
+    # last pipeline stage: the builds are verified and every installer is
+    # attached to a draft release (draft.yml), so the Releases page shows
+    # the tag as a visible unshipped draft; the publish click there is the
+    # whole publish flow. needs covers the success requirement entirely
+    # (a job only runs when every need succeeded); the tag condition is
+    # the only extra thing to check, so no release-shaped work happens on
+    # a run that produced no tag
+    name: stage draft release
     needs: [version, build-linux, build-macos, build-windows, e2e-linux, e2e-macos, e2e-windows]
     if: ${{ needs.version.outputs.tag != '' }}
-    uses: ./.github/workflows/release.yml
+    uses: ./.github/workflows/draft.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
     secrets: inherit

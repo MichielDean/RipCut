@@ -52,10 +52,10 @@ without a time budget waits forever.
 
 ## Boundary
 
-This skill waits on PRs. A wait on a release pipeline run reaching its
-promote approval gate is the `ripcut-release` skill's
-`approve-promote.sh` (it drives the gate to a published release); route
-run-gate waits there so the two bounded scripts stay single-purpose.
+This skill waits on PRs. A wait on a release publishing (the staged draft
+on the Releases page, or the `release: published` feed-verify run) belongs
+to the `ripcut-release` skill's publish steps; route release waits there
+so the two bounded scripts stay single-purpose.
 
 3. Record what the watch did (rerun counts, exit code) alongside the PR
    reference in the session's handoff — "the pieces passed, the merge is still

@@ -238,6 +238,34 @@ fn setup_app(
         });
     }
 
+    // Dev e2e trigger (#202, the Wayland rig): --dictate-toggle-at
+    // ms1[,ms2,…] calls the tray "Dictate" toggle's exact dispatch
+    // (perform_dictate_toggle) at those delays — a button trigger start
+    // plus the same-button stop, where no pointer injection exists to
+    // click a real menu.
+    let toggle_at: Vec<std::time::Duration> = (|| {
+        let args: Vec<String> = std::env::args().collect();
+        let idx = args.iter().position(|a| a == "--dictate-toggle-at")?;
+        let value = args.get(idx + 1)?;
+        Some(
+            value
+                .split(',')
+                .filter_map(|d| d.parse::<u64>().ok())
+                .map(std::time::Duration::from_millis)
+                .collect(),
+        )
+    })()
+    .unwrap_or_default();
+    if !toggle_at.is_empty() {
+        let app_handle = app.handle().clone();
+        std::thread::spawn(move || {
+            for delay in toggle_at {
+                std::thread::sleep(delay);
+                crate::executor::perform_dictate_toggle(&app_handle);
+            }
+        });
+    }
+
     // Daemon/hook key stream -> the key router.
     spawn_key_router(app_handle.clone(), event_rx);
 
@@ -566,6 +594,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     // standalone Click events).
     let arbiter = Arc::new(Mutex::new(TrayClickArbiter::default()));
     let show_item = MenuItemBuilder::with_id("show", "Show RipCut").build(app)?;
+    // The "Dictate" trigger (#202): the reliable entry when a session has
+    // no global hotkeys (Wayland without the portal), a simple toggle on
+    // every platform so the dispatch path stays one code path.
+    let dictate_item = MenuItemBuilder::with_id("dictate_toggle", "Dictate").build(app)?;
     let settings_item = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
     let dictation_item =
         MenuItemBuilder::with_id("dictation_panel", "Dictation history…").build(app)?;
@@ -591,6 +623,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .item(&show_item)
         .separator()
+        .item(&dictate_item)
         .item(&dictation_item)
         .separator()
         .item(&resend_item)
@@ -619,6 +652,12 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 "show" => {
                     emit_view(app, &state);
                     show_window_focused(app, "main", true);
+                }
+                // The "Dictate" toggle (#202): the same dispatch the pill's
+                // stop and the portal/hotkey paths end on — start when
+                // nothing is live, same-button stop when one is.
+                "dictate_toggle" => {
+                    crate::executor::perform_dictate_toggle(app);
                 }
                 "clear" => {
                     state.clear_history();
@@ -786,12 +825,15 @@ fn configure_windows(app: &tauri::App, settings: &settings::Settings) {
     #[cfg(not(target_os = "macos"))]
     let needs_permission = false;
 
-    // Closing the window hides it instead of quitting
+    // Closing the window hides it instead of quitting.
+    // On Windows the "main" window is built hidden from
+    // tauri.windows.conf.json (a visible-then-hidden build flashes a small
+    // empty window at every launch, visible with start_minimized before the
+    // hide lands); other platforms build visible and hide here instead, so
+    // the hide is still required. A hidden-built window shows fine when a
+    // start or the bezel hotkey needs it (the settings window has always
+    // done exactly that with its config-side visible:false entry).
     if let Some(window) = app.get_webview_window("main") {
-        // Windows-only quirk: WebView2 fails with "Invalid window
-        // handle" when a window is created with visible:false, so the
-        // window is always created visible, then hidden when the user
-        // asked for a minimized start.
         if settings.start_minimized && !needs_permission {
             let _ = window.hide();
         }
@@ -952,6 +994,7 @@ pub fn run() {
             panel::dictation_panel_retranscribe,
             executor::dictate_cancel,
             executor::dictate_pill_stop,
+            executor::dictate_toggle,
             executor::report_pill,
             pill::dismiss_pill,
             pill::pill_log,
@@ -971,6 +1014,66 @@ mod tests {
 
     fn role_keys(parsed: &[PluginShortcut]) -> Vec<(Code, Modifiers)> {
         parsed.iter().map(|s| (s.key, s.mods)).collect()
+    }
+
+    // ── launch visibility: no visible-then-hide window flash ───────────
+    // The flashing windows themselves are composition-timing behavior; the
+    // contract lives in the configs and the build: Windows builds "main"
+    // and the pill hidden at creation, macOS/Linux keep visible-then-hide
+    // (GTK there cannot map a hidden-built window when shown later). These
+    // tests pin the compiled-at-build-time JSON surface.
+    #[test]
+    fn windows_conf_builds_main_and_settings_hidden() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.windows.conf.json")).unwrap();
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        // The platform override replaces the whole app.windows array (the
+        // same merge rule tauri.macos.conf.json rides on), so both entries
+        // must be restated here in full.
+        assert_eq!(
+            windows.len(),
+            2,
+            "windows override must restate all windows"
+        );
+        for (label, expected_visible) in [("main", false), ("settings", false)] {
+            let entry = windows.iter().find(|w| w["label"] == label).unwrap();
+            assert_eq!(
+                entry["visible"], expected_visible,
+                "{label} must build hidden on Windows"
+            );
+        }
+        let main = windows.iter().find(|w| w["label"] == "main").unwrap();
+        assert_eq!(main["alwaysOnTop"], true, "bezel stays always-on-top");
+        assert_eq!(main["visible"], false, "main stays hidden-built");
+    }
+
+    #[test]
+    fn base_conf_keeps_visible_build_on_mac_and_linux() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let main = conf["app"]["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["label"] == "main")
+            .unwrap();
+        assert_eq!(
+            main["visible"], true,
+            "base build stays visible (mac/Linux)"
+        );
+    }
+
+    #[test]
+    fn mac_conf_overrides_with_visible_build() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        let main = conf["app"]["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["label"] == "main")
+            .unwrap();
+        assert_eq!(main["visible"], true, "macOS keeps the visible build");
     }
 
     // ── tray double-click arbiter: cross-platform pairing ──────────────

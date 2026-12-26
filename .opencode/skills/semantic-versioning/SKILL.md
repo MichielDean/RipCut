@@ -29,18 +29,21 @@ branch protection allows the push.
 ## The pipeline stages
 
 The same run that tags continues through the stages (stage logic lives in
-the reusable workflows `test.yml`, `e2e.yml`, `build.yml`, `release.yml`
-next to `pipeline.yml`):
+the reusable workflows `test.yml`, `e2e.yml`, `build.yml`, `draft.yml`
+next to `pipeline.yml`; publishing is a Releases-page click, and
+`verify-feed.yml` checks the feed after a release is published):
+
 
 1. One build+sign per OS stamps the tag's version into the installers via
    a tauri inline config override, then rust + frontend tests and e2e run
-   on the tagged tree across all three OSes.
-2. The approval-gated `promote` job drafts the release, attaches every
-   asset plus `latest.json`, then publishes (immutable releases: assets
-   attach to drafts only).
+   on the tagged tree across all three OSes, and the `stage-draft` job
+   attaches every asset plus `latest.json` to a draft release.
+2. Publishing is the publish button on that draft, on the Releases page:
+   drafts show as unshipped (the updater feed ignores them), and the
+   `release: published` listener verifies the live feed on all three OSes.
 
-Plain main pushes never build or promote — only pushes that produced a
-tag (and manual `v*` tag pushes) do.
+Plain main pushes never build or stage drafts — only pushes that produced
+a tag (and manual `v*` tag pushes) do.
 
 ## Dry run of the next version
 

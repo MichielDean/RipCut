@@ -181,3 +181,6 @@ jobs:
           name: bundles-${{ inputs.name }}
           path: stage/
           if-no-files-found: error
+          # stage-draft consumes these within the same pipeline run before
+          # anyone publishes; 90 days covers a rerun of the build
+          retention-days: 90
