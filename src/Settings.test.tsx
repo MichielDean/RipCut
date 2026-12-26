@@ -103,7 +103,8 @@ describe("dictation settings (slice #201)", () => {
 
   it("shows an honest state when the device list read fails", async () => {
     mockedInvoke.mockReset().mockImplementation((cmd: string) => {
-      if (cmd === "get_settings") return Promise.resolve(savedSettings);
+      if (cmd === "get_settings")
+        return Promise.resolve({ ...savedSettings, dictation_device: "Unplugged BT" });
       if (cmd === "update_settings") return Promise.resolve(savedSettings);
       return cmd === "dictation_list_devices"
         ? Promise.reject(new Error("nope"))
@@ -113,8 +114,11 @@ describe("dictation settings (slice #201)", () => {
     await waitFor(() =>
       expect(screen.getByText(/microphone list unavailable/)).toBeInTheDocument(),
     );
+    // the read failed, not the setting: the honest-path select stays
+    // live (the saved device can still be recommitted as its own value)
     const select = screen.getByLabelText(/Microphone/i) as HTMLSelectElement;
-    await waitFor(() => expect(select.disabled).toBe(true));
+    await waitFor(() => expect(select.disabled).toBe(false));
+    expect(screen.getByRole("option", { name: /unavailable/i })).toBeTruthy();
   });
 
   it("the test-connection control stays dead while the endpoint is empty", async () => {
@@ -186,6 +190,51 @@ describe("dictation settings (slice #201)", () => {
         patch: { field: "dictation_endpoint", value: "http://new:11435" },
       }),
     );
+  });
+
+  it("a device missing from the host's list renders honestly instead of reading as the default", async () => {
+    mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+      if (cmd === "get_settings")
+        return Promise.resolve({ ...savedSettings, dictation_device: "Unplugged BT" });
+      if (cmd === "update_settings") return Promise.resolve(savedSettings);
+      if (cmd === "dictation_list_devices")
+        return Promise.resolve([{ name: "Laptop Mic", is_default: true }]);
+      return Promise.resolve(undefined);
+    });
+    render(<SettingsPage />);
+    const select = (await screen.findByLabelText(/Microphone/i)) as HTMLSelectElement;
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: /Unplugged BT \(unavailable\)/ })).toBeInTheDocument(),
+    );
+    // the value stays the saved name, so a recommit keeps working
+    expect(select.value).toBe("Unplugged BT");
+    await userEvent.selectOptions(
+      select,
+      screen.getByRole("option", { name: /Unplugged BT/ }),
+    );
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith("dictation_prewarm", {
+        device: "Unplugged BT",
+      }),
+    );
+  });
+
+  it("the saved device present in the list renders no extra option", async () => {
+    mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+      if (cmd === "get_settings")
+        return Promise.resolve({ ...savedSettings, dictation_device: "Blue Yeti" });
+      if (cmd === "update_settings") return Promise.resolve(savedSettings);
+      if (cmd === "dictation_list_devices")
+        return Promise.resolve([{ name: "Blue Yeti", is_default: true }]);
+      return Promise.resolve(undefined);
+    });
+    render(<SettingsPage />);
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText(/Microphone/i) as HTMLSelectElement).disabled,
+      ).toBe(false),
+    );
+    expect(screen.queryByRole("option", { name: /unavailable/ })).toBeNull();
   });
 
   it("keep-in-history commits as one field like the other toggles", async () => {

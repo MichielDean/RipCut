@@ -120,6 +120,7 @@ export default function SettingsPage() {
   // and the select commits straight through the settings pipeline.
   const [devices, setDevices] = useState<DeviceOption[]>([]);
   const [devicesError, setDevicesError] = useState("");
+  const [devicesLoaded, setDevicesLoaded] = useState(false);
   // Test-connection state: a one-shot probe per click, never on change.
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [testInFlight, runTest] = useSingleFlight();
@@ -209,8 +210,14 @@ export default function SettingsPage() {
     // The device list: a read-only enumeration, so one honest error state
     // (instead of an empty select that reads as "no mics exist").
     invoke<DeviceOption[]>(commands.dictationListDevices)
-      .then((list) => setDevices(Array.isArray(list) ? list : []))
-      .catch(() => setDevicesError("microphone list unavailable"));
+      .then((list) => {
+        setDevices(Array.isArray(list) ? list : []);
+        setDevicesLoaded(true);
+      })
+      .catch(() => {
+        setDevicesError("microphone list unavailable");
+        setDevicesLoaded(true);
+      });
   }, []);
 
   const changeDevice = (name: string) => {
@@ -337,6 +344,14 @@ export default function SettingsPage() {
         .catch(() => setStatus("failed to reload settings"));
     }
   };
+
+  // The saved device is honest in the picker: when this host's
+  // enumeration doesn't carry it (unplugged, moved machines), it renders
+  // as an (unavailable) option instead of silently reading as the system
+  // default — the value stays selectable, so recommitting still works.
+  const knownSavedDevice =
+    draft.dictation_device === "" ||
+    devices.some((device) => device.name === draft.dictation_device);
 
   return (
     <div className="settings">
@@ -468,9 +483,18 @@ export default function SettingsPage() {
         <span className="hint">(selecting pre-warms the route; empty = system default)</span>
         <select
           value={draft.dictation_device}
-          disabled={devices.length === 0 || prewarmInFlight}
+          disabled={!devicesLoaded || prewarmInFlight}
           onChange={(e) => changeDevice(e.target.value)}
         >
+          {/* the saved device can be absent from this host's enumeration
+              (unplugged, moved machines): render it honestly instead of
+              silently reading as the default; the user can recommit it or
+              pick another */}
+          {!knownSavedDevice && (
+            <option value={draft.dictation_device}>
+              {draft.dictation_device} (unavailable)
+            </option>
+          )}
           <option value="">System default</option>
           {devices.map((device) => (
             <option key={device.name} value={device.name}>

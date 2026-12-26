@@ -132,12 +132,16 @@ pub fn dictation_list_devices() -> Vec<DeviceOption> {
 
 /// Pre-warms the capture route for `device` (None = system default): a
 /// short throwaway stream that opens the device and waits for its first
-/// buffer, so the next real take skips the cold-BT stall (#189). The
-/// selection path calls this on every change; a device that fails to warm
-/// reports the error and leaves the selection as-is.
+/// buffer, so the next real take skips the cold-BT stall (#189). Runs on
+/// the async runtime (spawn_blocking — the bounded poll would otherwise
+/// hold the main thread for up to two seconds on a failing device pick).
+/// The selection path calls this on every change; a device that fails to
+/// warm reports the error and leaves the selection as-is.
 #[tauri::command]
-pub fn dictation_prewarm(device: Option<String>) -> Result<(), String> {
-    capture::prewarm_route(device.as_deref())
+pub async fn dictation_prewarm(device: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || capture::prewarm_route(device.as_deref()))
+        .await
+        .map_err(|e| format!("dictation pre-warm task failed: {e:?}"))?
 }
 
 /// The test-connection seam behind the settings button: GET /health (STT
@@ -281,6 +285,17 @@ impl DictationState {
             .lock()
             .expect("dictation state poisoned")
             .is_some()
+    }
+
+    /// The live take's generation token, if one is recording. The stage
+    /// emits consult it so a late result from an ended take can never
+    /// paint over the pill a newer take owns (#201 review).
+    pub fn live_token(&self) -> Option<u64> {
+        self.recording
+            .lock()
+            .expect("dictation state poisoned")
+            .as_ref()
+            .map(|r| r.generation_token)
     }
 
     /// Whether the live take is still the one `token` started: the
