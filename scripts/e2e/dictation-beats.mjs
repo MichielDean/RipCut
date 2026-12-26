@@ -28,6 +28,10 @@ const verdict = (ok) => (ok ? 'pass' : 'fail');
 // this exact string (paste readback, slot text, suppression absence)
 const TRANSCRIPT = 'e2e dev-wav dictation transcript take';
 
+// the settings-sourced endpoint's own transcript (leg 6's differentiator
+// against the env-set transcript above)
+const SETTINGS_TRANSCRIPT = 'e2e settings-endpoint dictation transcript take';
+
 const readIf = (p) => {
   try {
     return fs.readFileSync(p, 'utf8');
@@ -178,6 +182,34 @@ export async function dictationBeats(ctx) {
       ? 'the capture poller skipped the history-exclusion write: stores.json holds 0 copies of the take'
       : `stores.json ${captured ? 'holds' : storeAlive ? 'no' : 'unreadable,'} copies of the take (front='${
         (ctx.store.frontText() ?? '').slice(0, 60)}')`);
+
+    // leg 6 — the settings-sourced endpoint beats the env override (slice
+    // #201): a second stub server with its own transcript, written into
+    // settings.json's dictation_endpoint, and a dev-wav run that must
+    // deliver THAT transcript — the env var is still set, so only the
+    // settings field's precedence explains the outcome
+    const settingsServer = await startDictationServer({
+      transcript: SETTINGS_TRANSCRIPT,
+    });
+    const settingsPath = os.settingsPath?.() ?? path.join(os.appDataDir(), 'settings.json');
+    const settings = (() => {
+      try { return JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch { return {}; }
+    })();
+    settings.dictation_endpoint = settingsServer.endpoint;
+    fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 1)}\n`);
+    fs.rmSync(path.join(os.appDataDir(), 'dictations.json'), { force: true });
+    await os.killApp();
+    await (os.requireTarget ?? os.focusTarget)?.();
+    const settingsWav = path.join(ctx.workDir, 'dictation-settings-fixture.wav');
+    writeWav(settingsWav);
+    await os.startApp(['--dictate-dev', settingsWav, '--dictate-delay', '4000']);
+    const settingsDelivered = await pollUntil(
+      () => os.readTarget().includes(SETTINGS_TRANSCRIPT),
+      { timeoutMs: 30_000, intervalMs: 300 },
+    );
+    record('dictation-settings-endpoint', verdict(settingsDelivered), settingsDelivered
+      ? `the settings URL wins over the env override: the take uploaded to the settings endpoint and delivered '${SETTINGS_TRANSCRIPT.slice(0, 32)}…'`
+      : `the settings-sourced transcript never reached the mirror target ('${os.readTarget().slice(-120)}')`);
 
     // back to a plain app instance for the chord legs (the dev take
     // fired once at startup; a plain restart re-arms the chord path)

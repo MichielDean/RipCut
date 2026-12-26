@@ -472,6 +472,7 @@ export const ripgrepCount = () => {
   return r.status === 0 ? r.stdout.split('\n').filter(Boolean).length : 0;
 };
 export const appDataDir = () => APP_DATA;
+export const settingsPath = () => path.join(APP_DATA, 'settings.json');
 export const viewLogPath = () => VIEW_LOG;
 export const appStdoutPath = () => path.join(WORK, 'app-stdout.log');
 

@@ -489,6 +489,13 @@ body.pill {
   color: #fef2f2;
 }
 
+/* the server-unavailable cooldown face: the same shape as error, its own
+   hue, and it stays past the error window (DISMISS_UNAVAILABLE) */
+.pill-unavailable {
+  background: #9a3412;
+  color: #ffedd5;
+}
+
 .pill-error .pill-error-text {
   font-size: 12px;
   text-align: center;

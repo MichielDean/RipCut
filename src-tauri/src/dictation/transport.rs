@@ -46,6 +46,136 @@ pub trait DictationTransport: Send + Sync + 'static {
     fn transcribe<'a>(&'a self, wav: Vec<u8>) -> TranscribeFut<'a>;
 }
 
+/// True when a stop/transcribe failure is the transport reaching for a
+/// server that did not answer (network, timeout, the retried-through 503s):
+/// the executor surfaces these as the distinct server-unavailable state
+/// instead of a generic error — the bounded backoff inside the transport
+/// is the cooldown, the pill is the visible face of it.
+pub fn server_unavailable(err: &str) -> bool {
+    let lowered = err.to_ascii_lowercase();
+    lowered.contains("network error")
+        || lowered.contains("timed out")
+        || lowered.contains("http 503")
+        || lowered.contains("connection refused")
+        || lowered.contains("connection reset")
+        || lowered.contains("os error")
+}
+
+/// The health probe's payload: the STT readiness fact plus, when the
+/// server names it, the model it serves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HealthInfo {
+    pub ready: Option<bool>,
+    pub model: Option<String>,
+}
+
+/// The test-connection result the settings page renders (slice #201):
+/// health (ready + model) and the proxy's model list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestConnectionResult {
+    pub health: HealthInfo,
+    pub models: Vec<String>,
+}
+
+/// GET /health then GET /models against `endpoint_base`. The stub
+/// contract (harness/lib/dictation-server.mjs) answers /health with
+/// `{"status":"ok","ready":true,"model":"..."}` (any casing/shape with a
+/// ready fact parses) and /models with either a bare array of ids or the
+/// OpenAI `{"data":[{"id":...}]}` envelope; both shapes parse here, an
+/// unreadable one degrades to an empty list rather than a failure.
+pub async fn test_connection(endpoint_base: &str) -> Result<TestConnectionResult, TransportError> {
+    let url = reqwest::Url::parse(endpoint_base)
+        .ok()
+        .map(|mut u| {
+            u.set_path("");
+            u
+        })
+        .ok_or_else(|| {
+            TransportError::BadResponse(format!("invalid endpoint {endpoint_base:?}"))
+        })?;
+    let client = default_client(&Duration::from_secs(5));
+    let health_url = url
+        .join("health")
+        .map_err(|e| TransportError::BadResponse(format!("invalid endpoint: {e}")))?;
+    let health: serde_json::Value = client
+        .get(health_url.clone())
+        .send()
+        .await
+        .map_err(map_transport_err)?
+        .error_for_status()
+        .map_err(map_transport_err)?
+        .json()
+        .await
+        .map_err(|e| TransportError::BadResponse(format!("health not json: {e}")))?;
+    let models_url = url
+        .join("models")
+        .map_err(|e| TransportError::BadResponse(format!("invalid endpoint: {e}")))?;
+    let models: Vec<String> = client
+        .get(models_url)
+        .send()
+        .await
+        .map_err(map_transport_err)?
+        .error_for_status()
+        .map_err(map_transport_err)?
+        .json::<serde_json::Value>()
+        .await
+        .map(|v| parse_model_list(&v))
+        .map_err(|e| TransportError::BadResponse(format!("models not json: {e}")))?;
+    Ok(TestConnectionResult {
+        health: parse_health(&health),
+        models,
+    })
+}
+
+fn map_transport_err(e: reqwest::Error) -> TransportError {
+    if e.is_timeout() {
+        TransportError::Timeout
+    } else if e.is_status() {
+        TransportError::Http(e.status().map(|s| s.as_u16()).unwrap_or_default())
+    } else {
+        TransportError::Network(e.to_string())
+    }
+}
+
+/// The health payload's ready fact and model name, tolerant of shape:
+/// `ready` (bool), `status == "ok"`, or `model_status == "ready"`.
+fn parse_health(health: &serde_json::Value) -> HealthInfo {
+    let ready = health
+        .get("status")
+        .and_then(|s| s.as_str())
+        .map(|s| s.eq_ignore_ascii_case("ok"));
+    let ready = health.get("ready").and_then(|r| r.as_bool()).or(ready);
+    let model = health
+        .get("model")
+        .and_then(|m| m.as_str())
+        .map(str::to_string);
+    HealthInfo { ready, model }
+}
+
+/// The model list from either wire shape: a bare array
+/// (`["parakeet", …]`) or the OpenAI envelope (`{"data":[{"id":…}]}`).
+fn parse_model_list(models: &serde_json::Value) -> Vec<String> {
+    let entries = models
+        .get("data")
+        .and_then(|d| d.as_array())
+        .or_else(|| models.as_array());
+    entries
+        .map(|array| {
+            array
+                .iter()
+                .filter_map(|entry| {
+                    entry.as_str().map(str::to_string).or_else(|| {
+                        entry
+                            .get("id")
+                            .and_then(|id| id.as_str())
+                            .map(str::to_string)
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Retry policy for 503 (model loading) and transport-level failures.
 #[derive(Debug, Clone)]
 pub struct RetryPolicy {
@@ -420,6 +550,105 @@ mod tests {
         let t = HttpTransport::new("http://127.0.0.1:11435/").unwrap();
         assert!(t.endpoint.ends_with("/audio/transcriptions"));
         assert!(HttpTransport::new("not a url").is_err());
+    }
+
+    #[test]
+    fn server_unavailable_covers_the_transport_failure_family() {
+        for text in [
+            "network error: dial tcp",
+            "request timed out",
+            "server answered http 503",
+            "network error: connection refused (os error 111)",
+        ] {
+            assert!(server_unavailable(text), "{text} should read unavailable");
+        }
+        assert!(!server_unavailable("server answered http 400"));
+        assert!(!server_unavailable("bad response: no text"));
+        assert!(!server_unavailable("no dictation take in progress"));
+    }
+
+    #[test]
+    fn health_and_model_payloads_parse_both_shapes() {
+        let health =
+            parse_health(&serde_json::json!({"status":"ok","ready":true,"model":"parakeet"}));
+        assert_eq!(
+            health,
+            HealthInfo {
+                ready: Some(true),
+                model: Some("parakeet".into())
+            }
+        );
+        let shapeless = parse_health(&serde_json::json!({"status":"ok"}));
+        assert_eq!(shapeless.ready, Some(true));
+        assert_eq!(shapeless.model, None);
+        let empty = parse_health(&serde_json::json!({}));
+        assert_eq!(empty.ready, None);
+
+        let bare = parse_model_list(&serde_json::json!(["parakeet", "whisper-small"]));
+        assert_eq!(
+            bare,
+            vec!["parakeet".to_string(), "whisper-small".to_string()]
+        );
+        let envelope = parse_model_list(&serde_json::json!({"data":[{"id":"parakeet"}]}));
+        assert_eq!(envelope, vec!["parakeet".to_string()]);
+        // an unreadable /models payload degrades to an empty list, not a failure
+        assert!(parse_model_list(&serde_json::json!({"unexpected": 1})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_connection_reads_health_and_models() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            const HEALTH_BODY: &str = "{\"status\":\"ok\",\"ready\":true,\"model\":\"parakeet-x\"}";
+            const MODELS_BODY: &str = "{\"data\":[{\"id\":\"parakeet\"}]}";
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap();
+                let path = String::from_utf8_lossy(&buf[..n])
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_string();
+                let body = if path.contains("/health") {
+                    HEALTH_BODY
+                } else {
+                    MODELS_BODY
+                };
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let result = test_connection(&format!("http://{addr}"))
+            .await
+            .expect("probe ok");
+        assert_eq!(
+            result.health,
+            HealthInfo {
+                ready: Some(true),
+                model: Some("parakeet-x".into())
+            }
+        );
+        assert_eq!(result.models, vec!["parakeet".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn test_connection_failure_is_a_transport_error() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = listener.local_addr().unwrap();
+        drop(listener);
+        // the port is closed: the probe reports the network failure family
+        let err = test_connection(&format!("http://{closed}"))
+            .await
+            .expect_err("closed port is a failure");
+        assert!(
+            matches!(err, TransportError::Network(_)) || matches!(err, TransportError::Timeout)
+        );
     }
 
     #[tokio::test]

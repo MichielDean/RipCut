@@ -33,6 +33,11 @@ export async function startDictationServer({ transcript } = {}) {
         res.end(JSON.stringify({ text: state.transcript }));
         return;
       }
+      if (req.url === '/models') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'stub' }] }));
+        return;
+      }
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');
     });

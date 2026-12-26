@@ -4,7 +4,7 @@
 //! generation-token start/cancel. Normalization to 16 kHz happens once, at
 //! finalize, on the whole take.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -154,15 +154,66 @@ pub struct Recording {
     pub device_channels: u16,
 }
 
-impl Recording {
-    /// Starts capture on the system default input device, matching the
-    /// device's default sample format and rate. `sink`, when present,
-    /// receives throttled RMS level samples for the pill's waveform.
-    pub fn start(generations: &Generation, sink: Option<LevelSink>) -> Result<Self, String> {
-        let host = cpal::default_host();
-        let device = host
+/// One enumerated input device, plus the host-default flag the picker
+/// needs (the default entry is matched by name — cpal devices have no
+/// identity type, only their names).
+pub struct DeviceSpec {
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// Every input device the cpal host sees, with the system default marked.
+/// The device's picker name is its Display text (cpal 0.18's device
+/// description carries the user-facing name; there is no separate
+/// name() method).
+pub fn list_input_devices() -> Vec<DeviceSpec> {
+    let host = cpal::default_host();
+    let default_name = host.default_input_device().map(|d| d.to_string());
+    host.input_devices()
+        .ok()
+        .into_iter()
+        .flatten()
+        .map(|device| {
+            let name = device.to_string();
+            DeviceSpec {
+                is_default: default_name.as_deref() == Some(name.as_str()),
+                name,
+            }
+        })
+        .collect()
+}
+
+/// Device resolution for `name` (None/empty = the system default). The
+/// name is what the settings field stores, so a vanished device (BT
+/// unplugged) errors honestly at trigger time instead of silently
+/// recording on another input.
+fn resolve_device(host: &cpal::Host, device_name: Option<&str>) -> Result<cpal::Device, String> {
+    match device_name.map(str::trim) {
+        None | Some("") => host
             .default_input_device()
-            .ok_or_else(|| "no input audio device found".to_string())?;
+            .ok_or_else(|| "no input audio device found".to_string()),
+        Some(name) => host
+            .input_devices()
+            .ok()
+            .into_iter()
+            .flatten()
+            .find(|d| d.to_string() == name)
+            .ok_or_else(|| format!("input device {name:?} not found")),
+    }
+}
+
+impl Recording {
+    /// Starts capture on the chosen input device (`None`/empty = the
+    /// system default), matching the device's default sample format and
+    /// rate. `sink`, when present, receives throttled RMS level samples
+    /// for the pill's waveform.
+    pub fn start(
+        generations: &Generation,
+        sink: Option<LevelSink>,
+        device_name: Option<&str>,
+    ) -> Result<Self, String> {
+        let host = cpal::default_host();
+        let device = resolve_device(&host, device_name)?;
         let config = device
             .default_input_config()
             .map_err(|e| format!("input device config unavailable: {e}"))?;
@@ -317,6 +368,85 @@ pub struct FinalizedTake {
     pub first_buffer: Option<Duration>,
 }
 
+/// How long the pre-warm waits for the device's first buffer before
+/// giving up (a stream that can't deliver within two seconds will not
+/// serve a real take either).
+const PREWARM_DEADLINE: Duration = Duration::from_millis(2000);
+/// The pre-warm poll cadence: a first-buffer flag is all it watches.
+const PREWARM_POLL: Duration = Duration::from_millis(10);
+
+/// Opens a throwaway capture stream on `device_name` (None/empty = the
+/// system default), waits for its first delivered buffer, then drops the
+/// stream. Opening + first buffer is exactly the leg a cold Bluetooth
+/// route stalls on (#189), so the next real take starts with the route
+/// already up. An error means the device can't serve takes either — the
+/// caller shows it; the selection persists regardless.
+pub fn prewarm_route(device_name: Option<&str>) -> Result<(), String> {
+    let host = cpal::default_host();
+    let device = resolve_device(&host, device_name)?;
+    let config = device
+        .default_input_config()
+        .map_err(|e| format!("input device config unavailable: {e}"))?;
+    let stream_config = config.config();
+    let warmed = Arc::new(AtomicBool::new(false));
+    let failed: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let build = |error_slot: Arc<Mutex<Option<String>>>| -> Result<cpal::Stream, String> {
+        let warmed = Arc::clone(&warmed);
+        match config.sample_format() {
+            SampleFormat::I16 => warm_stream::<i16>(&device, stream_config, warmed, error_slot),
+            SampleFormat::F32 => warm_stream::<f32>(&device, stream_config, warmed, error_slot),
+            SampleFormat::U16 => warm_stream::<u16>(&device, stream_config, warmed, error_slot),
+            other => Err(format!("unsupported input sample format {other:?}")),
+        }
+    };
+    let stream = build(Arc::clone(&failed))?;
+    stream
+        .play()
+        .map_err(|e| format!("could not start input stream: {e}"))?;
+    let deadline = Instant::now() + PREWARM_DEADLINE;
+    // the reactive poll: only the first-buffer flag or a stream error
+    // ends the wait early
+    while Instant::now() < deadline {
+        if warmed.load(Ordering::Relaxed) {
+            break;
+        }
+        if let Some(err) = failed.lock().expect("prewarm error slot").take() {
+            return Err(format!("pre-warm capture error: {err}"));
+        }
+        std::thread::sleep(PREWARM_POLL);
+    }
+    drop(stream);
+    if !warmed.load(Ordering::Relaxed) {
+        return Err("pre-warm timed out with no audio buffers".to_string());
+    }
+    Ok(())
+}
+
+/// The pre-warm stream: one typed discard callback per sample format, the
+/// first non-empty buffer sets `warmed`. Split from `build_stream` because
+/// the warm leg carries no gate, buffer or level feed.
+fn warm_stream<T: SizedSample + Copy + 'static>(
+    device: &cpal::Device,
+    stream_config: cpal::StreamConfig,
+    warmed: Arc<AtomicBool>,
+    error_slot: Arc<Mutex<Option<String>>>,
+) -> Result<cpal::Stream, String> {
+    device
+        .build_input_stream(
+            stream_config,
+            move |data: &[T], _: &cpal::InputCallbackInfo| {
+                if !data.is_empty() {
+                    warmed.store(true, Ordering::Relaxed);
+                }
+            },
+            move |err: cpal::Error| {
+                *error_slot.lock().expect("prewarm error slot poisoned") = Some(err.to_string());
+            },
+            None,
+        )
+        .map_err(|e| format!("could not open input stream: {e}"))
+}
+
 #[derive(Debug)]
 pub struct Discard {
     pub reason: String,
@@ -325,6 +455,57 @@ pub struct Discard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_device_name_resolves_to_an_honest_error() {
+        // the device picker stores names; a name that no longer exists
+        // (BT unplugged mid-run) errors at trigger time instead of
+        // silently recording on another input
+        let host = cpal::default_host();
+        let err = resolve_device(&host, Some("no-such-microphone-name-exists-xyz")).unwrap_err();
+        assert!(err.contains("no-such-microphone-name-exists-xyz"), "{err}");
+    }
+
+    #[test]
+    fn empty_device_names_mean_the_system_default() {
+        // None and "" both route to the default device: the settings
+        // field's empty value is the system default, and its Some("")
+        // form must not fall through to a name search
+        let host = cpal::default_host();
+        let default = host.default_input_device();
+        match default {
+            Some(d) => {
+                let expected = d.to_string();
+                let resolved = resolve_device(&host, None).unwrap();
+                assert_eq!(resolved.to_string(), expected);
+                let resolved = resolve_device(&host, Some("")).unwrap();
+                assert_eq!(resolved.to_string(), expected);
+            }
+            None => {
+                assert!(resolve_device(&host, None).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn device_listing_marks_the_default_by_name() {
+        // best-effort: when the host's default device's description text
+        // also appears in the enumeration, that entry carries the marker;
+        // hosts whose default is a pseudo device (ALSA's "Default Audio
+        // Device") enumerate nothing with that name, and then no entry is
+        // marked — the picker's empty value is the default in both cases.
+        if let Some(default_name) = cpal::default_host()
+            .default_input_device()
+            .map(|d| d.to_string())
+            .filter(|name| !name.is_empty())
+        {
+            let devices = list_input_devices();
+            match devices.iter().position(|d| d.name == default_name) {
+                Some(index) => assert!(devices[index].is_default),
+                None => assert!(devices.iter().all(|d| !d.is_default)),
+            }
+        }
+    }
 
     #[test]
     fn begin_bumps_and_cancel_invalidates() {

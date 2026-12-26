@@ -40,6 +40,9 @@ const POLL_INTERVAL: Duration = Duration::from_millis(30);
 /// cancel vanishes at once.
 const DISMISS_DELIVERED: Duration = Duration::from_millis(1300);
 const DISMISS_ERROR: Duration = Duration::from_millis(4000);
+/// The server-not-responding state stays past the error window: the
+/// retry/backoff ran, and this is the cooldown the user sees (#187).
+const DISMISS_UNAVAILABLE: Duration = Duration::from_millis(8000);
 const DISMISS_DISCARDED: Duration = Duration::from_millis(250);
 
 /// Persisted drag destination: the monitor name it landed on plus the
@@ -297,6 +300,9 @@ pub fn stage_dismissal(stage: &str) -> Option<Duration> {
     match stage {
         "delivered" => Some(DISMISS_DELIVERED),
         "error" => Some(DISMISS_ERROR),
+        // the server-unavailable state's cooldown is visible longer: the
+        // backoff ran inside the transport, the pill is its face
+        "unavailable" => Some(DISMISS_UNAVAILABLE),
         "discarded" | "cancelled" => Some(DISMISS_DISCARDED),
         _ => None,
     }

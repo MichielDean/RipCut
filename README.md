@@ -66,13 +66,16 @@ the update button in Settings.
   switch the trigger to toggle mode in settings. Esc (or the bound cancel
   key) mid-take discards silently; a take with no speech never pastes;
   an unreleased take auto-stops after 5 minutes. Requires a dictation
-  server configured (the `RIPCUT_DICTATION_ENDPOINT` env var until the
-  settings slice ships its field UI).
+  server configured in settings (see below). If none is set yet, the pill
+  shows "dictation is not configured" and nothing calls the network.
 - While a take is live a small **dictation pill** floats in the
   bottom-right of your cursor's monitor: it pulses blue with a live
   waveform while you speak, turns orange the instant you release
   (microseconds-to-tens-of-milliseconds after the keyup), flashes on
-  delivery, and turns red with a dismiss ✕ if the mic or server failed.
+  delivery, turns red with a dismiss ✕ if the mic or server failed, and
+  turns red longer when the server is not responding (the retry backoff
+  runs first; the pill is the cooldown you see — failing again later
+  never loops automatically).
   You can click the pill to stop and send, hit the hover ✕ to discard the
   take (the same cancel path the hotkey uses), or drag it anywhere — the
   position is remembered, and it reappears where you left it on that
@@ -115,6 +118,24 @@ degrades to a logged dictation error, not a crash). Changes apply instantly
 — no Save button, no restart. Invalid values snap back and show the error.
 Window size is remembered live. Hotkeys also live in the settings JSON in the
 app config dir (`hotkey` field, e.g. `"Ctrl+Alt+B"`).
+
+Dictation settings:
+
+- **Dictation server URL** — the dictation server's root, e.g.
+  `http://192.168.1.20:11435`. Empty by default; while it is empty a
+  dictation chord shows the "not configured" pill and never calls the
+  network. The env var `RIPCUT_DICTATION_ENDPOINT` still overrides dev
+  builds, and a URL you set here wins over it.
+- **Test dictation connection** — one probe per click: it reads the
+  server's health (ready state, model) and its model list. Nothing fires
+  while the URL is empty.
+- **Microphone** — the input device picker (your system's devices).
+  System default preselected; picking a device pre-warms its route so
+  the next take skips the cold-start stall; the choice persists. A
+  device that disappears errors honestly at the next take.
+- **Keep dictation takes in clipboard history** — off by default (a take
+  is a concealed write the capture poller skips); on, takes land in
+  history like any paste.
 
 ## Platform notes
 

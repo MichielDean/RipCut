@@ -15,6 +15,9 @@ const updated = {
   cancel_key: "space",
   start_minimized: true,
   move_pasted_to_top: false,
+  dictation_endpoint: "http://127.0.0.1:11435",
+  dictation_device: "",
+  dictation_keep_in_history: false,
   exclusions: [],
   window_size: { width: 700, height: 600 },
 };
@@ -50,6 +53,18 @@ describe("mergeApplied", () => {
     expect(
       mergeApplied("window_size", { width: 700, height: 600 }, updated),
     ).toEqual({});
+  });
+
+  it("the dictation fields take the applied value", () => {
+    expect(
+      mergeApplied("dictation_endpoint", "http://192.168.1.20:11435", updated),
+    ).toEqual({ dictation_endpoint: "http://192.168.1.20:11435" });
+    expect(mergeApplied("dictation_device", "Blue Yeti", updated)).toEqual({
+      dictation_device: "Blue Yeti",
+    });
+    expect(
+      mergeApplied("dictation_keep_in_history", true, updated),
+    ).toEqual({ dictation_keep_in_history: true });
   });
 });
 

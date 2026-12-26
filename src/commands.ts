@@ -27,6 +27,11 @@ export const commands = {
   // drivers can tell "the webview got the click" from "the click never
   // crossed the OS layer".
   pillLog: "pill_log",
+  // Settings-seam dictation commands (slice #201): the device picker's
+  // list, the route pre-warm on selection, and the test-connection probe.
+  dictationListDevices: "dictation_list_devices",
+  dictationPrewarm: "dictation_prewarm",
+  dictationTest: "dictation_test_connection",
   // Dictation pill (ticket #197): stop/cancel route the same paths the
   // hotkey uses (executor.rs); report_pill is the pill's render receipt,
   // remember_position persists the drag destination.

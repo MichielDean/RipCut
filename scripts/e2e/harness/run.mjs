@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import dns from 'node:process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { Report } from './lib/report.mjs';
 import { Store } from './lib/store.mjs';
 
@@ -22,6 +23,22 @@ if (!['macos', 'linux', 'windows'].includes(osName)) usage();
 
 const repoRoot = path.resolve(import.meta.dirname, '../../..');
 const outDir = dns.env.E2E_OUT || path.join(repoRoot, 'e2e-out');
+// the xdg-document-portal fuse mounts a doc dir inside each runtime dir;
+// a fresh work dir under it makes rmSync EBUSY — an eager unmount keeps
+// consecutive local runs alive (CI's fresh workspace never holds one)
+try {
+  fs.readdirSync(path.join(outDir, 'work')).forEach((entry) => {
+    const doc = path.join(outDir, 'work', entry, 'doc');
+    try {
+      fs.accessSync(doc);
+      spawnSync('fusermount3', ['-u', doc], { stdio: 'ignore' });
+    } catch {
+      // no doc dir here — nothing to unmount
+    }
+  });
+} catch {
+  // no previous work dir — nothing to unmount
+}
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(path.join(outDir, 'work'), { recursive: true });
 fs.mkdirSync(path.join(outDir, 'logs'), { recursive: true });

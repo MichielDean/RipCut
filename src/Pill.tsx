@@ -27,11 +27,17 @@ export type PillStage =
   | "delivered"
   | "discarded"
   | "cancelled"
+  | "unavailable"
   | "error";
 
 interface DictationStatePayload {
   stage: PillStage;
   error?: string;
+  /** The take's generation token (newer schema). A token-bearing stage
+   * that is not the take the pill currently shows is a late result from
+   * an older take — dropped, never rendered (the Rust emit guard and the
+   * dismissal epoch are the backend-side belts). */
+  token?: number | null;
 }
 
 /** Waveform bars live in the pill: one level sample per bar. */
@@ -45,6 +51,10 @@ const PEAK_DECAY = 0.999;
 export default function Pill() {
   const [stage, setStage] = useState<PillStage>("idle");
   const [error, setError] = useState<string | null>(null);
+  // The token of the take the pill currently shows: the latest
+  // token-bearing stage accepted. A token-bearing event with a different
+  // token is a stale take's late result and drops.
+  const shownToken = useRef<number | null>(null);
   // Ref-based waveform buffers render through one force-updating level
   // state; the sample rate (~30/s) is too fast for a state update each.
   const levels = useRef<number[]>([]);
@@ -56,6 +66,20 @@ export default function Pill() {
     const wire = async () => {
       unlisteners.push(
         await listen<DictationStatePayload>(events.dictationState, (event) => {
+          const token = event.payload.token ?? null;
+          if (token !== null) {
+            if (event.payload.stage === "recording") {
+              // a fresh take claims the pill identity: its results own
+              // the pill until the next recording event
+              shownToken.current = token;
+            } else if (
+              shownToken.current !== null &&
+              token !== shownToken.current
+            ) {
+              // someone else's take: its late stage is dropped entirely
+              return;
+            }
+          }
           setError(event.payload.error ?? null);
           setStage(event.payload.stage);
           if (event.payload.stage === "recording") {
@@ -211,12 +235,15 @@ export default function Pill() {
     );
   }
 
-  if (stage === "error") {
+  if (stage === "error" || stage === "unavailable") {
     return (
       <div
-        className="pill-body pill-error"
-        data-testid="pill-error"
-        title={error ?? "dictation error"}
+        className={`pill-body pill-error ${stage === "unavailable" ? "pill-unavailable" : ""}`}
+        data-testid={stage === "unavailable" ? "pill-unavailable" : "pill-error"}
+        title={
+          error ??
+          (stage === "unavailable" ? "dictation server not responding" : "dictation error")
+        }
         onClick={bodyClick}
       >
         <button
@@ -229,7 +256,11 @@ export default function Pill() {
           ✕
         </button>
         <span className="pill-error-text">
-          {(error ?? "dictation error").slice(0, 60)}
+          {(error ??
+            (stage === "unavailable"
+              ? "dictation server not responding"
+              : "dictation error")
+          ).slice(0, 60)}
         </span>
       </div>
     );
