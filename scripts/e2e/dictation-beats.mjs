@@ -425,12 +425,25 @@ export async function dictationBeats(ctx) {
       const head = slotHeadPath(os.dictationsPath?.() ?? path.join(os.appDataDir(), 'dictations.json'))?.text ?? '';
       const beatOk = (reply) => Boolean(reply && reply.ok);
       const down = await os.resendDown();
-      // release the whole chord immediately: a delivery whose enigo paste
-      // races a harness keyup types a literal v (three identical CI
-      // failures), and the app's paste now clears stale modifiers itself
-      // (platform.rs enigo_paste), so nothing the harness holds can
-      // corrupt it — and a chord held over the paste is the bezel leg
-      // (run 52014368371)
+      // the release window is deterministic, both directions: a Ctrl keyup
+      // landing between the delivery's Ctrl press and the v click turns
+      // the paste into a typed literal 'v' (four identical CI/local
+      // failures), and a release racing INTO the press leaves the target's
+      // Control state un-armed. The app's paste now clears stale Shift and
+      // its modifier before pressing (platform.rs enigo_paste — a held
+      // chord re-arms the transition), so Ctrl stays held until the app's
+      // own paste-back receipt lands on the stdout log, then releases:
+      // the harness's keys can no longer touch the press→click window,
+      // and a chord held over the paste is the bezel leg (run
+      // 52014368371) — r and shift leave immediately
+      const stdoutBefore = readIf(os.appStdoutPath()).length;
+      if (os.resendReleaseKeepCtrl) {
+        await os.resendReleaseKeepCtrl();
+        await pollUntil(
+          () => readIf(os.appStdoutPath()).slice(stdoutBefore).includes('paste-back sent via enigo'),
+          { timeoutMs: 8_000, intervalMs: 100 },
+        );
+      }
       const up = await os.resendUp();
       if (!beatOk(down) || !beatOk(up)) {
         // a beat-server rejection (SendInput retry exhaustion) is its own
