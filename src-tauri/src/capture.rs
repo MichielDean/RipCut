@@ -219,11 +219,18 @@ impl ClipSource for TauriClip {
                 if out.status.success() && !out.stdout.is_empty() {
                     String::from_utf8(out.stdout).ok()
                 } else {
+                    // The stderr body names the loss: an owner-less
+                    // selection ("no owner for the clipboard"), an
+                    // inaccessible display, or a target refusal.
+                    let stderr = String::from_utf8_lossy(&out.stderr)
+                        .trim()
+                        .split('\n')
+                        .collect::<Vec<&str>>()
+                        .join(" | ");
                     log::warn!(
-                        "capture rescue read: status={} stdout={}B stderr={}B DISPLAY={display}",
+                        "capture rescue read: status={} stdout={}B stderr=({stderr}) DISPLAY={display}",
                         out.status,
-                        out.stdout.len(),
-                        out.stderr.len()
+                        out.stdout.len()
                     );
                     None
                 }
