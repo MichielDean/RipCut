@@ -97,6 +97,40 @@ per-scenario table in the run summary.
 
 ## Running locally (Linux)
 
+### The Wayland fallback rig (`linux-wayland`, issue #202)
+
+`node scripts/e2e/harness/run.mjs linux-wayland` runs the dictation
+fallback on a real Wayland session the rig owns: a headless sway
+(`WLR_BACKENDS=headless`, pixman renderer, no compositor of its own on
+the runner) replaces the Xvfb world, and the app runs pure-Wayland —
+where global hotkeys cannot exist and the honest surface is the portal
+attempt, the tray "Dictate" toggle, and the on-pill stop.
+
+| scenario | assertion source |
+|---|---|
+| wayland-capture-seed | the wayland clipboard (`wl-copy`, `text/plain;charset=utf-8`) reaches the history store through the capture poller |
+| wayland-session-detect | the app's own receipts: `wayland session: skipping X11 hotkey registration`, the portal delegate line, the portal refusal, `wayland: global shortcuts unavailable`, and the `platform: wayland-portal-fallback · dictation: tray/pill button · paste <mech>` status receipt |
+| wayland-wtype-input | real keystrokes land in the focused mirror-target through wtype (the delivery mechanism's own fact; the paste target claims the seat via typed-probe growth + sway IPC focus) |
+| wayland-toggle-start / wayland-toggle-stop / wayland-pill-render | `--dictate-toggle-at` drives the tray toggle's exact dispatch (`perform_dictate_toggle`): start stage receipt, the pill's render receipt, and the same-button stop's `stopping` (or the honest no-take receipt) |
+| wayland-dictation-deliver / wayland-dictation-slot | the dev-wav chain under sway: upload → slot → concealed write → wtype paste into the focused target; `dictations.json` head = the delivered take |
+| wayland-history-clean | the capture poller skipped the dictation write |
+| wayland-status-mechanism | the status receipt names the wtype mechanism beside the fallback state (a ydotoold-less rig cannot claim uinput paste) |
+
+Two rig facts worth knowing before debugging a run:
+
+- Some runners' environment shuts the headless sway down (graceful
+  "Shutting down sway" in its log, ~200 ms after a webkit app maps its
+  windows; the signaler is not provable from the sandbox). The adapter
+  keeps a live compositor: a keeper revives sway in the same runtime dir
+  (the socket name never changes), app beats retry once on live sway,
+  and the paste target is re-spawned per beat so its connection is
+  always the live compositor's.
+- ydotoold is deliberately unaddressable (`YDOTOOL_SOCKET` points
+  nowhere): the app's paste demonstrably rides wtype, and uinput events
+  cannot land in any other session's compositor.
+
+### Running (Linux, X11)
+
 ```sh
 npm ci && npm run build
 cd src-tauri && cargo build --locked

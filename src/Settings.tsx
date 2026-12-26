@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { commands, events } from "./commands";
+import { linuxDictationNote, type PlatformStatus } from "./App";
 import HotkeyInput from "./HotkeyInput";
 import {
   Draft,
@@ -154,6 +155,9 @@ export default function SettingsPage() {
   // tray-started check or install is running so the two can't double-run.
   const [trayUpdateRunning, setTrayUpdateRunning] = useState(false);
   const [appVersion, setAppVersion] = useState("");
+  // The dictation trigger note (#202): one honest line when this session's
+  // platform status says the dictation key is tray/button-only.
+  const [dictationNote, setDictationNote] = useState("");
   useEffect(() => {
     // The listen() promise can resolve after unmount, so its off-handle
     // would land in a disposed array; a cancelled flag invokes it the
@@ -294,6 +298,11 @@ export default function SettingsPage() {
     invoke<string>(commands.appVersion)
       .then((v) => {
         if (!cancelled) setAppVersion(v);
+      })
+      .catch(() => {});
+    invoke<PlatformStatus>(commands.platformStatus)
+      .then((p) => {
+        if (!cancelled) setDictationNote(linuxDictationNote(p));
       })
       .catch(() => {});
     return () => {
@@ -438,6 +447,11 @@ export default function SettingsPage() {
         </select>
       </label>
 
+      {dictationNote ? (
+        <div className="hint" role="note">
+          {dictationNote}
+        </div>
+      ) : null}
       <label>
         Dictation trigger{" "}
         <span className="hint">(how the dictation key nests)</span>

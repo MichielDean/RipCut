@@ -238,6 +238,34 @@ fn setup_app(
         });
     }
 
+    // Dev e2e trigger (#202, the Wayland rig): --dictate-toggle-at
+    // ms1[,ms2,…] calls the tray "Dictate" toggle's exact dispatch
+    // (perform_dictate_toggle) at those delays — a button trigger start
+    // plus the same-button stop, where no pointer injection exists to
+    // click a real menu.
+    let toggle_at: Vec<std::time::Duration> = (|| {
+        let args: Vec<String> = std::env::args().collect();
+        let idx = args.iter().position(|a| a == "--dictate-toggle-at")?;
+        let value = args.get(idx + 1)?;
+        Some(
+            value
+                .split(',')
+                .filter_map(|d| d.parse::<u64>().ok())
+                .map(std::time::Duration::from_millis)
+                .collect(),
+        )
+    })()
+    .unwrap_or_default();
+    if !toggle_at.is_empty() {
+        let app_handle = app.handle().clone();
+        std::thread::spawn(move || {
+            for delay in toggle_at {
+                std::thread::sleep(delay);
+                crate::executor::perform_dictate_toggle(&app_handle);
+            }
+        });
+    }
+
     // Daemon/hook key stream -> the key router.
     spawn_key_router(app_handle.clone(), event_rx);
 
@@ -566,6 +594,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     // standalone Click events).
     let arbiter = Arc::new(Mutex::new(TrayClickArbiter::default()));
     let show_item = MenuItemBuilder::with_id("show", "Show RipCut").build(app)?;
+    // The "Dictate" trigger (#202): the reliable entry when a session has
+    // no global hotkeys (Wayland without the portal), a simple toggle on
+    // every platform so the dispatch path stays one code path.
+    let dictate_item = MenuItemBuilder::with_id("dictate_toggle", "Dictate").build(app)?;
     let settings_item = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
     let dictation_item =
         MenuItemBuilder::with_id("dictation_panel", "Dictation history…").build(app)?;
@@ -591,6 +623,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .item(&show_item)
         .separator()
+        .item(&dictate_item)
         .item(&dictation_item)
         .separator()
         .item(&resend_item)
@@ -619,6 +652,12 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 "show" => {
                     emit_view(app, &state);
                     show_window_focused(app, "main", true);
+                }
+                // The "Dictate" toggle (#202): the same dispatch the pill's
+                // stop and the portal/hotkey paths end on — start when
+                // nothing is live, same-button stop when one is.
+                "dictate_toggle" => {
+                    crate::executor::perform_dictate_toggle(app);
                 }
                 "clear" => {
                     state.clear_history();
@@ -952,6 +991,7 @@ pub fn run() {
             panel::dictation_panel_retranscribe,
             executor::dictate_cancel,
             executor::dictate_pill_stop,
+            executor::dictate_toggle,
             executor::report_pill,
             pill::dismiss_pill,
             pill::pill_log,
