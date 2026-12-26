@@ -34,7 +34,7 @@ fn main() {
     println!("clip size: {} bytes", wav.len());
     let transport = HttpTransport::new(&endpoint).expect("transport");
     match transport
-        .transcribe(wav.clone())
+        .transcribe(wav.clone(), None)
         .await_block(&blocking_runtime())
     {
         Ok(text) => println!("upload (cold, ~320 KB): first request returned transcript: {text:?}"),
@@ -43,7 +43,7 @@ fn main() {
     for i in 1..=2 {
         let start = Instant::now();
         match transport
-            .transcribe(wav.clone())
+            .transcribe(wav.clone(), None)
             .await_block(&blocking_runtime())
         {
             Ok(_) => println!("upload warm #{i}: {:?}", start.elapsed()),
@@ -206,7 +206,10 @@ fn spoken_take(endpoint: &str) {
     );
     let transport = HttpTransport::new(endpoint).expect("transport");
     let start = Instant::now();
-    match transport.transcribe(wav).await_block(&blocking_runtime()) {
+    match transport
+        .transcribe(wav, None)
+        .await_block(&blocking_runtime())
+    {
         Ok(text) => println!(
             "spoken take full loop: {:?} → transcript: {text:?}",
             start.elapsed()

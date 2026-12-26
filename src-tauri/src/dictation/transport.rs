@@ -41,9 +41,10 @@ impl std::fmt::Display for TransportError {
 }
 
 pub trait DictationTransport: Send + Sync + 'static {
-    /// Uploads a 16 kHz mono PCM16 WAV and resolves with the polished
-    /// transcript.
-    fn transcribe<'a>(&'a self, wav: Vec<u8>) -> TranscribeFut<'a>;
+    /// Uploads a 16 kHz mono PCM16 WAV — with the optional multipart
+    /// `context` field from decision #190 (None uploads the byte-identical
+    /// pre-v2 form) — and resolves with the polished transcript.
+    fn transcribe<'a>(&'a self, wav: Vec<u8>, context: Option<String>) -> TranscribeFut<'a>;
 }
 
 /// True when a stop/transcribe failure is the transport reaching for a
@@ -251,7 +252,7 @@ fn default_client(timeout: &Duration) -> reqwest::Client {
 }
 
 impl DictationTransport for HttpTransport {
-    fn transcribe<'a>(&'a self, wav: Vec<u8>) -> TranscribeFut<'a> {
+    fn transcribe<'a>(&'a self, wav: Vec<u8>, context: Option<String>) -> TranscribeFut<'a> {
         Box::pin(async move {
             let mut last_err: Option<TransportError> = None;
             for attempt in 0..=self.retry.max_retries {
@@ -263,7 +264,17 @@ impl DictationTransport for HttpTransport {
                     .file_name("dictation.wav")
                     .mime_str("audio/wav")
                     .expect("static mime type");
-                let form = Form::new().part("file", part);
+                let mut form = Form::new().part("file", part);
+                if let Some(context) = &context {
+                    // decision #190: the optional context multipart field;
+                    // a server without the v2 contract simply ignores it
+                    form = form.part(
+                        "context",
+                        Part::text(context.clone())
+                            .mime_str("text/plain; charset=utf-8")
+                            .expect("static mime type"),
+                    );
+                }
                 match self
                     .client
                     .post(&self.endpoint)
@@ -327,7 +338,7 @@ impl RecordingStubTransport {
 }
 
 impl DictationTransport for RecordingStubTransport {
-    fn transcribe<'a>(&'a self, wav: Vec<u8>) -> TranscribeFut<'a> {
+    fn transcribe<'a>(&'a self, wav: Vec<u8>, _context: Option<String>) -> TranscribeFut<'a> {
         self.log.lock().expect("stub log poisoned").push(wav);
         Box::pin(async move { self.result.clone() })
     }
@@ -343,6 +354,10 @@ mod tests {
     /// tests off the live server per spec #193.
     struct StubServer {
         addr: std::net::SocketAddr,
+        /// every request body the stub saw, latest first (wire-shape
+        /// asserts inspect the exact multipart bytes); shared with the
+        /// accept loop
+        bodies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     struct CapturedRequest {
@@ -358,6 +373,8 @@ mod tests {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind stub");
             let addr = listener.local_addr().expect("stub addr");
             let responses = responses.to_vec();
+            let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let thread_bodies = bodies.clone();
             std::thread::spawn(move || {
                 for status in responses {
                     let (mut stream, _) = listener.accept().expect("accept");
@@ -422,6 +439,10 @@ mod tests {
                         "file part must be typed audio/wav"
                     );
                     assert!(request.body.len() > 60, "wav payload must be present");
+                    thread_bodies
+                        .lock()
+                        .expect("stub bodies")
+                        .insert(0, body_str);
 
                     let response = if status == 200 {
                         format!(
@@ -436,7 +457,7 @@ mod tests {
                     stream.write_all(response.as_bytes()).expect("stub write");
                 }
             });
-            Self { addr }
+            Self { addr, bodies }
         }
     }
 
@@ -462,8 +483,84 @@ mod tests {
             HttpTransport::with_retry(&stub_url(&server), quick_retry(), Duration::from_secs(5))
                 .unwrap();
         let wav = encode_wav_pcm16(&[100, -100, 300], PCM16_SAMPLE_RATE);
-        let text = transport.transcribe(wav).await.expect("transcribe ok");
+        let text = transport
+            .transcribe(wav, None)
+            .await
+            .expect("transcribe ok");
         assert_eq!(text, "hello from the stub");
+    }
+
+    #[tokio::test]
+    async fn posts_the_context_field_when_context_is_present() {
+        let server = StubServer::spawn(&[200]);
+        let transport =
+            HttpTransport::with_retry(&stub_url(&server), quick_retry(), Duration::from_secs(5))
+                .unwrap();
+        let context = Some("app=Visual Studio Code".to_string());
+        transport
+            .transcribe(
+                encode_wav_pcm16(&[100, -100, 300], PCM16_SAMPLE_RATE),
+                context,
+            )
+            .await
+            .expect("transcribe ok");
+        let body = server
+            .bodies
+            .lock()
+            .expect("bodies")
+            .pop()
+            .expect("request seen");
+        assert!(
+            body.contains("name=\"context\""),
+            "the multipart form must carry a context part, got: {body:.400}"
+        );
+        assert!(
+            body.contains("app=Visual Studio Code"),
+            "the context part must carry the built value"
+        );
+    }
+
+    #[tokio::test]
+    async fn context_absent_omits_the_context_part() {
+        let server = StubServer::spawn(&[200]);
+        let transport =
+            HttpTransport::with_retry(&stub_url(&server), quick_retry(), Duration::from_secs(5))
+                .unwrap();
+        transport
+            .transcribe(encode_wav_pcm16(&[100, -100, 300], PCM16_SAMPLE_RATE), None)
+            .await
+            .expect("transcribe ok");
+        let body = server
+            .bodies
+            .lock()
+            .expect("bodies")
+            .pop()
+            .expect("request seen");
+        assert!(
+            !body.contains("name=\"context\""),
+            "no context, no context part — the wire stays byte-identical old behavior"
+        );
+    }
+
+    #[tokio::test]
+    async fn retry_attempts_carry_the_identical_context_part() {
+        let server = StubServer::spawn(&[503, 200]);
+        let transport =
+            HttpTransport::with_retry(&stub_url(&server), quick_retry(), Duration::from_secs(5))
+                .unwrap();
+        transport
+            .transcribe(
+                encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE),
+                Some("app=Code".into()),
+            )
+            .await
+            .expect("503 retried to success");
+        for body in server.bodies.lock().expect("bodies").iter() {
+            assert!(
+                body.contains("name=\"context\"") && body.contains("app=Code"),
+                "every retry attempt must carry the same context part"
+            );
+        }
     }
 
     #[tokio::test]
@@ -473,7 +570,7 @@ mod tests {
             HttpTransport::with_retry(&stub_url(&server), quick_retry(), Duration::from_secs(5))
                 .unwrap();
         let text = transport
-            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE))
+            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE), None)
             .await
             .expect("503 retried to success");
         assert_eq!(text, "hello from the stub");
@@ -486,7 +583,7 @@ mod tests {
             HttpTransport::with_retry(&stub_url(&server), quick_retry(), Duration::from_secs(5))
                 .unwrap();
         let err = transport
-            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE))
+            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE), None)
             .await
             .expect_err("all attempts 503");
         assert!(matches!(err, TransportError::Http(503)));
@@ -508,7 +605,7 @@ mod tests {
         )
         .unwrap();
         let err = transport
-            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE))
+            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE), None)
             .await
             .expect_err("stalled server must time out");
         assert!(matches!(err, TransportError::Timeout));
@@ -537,7 +634,7 @@ mod tests {
         )
         .unwrap();
         let err = transport
-            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE))
+            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE), None)
             .await
             .expect_err("html body is a bad response");
         assert!(matches!(err, TransportError::BadResponse(_)));
@@ -655,7 +752,7 @@ mod tests {
     async fn stub_transport_records_payload_and_yields_text() {
         let stub = RecordingStubTransport::ok("polished");
         let wav = encode_wav_pcm16(&[5, 6], PCM16_SAMPLE_RATE);
-        let text = stub.transcribe(wav.clone()).await.unwrap();
+        let text = stub.transcribe(wav.clone(), None).await.unwrap();
         assert_eq!(text, "polished");
         assert_eq!(stub.log.lock().unwrap().as_slice(), &[wav]);
     }
