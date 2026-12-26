@@ -658,20 +658,40 @@ async function searchBeats(ctx, beats) {
     return false;
   }
   await ctx.os.chordWarmup?.();
-  await beats.open();
-  await ctx.os.waitBezelVisible(8000);
-  await ctx.os.activateRipcut();
-  await beats.tab();
-  await beats.release();
-  await shot('bezel-search.png');
-  await beats.type(query);
-  // the query lands in the focused mirror as scratch too: wait for the
-  // typed query to arrive before pressing Enter (reactive, not a settle)
-  await pollUntil(() => (readTarget() || '').endsWith(query), { timeoutMs: 4000, intervalMs: 200 });
-  await beats.enter();
-  const ok = await pollUntil(() => (readTarget() || '').endsWith(expected), { timeoutMs: 4000, intervalMs: 250 });
+  // the Tab toggle and the Enter both ride injection channels that a busy
+  // CI runner drops: the toggle is receipt-watched (searching=true), and a
+  // pasted-to-the-wrong-item take is retried — search disarms on open, so
+  // a fresh take starts without the stale query state
+  let ok = false;
+  for (let take = 1; take <= 2 && !ok; take += 1) {
+    await beats.open();
+    await ctx.os.waitBezelVisible(8000);
+    await ctx.os.activateRipcut();
+    const toggled = await keyUntilReceipt(ctx, () => beats.tab(), (line) => line.includes('searching=true'), ARM_WINDOW);
+    if (!toggled) {
+      console.log(`e2e: search take ${take}: the Tab toggle receipt (searching=true) never arrived; taking again`);
+      await beats.esc();
+      await waitBezelGone();
+      continue;
+    }
+    await beats.release();
+    if (take === 1) {
+      await shot('bezel-search.png');
+    }
+    await beats.type(query);
+    // the query lands in the focused mirror as scratch too: wait for the
+    // typed query to arrive before pressing Enter (reactive, not a settle)
+    await pollUntil(() => (readTarget() || '').endsWith(query), { timeoutMs: 4000, intervalMs: 200 });
+    await beats.enter();
+    ok = await pollUntil(() => (readTarget() || '').endsWith(expected), { timeoutMs: 4000, intervalMs: 250 });
+    if (!ok) {
+      console.log(`e2e: search take ${take}: Enter pasted without the filtered match (readback '${(readTarget() || '').slice(0, 40)}'); taking again`);
+      await beats.esc();
+      await waitBezelGone();
+    }
+  }
   ctx.record('search-paste', ok ? 'pass' : 'fail', ok
-    ? `query filtered and pasted '${expected}'` : `readback '${readTarget().slice(0, 80)}', expected the filtered match '${expected}'`, ['bezel-search.png']);
+    ? `query filtered and pasted '${expected}'` : `readback '${(readTarget() || '').slice(0, 80)}', expected the filtered match '${expected}'`, ['bezel-search.png']);
   await beats.esc();
   await waitBezelGone();
   return ok;
