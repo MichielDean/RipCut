@@ -60,6 +60,7 @@ answering the deterministic transcript:
 | dictate-hotkey-register | the `global shortcuts registered` line names the registered dictate chord |
 | dictation-deliver | the transcript lands in the focused mirror target within the delay window |
 | dictation-slot | `dictations.json` head = the delivered transcript (id + created_ms present) |
+| dictation-context | the dev-wav upload's multipart `context` field and the head's chain receipt `ctx=<app|none>` agree (slice #230; app-only per platform decision #190 — mac/title/selection and selection are structurally None today) |
 | dictation-audio-persisted | the head's own WAV: `dictations.json.audio/<head.audio>` exists, RIFF receipt (slice #199) |
 | dictation-conceal | the pasteboard carries the history-exclusion markers on the write (windows registered formats via `clipmarkers`; mac `org.nspasteboard.ConcealedType` via JXA; linux has no pasteboard privacy formats and skips) |
 | dictation-suppressed | `stores.json` history holds 0 copies of the take (the capture poller skips a marker-carrying write) |

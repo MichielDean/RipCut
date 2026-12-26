@@ -8,6 +8,7 @@
 //! configured" (decision #187: the app never calls anywhere unconfigured).
 
 pub mod capture;
+pub mod context;
 pub mod gate;
 pub mod resample;
 pub mod store;
@@ -173,7 +174,7 @@ impl DictationState {
                 .map_err(|e| e.to_string())?
         };
         transport
-            .transcribe(wav)
+            .transcribe(wav, context::transcription_context())
             .await
             .map_err(|e| e.to_string())
             .and_then(|text| self.after_retranscribe(id, text))
@@ -181,13 +182,14 @@ impl DictationState {
 
     /// The success tail (factored for the transport error to fall straight
     /// through): the entry is reworded and its chain receipt names the
-    /// redo — the receipt must describe the text it sits on.
+    /// redo — the receipt must describe the text it sits on (and the app
+    /// context this redo ran against, #230).
     fn after_retranscribe(&self, id: u64, text: String) -> Result<String, String> {
+        let receipt = context::ctx_receipt(context::transcription_context().as_deref());
         let mut store = self.store.lock().expect("dictation state poisoned");
-        match store
-            .as_mut()
-            .and_then(|s| s.update_transcript(id, text.clone(), Some("pipeline:redone".into())))
-        {
+        match store.as_mut().and_then(|s| {
+            s.update_transcript(id, text.clone(), Some(format!("pipeline:redone;{receipt}")))
+        }) {
             Some(_) => Ok(text),
             // the entry vanished while the upload ran (another mutation
             // won the race): the transcript is dropped honestly
@@ -507,7 +509,11 @@ async fn transcribe_taken(
             // its audio is already in hand, so store it flagged rather
             // than lose the take with no record (#199)
             let failure_leg = (take.samples.clone(), take.device_sample_rate);
-            let (wav, upload) = transcribe_prepared(transport, take);
+            // the context probe happens once, at take-finalize: the wire
+            // field and the store receipt name the same app (#230)
+            let ctx = context::transcription_context();
+            let receipt = context::ctx_receipt(ctx.as_deref());
+            let (wav, upload) = transcribe_prepared(transport, take, ctx);
             let text = upload.await.map_err(|e| {
                 state.record_discarded(
                     duration_ms,
@@ -522,7 +528,7 @@ async fn transcribe_taken(
             state.record_take(TakeRecord {
                 text: text.clone(),
                 raw: None,
-                chain: Some("pipeline:gate=open".into()),
+                chain: Some(format!("pipeline:gate=open;{receipt}")),
                 created_ms: now_ms(),
                 duration_ms,
                 wav: Some(wav),
@@ -701,7 +707,8 @@ pub fn run_dev_wav(
         std::thread::sleep(std::time::Duration::from_millis(delay_ms));
     }
     let transport = HttpTransport::new(&endpoint).map_err(|e| e.to_string())?;
-    let text = tauri::async_runtime::block_on(transport.transcribe(wav.clone()))
+    let ctx = context::transcription_context();
+    let text = tauri::async_runtime::block_on(transport.transcribe(wav.clone(), ctx.clone()))
         .map_err(|e| e.to_string())?;
     log::info!(
         "dictation upload: {} µs",
@@ -714,7 +721,10 @@ pub fn run_dev_wav(
     state.record_take(TakeRecord {
         text: text.clone(),
         raw: None,
-        chain: Some("pipeline:gate=open,source=dev-wav".into()),
+        chain: Some(format!(
+            "pipeline:gate=open,source=dev-wav;{}",
+            context::ctx_receipt(ctx.as_deref())
+        )),
         created_ms: now_ms(),
         duration_ms,
         wav: Some(wav),
@@ -730,6 +740,7 @@ pub fn run_dev_wav(
 fn transcribe_prepared(
     transport: &dyn DictationTransport,
     take: capture::FinalizedTake,
+    context: Option<String>,
 ) -> (
     Vec<u8>,
     impl std::future::Future<Output = Result<String, String>> + '_,
@@ -755,7 +766,10 @@ fn transcribe_prepared(
     let upload = {
         let wav = wav.clone();
         async move {
-            let text = transport.transcribe(wav).await.map_err(|e| e.to_string())?;
+            let text = transport
+                .transcribe(wav, context)
+                .await
+                .map_err(|e| e.to_string())?;
             log::info!(
                 "dictation upload: {} µs, transcript: {:?}",
                 upload_start.elapsed().as_micros(),

@@ -156,14 +156,31 @@ export async function dictationBeats(ctx) {
         os.readTarget().slice(-120)}'); stdout tail: ${readIf(os.appStdoutPath()).trim().split('\n').slice(-3).join(' | ').slice(-300)}`);
 
     // leg 3 — the slot: the transcript recorded as dictations.json `head`,
-    // same text that got pasted, with the entry shape intact
+    // same text that got pasted, with the entry shape intact — and the
+    // chain receipt naming the context the upload carried (#230)
     const slot = await pollUntil(() => {
       const head = slotHead(os.appDataDir());
       return head && typeof head.text === 'string' && head.text.trim() === TRANSCRIPT && head.id != null && head.created_ms != null;
     }, { timeoutMs: 6000, intervalMs: 250 });
+    const slotHeadFinal = slotHead(os.appDataDir());
+    const chainCtx = slotHeadFinal && slotHeadFinal.chain
+      ? /ctx=([^;]+)$/.exec(slotHeadFinal.chain)?.[1]
+      : undefined;
     record('dictation-slot', verdict(slot), slot
-      ? 'the last-dictation slot (dictations.json head) holds the delivered transcript (id + created_ms present)'
+      ? `the last-dictation slot (dictations.json head) holds the delivered transcript (id + created_ms present; chain receipt: ${slotHeadFinal?.chain})`
       : `slot head unmatched: ${JSON.stringify(slotHead(os.appDataDir()))?.slice(0, 120)}`);
+
+    // leg 3b — the context payload (#230): the dev-wav upload's multipart
+    // body carried the context field, and the slot's chain receipt agrees
+    // with what the wire actually saw (app=X on this X11/Xvfb session —
+    // xprop names the mirror target; none where the platform cannot tell)
+    const contextField = server.contextField();
+    const contextMatched = contextField === null
+      ? chainCtx === 'none'
+      : contextField.startsWith('app=') && contextField === `app=${chainCtx}`;
+    record('dictation-context', verdict(contextMatched), contextMatched
+      ? `the upload's context field (${contextField ?? 'omitted'}) and the chain receipt (ctx=${chainCtx}) tell the same story`
+      : `context wire (${contextField ?? 'absent'}) vs chain receipt (ctx=${chainCtx}) disagree`);
 
     // leg 3a — the persisted audio: the head's own WAV lives store-adjacent
     // (dictations.json.audio/, #199), a real RIFF the panel's Re-transcribe
