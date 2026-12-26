@@ -103,24 +103,33 @@ async function startTarget() {
   // — give the target its own runtime dir
   const targetRtdir = path.join(WORK, 'rtdir-target');
   fs.mkdirSync(targetRtdir, { recursive: true, mode: 0o700 });
-  const child = spawn('/bin/sh', [
-    '-c',
-    `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} GTK_USE_PORTAL=0 XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
-  ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), XDG_RUNTIME_DIR: targetRtdir, GTK_USE_PORTAL: '0' } });
-  child.unref();
   // the binary mirrors its startup buffer before window creation; on X11
-  // readiness is the MAPPED WINDOW (windowactivate needs it)
+  // readiness is the MAPPED WINDOW (windowactivate needs it). A slow
+  // portal handshake right after a slow Xvfb spin-up has taken past a
+  // full window here (target.log: 'window created' printed near the
+  // timeout) — so the spawn retries once with a longer window each take
   let windowId = '';
-  const ok = await pollUntil(() => {
-    const found = xdotool(['search', '--onlyvisible', '--name', '^RipCutTarget$']).stdout.split('\n').filter(Boolean);
-    if (found.length > 0) {
-      windowId = found[0];
-      return true;
+  for (let take = 1; !windowId && take <= 2; take += 1) {
+    if (take > 1) {
+      spawnSync('/bin/sh', ['-c', 'pkill -f "[m]irror-target" || true'], { stdio: 'ignore' });
+      console.error('e2e: mirror-target window never mapped; respawning the target');
     }
-    return false;
-  }, { timeoutMs: 60_000, intervalMs: 300 });
-  if (!ok) {
-    throw new Error('RipCutTarget window never appeared (see e2e logs/target.log)');
+    const child = spawn('/bin/sh', [
+      '-c',
+      `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} GTK_USE_PORTAL=0 XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
+    ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), XDG_RUNTIME_DIR: targetRtdir, GTK_USE_PORTAL: '0' } });
+    child.unref();
+    const ok = await pollUntil(() => {
+      const found = xdotool(['search', '--onlyvisible', '--name', '^RipCutTarget$']).stdout.split('\n').filter(Boolean);
+      if (found.length > 0) {
+        windowId = found[0];
+        return true;
+      }
+      return false;
+    }, { timeoutMs: 120_000, intervalMs: 300 });
+    if (!ok && take === 2) {
+      throw new Error('RipCutTarget window never appeared (see e2e logs/target.log)');
+    }
   }
   // no --sync: on this Xvfb/xdotool combination the activation request
   // makes the server exit cleanly (CI + local, window 0x600004); activate
