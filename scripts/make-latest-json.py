@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the tauri updater feed (latest.json) from the promoted,
+"""Generate the tauri updater feed (latest.json) from the released,
 signed bundle artifacts. Usage: make-latest-json.py <tag> <bundles-dir>"""
 import json, sys, pathlib, urllib.request
 
