@@ -492,6 +492,10 @@ const setDictationSettings = async () => {
 
 export async function run(ctx) {
   repoRoot = ctx.repoRoot;
+  // capture divergence evidence: the in-process clipboard reader stops
+  // serving new content after an ownership exchange on some runners
+  // (#220); the per-poll diagnostic logs the plugin-vs-fresh-reader split
+  dns.env.RIPCUT_CAPTURE_DEBUG = '1';
   scriptDir = path.join(repoRoot, 'scripts/e2e');
   WORK = ctx.workDir;
   OUT = ctx.outDir;
