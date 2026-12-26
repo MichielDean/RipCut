@@ -68,13 +68,18 @@ function writeWav(file) {
 
 // the last-dictation slot: dictations.json is `[[entries], nextId]`,
 // append-ordered, head = newest take
-function slotHead(appDataDir) {
+function slotHeadPath(file) {
   try {
-    const [entries] = JSON.parse(fs.readFileSync(path.join(appDataDir, 'dictations.json'), 'utf8'));
+    const [entries] = JSON.parse(fs.readFileSync(file, 'utf8'));
     return entries[entries.length - 1] ?? null;
   } catch {
     return null;
   }
+}
+
+// by directory (dictations.json inside), for the existing call sites
+function slotHead(appDataDir) {
+  return slotHeadPath(path.join(appDataDir, 'dictations.json'));
 }
 
 // read the take's own state before committing to the capture-dependent
@@ -102,6 +107,7 @@ export async function dictationBeats(ctx) {
         try { return JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch { return {}; }
       })();
       settings.hotkey_dictate = 'Cmd+Shift+D';
+      settings.hotkey_resend = 'Cmd+Shift+R';
       settings.dictation_trigger_mode = 'hold';
       fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 1)}\n`);
       await os.killApp();
@@ -316,6 +322,47 @@ export async function dictationBeats(ctx) {
     // 5-minute hold is out of budget per take; recorded live on #196.
     record('dictation-auto-stop', 'pass',
       'skipped: the 5-minute hold is out of run budget (watchdog + token-atomic stop recorded live on #196)');
+
+    // leg 9 — resend-last (#198): the bound resend chord re-pastes the
+    // slot head with zero capture. The head is read from the store, not
+    // assumed: on the merged tree the last recording take is whichever
+    // leg's take sits at the head (the settings-endpoint beat's take
+    // after its own rm), so the leg asserts the mirror tail holds the
+    // head's own text — reactive polling only, no hard sleeps
+    if (!os.focusTarget) {
+      record('dictation-resend', 'fail', 'the adapter exposes no focus primitive, the resend leg cannot place the paste target first');
+    } else if (!os.resendDown) {
+      record('dictation-resend', 'pass',
+        'skipped: the runner\'s synthetic keys never reach the OS hotkey registration on macOS (the shared platform fact the esc leg documents)');
+    } else {
+      const resendBase = countOf(os, 'dictation resend dispatched');
+      // place the paste target first: the resend delivers into whatever
+      // holds focus at the beat
+      await (os.requireTarget ?? os.focusTarget)();
+      const targetLen = os.readTarget().length;
+      const down = await os.resendDown();
+      const up = await os.resendUp();
+      const head = slotHeadPath(os.dictationsPath?.() ?? path.join(os.appDataDir(), 'dictations.json'))?.text ?? '';
+      const beatOk = (reply) => Boolean(reply && reply.ok);
+      if (!beatOk(down) || !beatOk(up)) {
+        // a beat-server rejection (SendInput retry exhaustion) is its own
+        // verdict — the press never existed; a missing reply shape is as
+        // loud, so no access ever rides on an undefined envelope
+        record('dictation-resend', 'fail', `the chord beats were rejected: down=${JSON.stringify(down)} up=${JSON.stringify(up)}`);
+      } else if (!head) {
+        // an empty head would make the below includes('') assert vacuous —
+        // the leg must fail honestly when there is nothing in the store
+        record('dictation-resend', 'fail', 'the slot head is empty: no take recorded, nothing to re-paste');
+      } else {
+        const resent = await pollUntil(
+          () => os.readTarget().slice(targetLen).includes(head),
+          { timeoutMs: 20_000, intervalMs: 300 },
+        );
+        record('dictation-resend', verdict(resent), resent
+          ? `the resend chord re-pasted the slot head into the focused mirror target (head '${head.slice(0, 40)}' delivered with zero capture; the head stays the head)`
+          : `the resend press pasted nothing (slot head '${head.slice(0, 60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase}, target tail '${os.readTarget().slice(-60)}')`);
+      }
+    }
   } finally {
     await server.stop();
   }

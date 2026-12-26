@@ -6,7 +6,7 @@
 
 - **Chord** — a modifier combination (e.g. Ctrl+Shift) that, when released, triggers walk/search without opening the bezel. Every chord release must cause exactly one action; a press followed by another opening is not two actions. One carve-out: while a live dictation take is recording (the dictate role), a chord release consumes the pending paste silently instead of pasting, so a paste never interleaves with a take.
 
-- **Role** — the fixed action a hotkey triggers: open the bezel on the main view, walk back one entry, walk forward, or drive the dictation take (`dictate`: hold-to-talk or tap-toggle per the trigger-mode setting; the chord registers globally on every platform). Roles are a closed set.
+- **Role** — the fixed action a hotkey triggers: open the bezel on the main view, walk back one entry, walk forward, drive the dictation take (`dictate`: hold-to-talk or tap-toggle per the trigger-mode setting; the chord registers globally on every platform), or resend the last dictation (`resend`: re-pastes the dictation store's head through the dictation delivery path; its description is nullable — empty is the disabled state, and the role registers nothing). Roles are a closed set.
 
 - **Key router** — the single dispatcher through which every key event and every role trigger passes. It decides whether a key is swallowed by the bezel or reaches the clipboard logic; no other part of the app dispatches keys.
 

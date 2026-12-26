@@ -11,6 +11,7 @@ const savedSettings = {
   hotkey_prev: "Ctrl+Shift+Left",
   hotkey_next: "Ctrl+Shift+Right",
     hotkey_dictate: "Ctrl+Shift+D",
+    hotkey_resend: "",
     dictation_trigger_mode: "hold",
   history_limit: 250,
   start_minimized: true,
@@ -400,6 +401,17 @@ describe("Settings page", () => {
         patch: { field: "dictation_trigger_mode", value: "toggle" },
       }),
     );
+  });
+
+  it("renders the resend-last hotkey with the empty = disabled hint", async () => {
+    await renderLoaded();
+    // the label renders twice (the wrapper + the pill's inner label)
+    const pills = screen.getAllByText("Resend-last hotkey");
+    expect(pills.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/empty = disabled/i)).toBeInTheDocument();
+    // the empty binding renders as an empty pill (unbound default, #198)
+    const pill = pills[0].closest("label")?.querySelector(".hotkey-value");
+    expect(pill).toHaveTextContent("");
   });
 
   it("commits history depth on blur", async () => {

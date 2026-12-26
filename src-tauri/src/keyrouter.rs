@@ -19,12 +19,22 @@ pub enum Role {
     /// grab on every platform — there is no bezel beneath it to redispatch
     /// keys while the flow runs.
     Dictate,
+    /// Resend-last-dictation chord (#198): re-pastes the dictation store's
+    /// head through the fresh take's delivery path, no capture. The
+    /// description may be empty — empty means disabled, and the role
+    /// registers nothing (see settings::role_shortcut).
+    Resend,
 }
 
 impl Role {
-    /// Wayland portal trigger names ("main"/"prev"/"next"/"dictate") in
-    /// declared order.
-    pub const ALL: [Role; 4] = [Role::Main, Role::Prev, Role::Next, Role::Dictate];
+    /// Wayland portal trigger names in declared order.
+    pub const ALL: [Role; 5] = [
+        Role::Main,
+        Role::Prev,
+        Role::Next,
+        Role::Dictate,
+        Role::Resend,
+    ];
 
     pub fn parse(name: &str) -> Option<Role> {
         match name {
@@ -32,6 +42,7 @@ impl Role {
             "prev" => Some(Role::Prev),
             "next" => Some(Role::Next),
             "dictate" => Some(Role::Dictate),
+            "resend" => Some(Role::Resend),
             _ => None,
         }
     }
@@ -54,6 +65,7 @@ impl Role {
             Role::Prev => "prev",
             Role::Next => "next",
             Role::Dictate => "dictate",
+            Role::Resend => "resend",
         }
     }
 }
@@ -177,6 +189,10 @@ pub enum Action {
     DictateStop,
     /// The cancel gesture during a live take: discard the audio silently.
     DictateCancel,
+    /// The resend chord: re-paste the dictation store's head (#198).
+    /// Stateless — the delivery reads the store at execution time, so the
+    /// core holds no resend arm.
+    ResendLast,
 }
 
 /// The executor's emit rule asks this instead of restating the list, so a
@@ -271,6 +287,7 @@ impl Core {
                 self.armed = true;
                 vec![Action::OpenBezel]
             }
+            (Role::Resend, _) => vec![Action::ResendLast],
             // Walk roles while the bezel is closed do nothing.
             _ => Vec::new(),
         }
@@ -309,6 +326,20 @@ impl Core {
             }
             (DictateMode::Toggle, false) => Vec::new(),
         }
+    }
+
+    /// The resend chord dispatch (#198): a press-only role with no core
+    /// state — the slot read and the paste happen in the executor, and no
+    /// arm/latch needs clearing. The `dictating` fact (snapshot at
+    /// dispatch, like every other run-time fact) holds the gesture floor:
+    /// while a take is live the resend press is consumed and delivers
+    /// nothing — the take owns the focus handoff the delivery would
+    /// interrupt.
+    pub fn resend(&mut self, dictating: bool) -> Vec<Action> {
+        if dictating {
+            return Vec::new();
+        }
+        vec![Action::ResendLast]
     }
 
     /// A key event from the daemon/hook stream.
@@ -722,19 +753,52 @@ mod tests {
     // ——— dictation registration policy ———
 
     #[test]
-    fn dictate_is_os_registered_on_every_platform() {
+    fn dictate_and_resend_are_os_registered_on_every_platform() {
         // The chord must fire with no bezel beneath it, exactly like Main:
         // on Windows the daemon stream covers walk keys while closed, and
-        // the dictation chord is a grab like Main's.
+        // the dictation chord is a grab like Main's. The resend chord is
+        // the same grab shape (#198).
+        assert_eq!(Role::ALL.len(), 5);
         for role in Role::ALL {
-            if role == Role::Dictate {
+            if matches!(role, Role::Dictate | Role::Resend) {
                 assert!(role.os_registered());
             }
         }
-        assert!(Role::Dictate.os_registered());
-        assert!(Role::parse("dictate").is_some());
-        assert_eq!(Role::Dictate.portal_name(), "dictate");
-        assert_eq!(Role::ALL.len(), 4);
+        assert!(Role::parse("resend").is_some());
+        assert_eq!(Role::Resend.portal_name(), "resend");
+    }
+
+    #[test]
+    fn resend_press_repeats_once_per_press_with_no_state() {
+        // No arm or latch: each press is one delivery, hidden or visible.
+        let mut c = core();
+        assert_eq!(c.resend(false), vec![A::ResendLast]);
+        assert_eq!(c.resend(false), vec![A::ResendLast]);
+        // No state leaked into the clipboard arm.
+        assert!(c.key(ctrl_up(false)).is_empty());
+    }
+
+    #[test]
+    fn a_live_take_holds_the_resend_press() {
+        // The gesture floor: with a take live the resend press is
+        // consumed (no delivery racing the take's own focus handoff), and
+        // the same press delivers once the floor releases.
+        let mut c = core();
+        c.dictate(true, super::DictateMode::Hold);
+        assert!(c.resend(true).is_empty());
+        // the take ends; the floor releases with the latch
+        assert_eq!(
+            c.dictate(false, super::DictateMode::Hold),
+            vec![A::DictateStop]
+        );
+        assert_eq!(c.resend(false), vec![A::ResendLast]);
+    }
+
+    #[test]
+    fn resend_windows_policy_skips_while_visible_like_other_role_triggers() {
+        let mut c = Core::new(ShortcutPolicy::SkipWhenVisible);
+        assert!(c.role(Role::Resend, true).is_empty());
+        assert_eq!(c.role(Role::Resend, false), vec![A::ResendLast]);
     }
 
     #[test]

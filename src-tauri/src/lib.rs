@@ -253,20 +253,22 @@ fn setup_app(
             );
         } else {
             log::info!(
-                "global shortcuts registered (X11): main={:?} prev={:?} next={:?} dictate={:?}",
+                "global shortcuts registered (X11): main={:?} prev={:?} next={:?} dictate={:?} resend={:?}",
                 settings.hotkey,
                 settings.hotkey_prev,
                 settings.hotkey_next,
-                settings.hotkey_dictate
+                settings.hotkey_dictate,
+                settings.hotkey_resend
             );
         }
         #[cfg(not(target_os = "linux"))]
         log::info!(
-            "global shortcuts registered: main={:?} prev={:?} next={:?} dictate={:?}",
+            "global shortcuts registered: main={:?} prev={:?} next={:?} dictate={:?} resend={:?}",
             settings.hotkey,
             settings.hotkey_prev,
             settings.hotkey_next,
-            settings.hotkey_dictate
+            settings.hotkey_dictate,
+            settings.hotkey_resend
         );
     } else {
         log::error!("some global shortcuts failed to register: {register_errors:?}");
@@ -371,6 +373,29 @@ fn e2e_watch_release(app: &tauri::App) {
 
 #[cfg(not(target_os = "macos"))]
 fn e2e_watch_release(_app: &tauri::App) {}
+
+/// Managed handle to the resend-last-dictation tray item (#198): the
+/// handle the availability sync flips as the last-dictation slot fills
+/// and drains.
+pub struct ResendTrayItem(pub Arc<Mutex<Option<tauri::menu::MenuItem<tauri::Wry>>>>);
+
+/// The tray's resend entry state, synced to the last-dictation slot: the
+/// item is enabled while a take exists and greyed otherwise (the item
+/// stays visible with the entry text naming the action). Runs its
+/// UI-touch on the main thread; safe from any caller (record paths run on
+/// background threads).
+pub(crate) fn tray_resend_available(app: &tauri::AppHandle<tauri::Wry>) {
+    let available = app.state::<dictation::DictationState>().has_last();
+    let item = app.try_state::<ResendTrayItem>().map(|c| c.0.clone());
+    let Some(cell) = item else {
+        return;
+    };
+    let _ = app.run_on_main_thread(move || {
+        if let Some(item) = crate::sync::lock(&cell).clone() {
+            let _ = item.set_enabled(available);
+        }
+    });
+}
 
 /// Loads settings from disk, rewriting the file with any defaults the load
 /// filled in, and validates the hotkey description parses.
@@ -516,6 +541,17 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let show_item = MenuItemBuilder::with_id("show", "Show RipCut").build(app)?;
     let settings_item = MenuItemBuilder::with_id("settings", "Settings…").build(app)?;
     let clear_item = MenuItemBuilder::with_id("clear", "Clear history").build(app)?;
+    // The resend entry (#198): enabled while the last-dictation slot
+    // holds a take, greyed when the store is empty. A disabled item is
+    // the issue's "enabled when one does" form of "visible only when a
+    // take exists" — muda's menu items carry no visibility toggle.
+    let has_take = app.state::<dictation::DictationState>().has_last();
+    let resend_item = MenuItemBuilder::with_id("resend_dictation", "Resend last dictation")
+        .enabled(has_take)
+        .build(app)?;
+    app.manage(ResendTrayItem(Arc::new(Mutex::new(Some(
+        resend_item.clone(),
+    )))));
     let version = app.package_info().version.to_string();
     let version_item = MenuItemBuilder::with_id("app_version", format!("RipCut v{version}"))
         .enabled(false)
@@ -525,6 +561,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let quit_item = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
     let menu = MenuBuilder::new(app)
         .item(&show_item)
+        .separator()
+        .item(&resend_item)
         .separator()
         .item(&settings_item)
         .separator()
@@ -554,6 +592,9 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 "clear" => {
                     state.clear_history();
                     emit_view(app, &state);
+                }
+                "resend_dictation" => {
+                    crate::executor::perform_dictate_resend(app);
                 }
                 "settings" => {
                     show_window_focused(app, "settings", true);

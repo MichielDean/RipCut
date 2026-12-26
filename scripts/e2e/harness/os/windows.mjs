@@ -224,6 +224,27 @@ const dictateUp = async () => {
   await keyUp(VK.CTRL);
 };
 
+// the resend chord (#198): Ctrl+Shift+R, the settings the dictation beats
+// write — the press re-pastes the slot head, the release decides nothing.
+// The press is the suite's only down->up hotkey tap that must not ride
+// the hold legs' pacing, so the gap the SendInput protocol needs lives
+// here (the same `tap` primitive enforces 60ms server-side; the pill
+// pattern's hold legs never need it because the modifiers stay held)
+const resendDown = async () => {
+  await keyDown(VK.CTRL);
+  await keyDown(VK.SHIFT);
+  // paced through the beat server's own tap (the keydown->keyup gap the
+  // injection protocol needs); its reply envelope is the leg's evidence
+  const tapped = await beatSend('tap 0x52');
+  await sleep(120);
+  return tapped;
+};
+
+const resendUp = async () => {
+  await keyUp(VK.SHIFT);
+  return keyUp(VK.CTRL); // both replies checked as the leg's own evidence
+};
+
 const pillRect = async () => {
   const r = await beatSend('pillscan');
   if (!r.ok || !r.result) return null;
@@ -257,6 +278,7 @@ const setDictationSettings = async () => {  const settingsPath = path.join(APP_D
     settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
   } catch {}
   settings.hotkey_dictate = 'Ctrl+Shift+D';
+  settings.hotkey_resend = 'Ctrl+Shift+R';
   settings.dictation_trigger_mode = 'hold';
   fs.writeFileSync(settingsPath, `${JSON.stringify(settings)}\n`);
   // restart the app so the chord re-registers and the stub endpoint env
@@ -423,6 +445,8 @@ const api = {
   writeSettings,
   dictateDown,
   dictateUp,
+  resendDown,
+  resendUp,
   waitPillVisible,
   waitPillGone,
   pillRect,
