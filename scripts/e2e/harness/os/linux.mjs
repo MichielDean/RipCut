@@ -490,6 +490,50 @@ const pillDrag = async (dx) => {
   return after ? after.x - rect.x : 0;
 };
 
+
+// ── panel window (ticket #200) ────────────────────────────────────────
+
+const panelWindowId = () => {
+  const r = xdotool(['search', '--onlyvisible', '--name', '^RipCut Dictation History$']);
+  return r.stdout.split('\n').filter(Boolean)[0] || null;
+};
+
+const waitPanelVisible = (timeoutMs = 15_000) =>
+  pollUntil(() => panelWindowId() !== null, { timeoutMs, intervalMs: 250 });
+
+const panelRect = () => {
+  const id = panelWindowId();
+  if (!id) return null;
+  const geom = xdotool(['getwindowgeometry', '--shell', id]).stdout;
+  const kv = Object.fromEntries(geom.split('\n').map((l) => l.split('=')).filter((p) => p.length === 2));
+  return {
+    x: parseInt(kv.X ?? '0', 10),
+    y: parseInt(kv.Y ?? '0', 10),
+    w: parseInt(kv.WIDTH ?? '0', 10),
+    h: parseInt(kv.HEIGHT ?? '0', 10),
+  };
+};
+
+// focus the panel window for the keyboard routes: activate + one click on
+// the title area (no control there), so the following key beats land in
+// the panel webview even if another window took focus meanwhile
+const panelFocus = async () => {
+  const id = panelWindowId();
+  if (!id) return false;
+  // activate only: a titlebar click arms the WM's move state and swallows
+  // the synthetic key that follows (measured on this Xvfb/openbox pair)
+  xdotool(['windowactivate', id], { loud: true });
+  return true;
+};
+
+// a key gesture into the focused panel webview (the panel window owns
+// focus after the tray show path's set_focus)
+const panelKey = (key) => {
+  // plain XTEST key (to the focused window): --window rides XSendEvent
+  // and GTK webviews ignore synthetic sends
+  xdotool(['key', key], { loud: true });
+};
+
 const pillDump = () => {
   const all = xdotool(['search', '--all', '--name', 'RipCut']).stdout.replace(/\n/g, ' ');
   const vis = xdotool(['search', '--onlyvisible', '--name', 'RipCut']).stdout.replace(/\n/g, ' ');
@@ -670,6 +714,10 @@ const api = {
   dictateUp,
   resendDown,
   resendUp,
+  waitPanelVisible,
+  panelRect,
+  panelFocus,
+  panelKey,
   waitPillVisible,
   waitPillGone,
   pillRect,

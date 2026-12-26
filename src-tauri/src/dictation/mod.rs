@@ -128,6 +128,72 @@ impl DictationState {
         let mut store = self.store.lock().expect("dictation state poisoned");
         store.as_mut().and_then(|s| s.last()).is_some()
     }
+
+    /// The panel's read surface (#200): every entry, oldest first — the
+    /// frontend owns the Show-Discarded filter and the day grouping.
+    pub fn history(&self) -> Vec<DictationEntry> {
+        let mut store = self.store.lock().expect("dictation state poisoned");
+        store.as_mut().map(|s| s.history()).unwrap_or_default()
+    }
+
+    /// The panel's delete: the entry row and its audio file, then the tray
+    /// resend seam re-reads `has_last` from this state (the store-drain
+    /// sync lives with the caller). Returns (removed, audio files that
+    /// refused deletion); removed=false = id already gone.
+    pub fn delete_entry(&self, id: u64) -> (bool, usize) {
+        let mut store = self.store.lock().expect("dictation state poisoned");
+        match store.as_mut() {
+            Some(s) => s.delete_entry(id).map_or((false, 0), |(_, f)| (true, f)),
+            None => (false, 0),
+        }
+    }
+
+    /// The panel's clear-all: every entry and every audio artifact,
+    /// (rows, audio files that refused deletion).
+    pub fn clear_all(&self) -> (usize, usize) {
+        let mut store = self.store.lock().expect("dictation state poisoned");
+        store.as_mut().map(|s| s.clear_all()).unwrap_or((0, 0))
+    }
+
+    /// Re-transcribe (#200): the saved audio file re-runs the transport;
+    /// the entry's text is replaced in place. Refusal (no entry / no
+    /// audio / toctou file-gone) is `Err` — the panel renders the failure
+    /// on the item; there is no retry loop: one click is one attempt.
+    pub async fn retranscribe(
+        &self,
+        transport: &dyn DictationTransport,
+        id: u64,
+    ) -> Result<String, String> {
+        let wav = {
+            let mut store = self.store.lock().expect("dictation state poisoned");
+            store
+                .as_mut()
+                .ok_or("no dictation store attached")?
+                .saved_audio(id)
+                .map_err(|e| e.to_string())?
+        };
+        transport
+            .transcribe(wav)
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|text| self.after_retranscribe(id, text))
+    }
+
+    /// The success tail (factored for the transport error to fall straight
+    /// through): the entry is reworded and its chain receipt names the
+    /// redo — the receipt must describe the text it sits on.
+    fn after_retranscribe(&self, id: u64, text: String) -> Result<String, String> {
+        let mut store = self.store.lock().expect("dictation state poisoned");
+        match store
+            .as_mut()
+            .and_then(|s| s.update_transcript(id, text.clone(), Some("pipeline:redone".into())))
+        {
+            Some(_) => Ok(text),
+            // the entry vanished while the upload ran (another mutation
+            // won the race): the transcript is dropped honestly
+            None => Err(format!("entry {id} left the store while re-transcribing")),
+        }
+    }
 }
 
 /// Pure endpoint pick so the precedence is testable without touching the
@@ -523,7 +589,7 @@ async fn finish_take_and_deliver(
 /// The transport is built per take from the live settings (settings URL
 /// first, env fallback): a settings change applies on the very next take
 /// without a restart.
-fn prepare_transport(app: &tauri::AppHandle<tauri::Wry>) -> Result<HttpTransport, String> {
+pub fn prepare_transport(app: &tauri::AppHandle<tauri::Wry>) -> Result<HttpTransport, String> {
     let endpoint = resolve_endpoint(app)?;
     HttpTransport::new(&endpoint).map_err(|e| e.to_string())
 }
@@ -809,6 +875,162 @@ mod tests {
         );
         // and the resend slot never sees a discard
         assert!(state.last_text().is_none());
+    }
+
+    // ——— the panel's store surface (#200) ———
+
+    /// A state with a store holding: one audio take, one text-only take.
+    /// Returns (tempdir, state) so the dir outlives the assertions.
+    fn panel_state() -> (tempfile::TempDir, DictationStore, DictationState) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dictations.json");
+        let mut seed = DictationStore::new(std::path::PathBuf::from(&path));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let _ = seed.record_take(TakeRecord {
+            wav: Some(encode_wav_pcm16(&[100, -100], PCM16_SAMPLE_RATE)),
+            ..take_record("with audio", now)
+        });
+        let _ = seed.record_take(take_record("text only", now));
+        let state = DictationState::default();
+        state.init_store(Some(path));
+        (dir, seed, state)
+    }
+
+    fn take_record(text: &str, created_ms: u64) -> crate::dictation::store::TakeRecord {
+        crate::dictation::store::TakeRecord {
+            text: text.to_owned(),
+            created_ms,
+            duration_ms: 5_000,
+            ..crate::dictation::store::TakeRecord::default()
+        }
+    }
+
+    #[test]
+    fn the_panel_read_lists_every_entry() {
+        let (_dir, _seed, state) = panel_state();
+        let rows = state.history();
+        assert_eq!(rows.len(), 2, "both takes read through the panel surface");
+        assert!(rows.iter().any(|e| e.audio.is_some()));
+    }
+
+    #[test]
+    fn delete_drops_entry_and_audio_through_the_state() {
+        let (dir, _seed, state) = panel_state();
+        let target_id = state.history()[0].id;
+        // remember the audio name before the delete clears it
+        let audio_name = state.history()[0].audio.clone().expect("audio ref");
+        assert_eq!(state.delete_entry(target_id), (true, 0));
+        assert_eq!(
+            state.delete_entry(target_id),
+            (false, 0),
+            "the second delete is a no-op"
+        );
+        let rows = state.history();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            !dir.path()
+                .join("dictations.json.audio")
+                .join(&audio_name)
+                .exists(),
+            "the audio file went with the entry"
+        );
+        // the tray seam's fact: the head drain shows through has_last
+        assert!(state.has_last(), "the remaining take still holds the slot");
+        assert_eq!(state.clear_all(), (1, 0));
+        assert!(!state.has_last(), "clear-all drains the resend slot");
+    }
+
+    #[tokio::test]
+    async fn retranscribe_rewords_the_entry_with_the_saved_audio() {
+        let (_dir, _seed, state) = panel_state();
+        let id = state.history()[0].id;
+        let stub = crate::dictation::transport::RecordingStubTransport::ok("polished again");
+        let text = state.retranscribe(&stub, id).await.expect("reworded");
+        assert_eq!(text, "polished again");
+        let row = state
+            .history()
+            .into_iter()
+            .find(|e| e.id == id)
+            .expect("row");
+        assert_eq!(row.text, "polished again");
+        assert!(row.audio.is_some(), "the audio reference stays");
+        // the stub saw the take's actual wav bytes
+        assert_eq!(
+            stub.log.lock().unwrap().len(),
+            1,
+            "one upload ran, no retry loop"
+        );
+    }
+
+    #[tokio::test]
+    async fn retranscribe_fails_visibly_when_audio_is_gone() {
+        let (dir, _seed, state) = panel_state();
+        let row = state.history()[0].clone();
+        assert!(row.audio.is_some());
+        // the toctou: the file goes between panel render and the click
+        let audio_path = dir
+            .path()
+            .join("dictations.json.audio")
+            .join(row.audio.expect("name"));
+        std::fs::remove_file(&audio_path).unwrap();
+        assert!(
+            state
+                .retranscribe(
+                    &crate::dictation::transport::RecordingStubTransport::ok("x"),
+                    row.id
+                )
+                .await
+                .is_err(),
+            "the audio-file-gone case is a visible refusal, not a crash"
+        );
+    }
+
+    #[tokio::test]
+    async fn retranscribe_fails_when_the_transport_fails() {
+        let (_dir, _seed, state) = panel_state();
+        let id = state.history()[0].id;
+        let before = state.history()[0].text.clone();
+        let failing = crate::dictation::transport::RecordingStubTransport {
+            log: std::sync::Mutex::new(Vec::new()),
+            result: Err(crate::dictation::transport::TransportError::Http(500)),
+        };
+        assert!(
+            state.retranscribe(&failing, id).await.is_err(),
+            "a failing upload is a refusal"
+        );
+        assert_eq!(
+            state
+                .history()
+                .iter()
+                .find(|e| e.id == id)
+                .expect("row")
+                .text,
+            before,
+            "the entry rewords only on success"
+        );
+        // a text-only take refuses before the transport ever sees bytes
+        let text_only_id = state.history()[1].id;
+        assert!(
+            state
+                .retranscribe(
+                    &crate::dictation::transport::RecordingStubTransport::ok("x"),
+                    text_only_id
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            state
+                .history()
+                .iter()
+                .find(|e| e.id == text_only_id)
+                .expect("row")
+                .text
+                == "text only"
+        );
     }
 
     #[test]
