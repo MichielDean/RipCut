@@ -621,6 +621,10 @@ async function walkBeats(ctx, beats) {
       await ctx.os.activateRipcut();
       await shot('bezel-open.png');
     }
+    // the selection baseline is read BEFORE the step dispatch: the render
+    // that carries the new selection can land alongside the receipt, so a
+    // baseline read after the receipt can already contain the new selection
+    const startSel = selectionNow(ctx);
     const stepped1 = await ctx.os.stepRight();
     if (!stepped1) {
       console.log(`e2e: walk take ${take}: the step dispatch receipt (ArrowRight) never arrived; taking again`);
@@ -629,7 +633,6 @@ async function walkBeats(ctx, beats) {
       continue;
     }
     // wait for the re-render to carry the new selection before reading it
-    const startSel = selectionNow(ctx);
     const steppedUp = await pollUntil(() => selectionNow(ctx) > startSel, { timeoutMs: 4000, intervalMs: 150 });
     if (!steppedUp) {
       console.log(`e2e: walk take ${take}: the selection re-render never arrived; taking again`);
