@@ -1,0 +1,83 @@
+# Promote a release: publishes the built artifacts of a tag as a GitHub
+# release and verifies the updater feed. Lives outside pipeline.yml so a
+# pending approval can never block the pipeline: a job waiting on the
+# release-approval environment holds its run's concurrency group, so within
+# the pipeline every later main push would queue behind an unreviewed gate.
+# Here a gate only ever holds promote itself.
+# Flow: pipeline.yml builds and uploads the bundles-* artifacts, then this
+# workflow is dispatched when a release is wanted:
+#   gh workflow run promote --ref main -f tag=vX.Y.Z
+# then approve the environment gate with
+#   .opencode/skills/ripcut-release/approve-promote.sh <promote-run-id>
+# Every fatal-but-unpromotable case (shipped tag, missing run, expired or
+# partial artifacts) fails in resolve, before the approval gate is
+# requested — an approval must never be burned on a run that can only fail.
+name: promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: release tag (vX) to promote
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: promote-v2-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    # find the pipeline run that built this tag; promote reads its bundles-*
+    # artifacts and may only reach the gate when the run is promotable
+    name: find the build run
+    runs-on: ubuntu-latest
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          # git/ref/tags returns the tag *object* for annotated tags, which
+          # is a different sha from the commit; the commits endpoint
+          # dereferences the whole chain, landing on the commit
+          sha="$(gh api "repos/$REPO/commits/$TAG" --jq .sha)"
+          [[ -n "$sha" ]] || { echo "error: no such tag: $TAG"; exit 1; }
+          if gh release view "$TAG" -R "$REPO" >/dev/null 2>&1; then
+            echo "error: $TAG already shipped"
+            exit 1
+          fi
+          run_id="$(gh run list -R "$REPO" -w pipeline --status success --limit 30 \
+            --json databaseId,headSha,event \
+            --jq "[.[] | select(.headSha == \"$sha\")] | sort_by(-.databaseId) | .[0].databaseId")"
+          [[ -n "$run_id" && "$run_id" != "null" ]] ||
+            { echo "error: no successful pipeline run for commit $sha; build first (push a feature/fix commit or re-run the pipeline)"; exit 1; }
+          # assert the three platform bundle artifacts by name, not by
+          # count, so a missing platform reports itself
+          missing=""
+          for name in bundles-linux bundles-macos bundles-windows; do
+            live="$(gh api "repos/$REPO/actions/runs/$run_id/artifacts" \
+              -q "[.artifacts[] | select(.name == \"$name\" and (.expired | not))] | length")"
+            [[ "$live" -ge 1 ]] || missing="$missing $name"
+          done
+          if [[ -n "$missing" ]]; then
+            echo "error: pipeline run $run_id lacks live artifacts:$missing; they expired or the build wasn't a release — rebuild the tag before promoting"
+            exit 1
+          fi
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: promote release (approval gate)
+    needs: [resolve]
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ inputs.tag }}
+      run_id: ${{ needs.resolve.outputs.run_id }}
+    secrets: inherit

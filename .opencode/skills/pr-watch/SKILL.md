@@ -52,8 +52,8 @@ without a time budget waits forever.
 
 ## Boundary
 
-This skill waits on PRs. A wait on a release pipeline run reaching its
-promote approval gate is the `ripcut-release` skill's
+This skill waits on PRs. A wait on a promote run reaching its promote
+approval gate is the `ripcut-release` skill's
 `approve-promote.sh` (it drives the gate to a published release); route
 run-gate waits there so the two bounded scripts stay single-purpose.
 

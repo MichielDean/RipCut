@@ -3,7 +3,9 @@
 #   - push to main: the version job computes the next version from
 #     conventional commits (feat/fix/breaking only), pushes the vX tag on
 #     main, and syncs the version modules; when it tags, the same run
-#     proceeds to build, e2e, and the approval-gated promote.
+#     proceeds to build and e2e. Publishing is decoupled: promote.yml is
+#     dispatched separately and carries the approval gate, because a job
+#     pending approval holds this run and queues every later main push.
 #   - push of a vX tag: the version job takes the pushed tag (manual
 #     backfills).
 #   - PRs: test, build + e2e run on the PR tree across all three OSes so
@@ -13,9 +15,9 @@
 #     Classification lives in the reusable classify.yml, called only by
 #     this pipeline.
 # Stage logic lives in reusable workflows next to this file: test.yml,
-# build.yml, e2e.yml, release.yml (promote + feed verify), and
-# auto-update-branches.yml. build and e2e are called once per OS so each
-# OS's e2e starts as soon as its own build completes.
+# build.yml, e2e.yml, and auto-update-branches.yml. promote.yml (promote +
+# feed verify, approval-gated) is dispatched separately. build and e2e are
+# called once per OS so each OS's e2e starts as soon as its own build completes.
 # The caller job names are the first half of the required check contexts
 # ("build + sign / linux", "test / rust tests", "e2e / linux", ...) —
 # do not rename them without updating the main ruleset's
@@ -237,17 +239,6 @@ jobs:
       week: ${{ needs.version.outputs.week }}
       os: windows-latest
       name: windows
-    secrets: inherit
-
-  release:
-    # gated by the release-approval environment: runs only for a release
-    # tag, after approval; promotes the built artifacts (no rebuilds)
-    name: promote release (approval gate)
-    needs: [version, build-linux, build-macos, build-windows, e2e-linux, e2e-macos, e2e-windows]
-    if: ${{ needs.version.outputs.tag != '' }}
-    uses: ./.github/workflows/release.yml
-    with:
-      tag: ${{ needs.version.outputs.tag }}
     secrets: inherit
 
   update-branches:
