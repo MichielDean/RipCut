@@ -224,6 +224,43 @@ pub(crate) fn dispatch_dictate(app: &AppHandle<tauri::Wry>, is_press: bool) {
     run_locked(app, |core| core.dictate(is_press, mode));
 }
 
+/// The resend chord dispatch (#198): press-only, no core state. The
+/// recording fact gates the delivery — a live take holds the gesture
+/// floor the same way the paste arm does under a take, so a resend
+/// pressed mid-take is consumed by the core and delivers nothing.
+pub(crate) fn dispatch_resend(app: &AppHandle<tauri::Wry>, is_press: bool) {
+    if !is_press {
+        return;
+    }
+    let dictating = app
+        .state::<crate::dictation::DictationState>()
+        .is_recording();
+    run_locked(app, |core| core.resend(dictating));
+}
+
+/// The one resend execution path (#198): the dictation store's head,
+/// re-pasted through the exact dictation delivery the fresh take used
+/// (plan variant, history-skip rules — paste.rs keeps the keep-in-history
+/// gate). No capture, no re-record: the head stays the head. An empty
+/// slot (no take yet) logs and delivers nothing — the chord still
+/// registered, doing nothing is the honest degradation.
+pub(crate) fn perform_dictate_resend(app: &AppHandle<tauri::Wry>) {
+    let text = app.state::<crate::dictation::DictationState>().last_text();
+    match text {
+        Some(text) => {
+            crate::diag::app_log(app, "dictation resend dispatched");
+            let delivery = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::paste::run_dictation_delivery(&delivery, text);
+            });
+        }
+        None => {
+            crate::diag::app_log(app, "dictation resend skipped (empty slot)");
+            log::info!("dictation resend: no last take to re-paste");
+        }
+    }
+}
+
 /// The dictation state emit helper: one payload shape (events.rs), used
 /// by every dictation action so the frontend consumes one event. The
 /// `token` field (nullable) ties the stage to the take that owns it: the
@@ -519,6 +556,7 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
             keyrouter::Action::DictateStart => perform_dictate_start(app),
             keyrouter::Action::DictateStop => perform_dictate_stop(app),
             keyrouter::Action::DictateCancel => perform_dictate_cancel(app),
+            keyrouter::Action::ResendLast => perform_dictate_resend(app),
         }
     }
     // The one emit rule: mutation publishes its own snapshot.

@@ -69,7 +69,8 @@ pub fn shortcuts_for(set: &HotkeySet) -> Vec<PluginShortcut> {
         .iter()
         .copied()
         .filter(|role| role.os_registered())
-        .filter_map(|role| settings::parse_hotkey(set.role_desc(role)))
+        .filter_map(|role| settings::role_shortcut(role, set.role_desc(role)).ok())
+        .flatten()
         .collect()
 }
 
@@ -78,17 +79,16 @@ pub fn shortcuts_for(set: &HotkeySet) -> Vec<PluginShortcut> {
 /// entry never half-applies — the previous registrations stay in place
 /// and the caller's rollback has nothing to undo. On a fully valid set,
 /// unregisters everything, then registers the os-registered shortcuts.
+/// The resend role's empty description (#198) is the disabled state: it
+/// validates fine and registers nothing.
 fn match_set(adapter: &dyn ShortcutAdapter, set: &HotkeySet) -> Vec<String> {
     let mut errors = Vec::new();
     let mut parsed = Vec::new();
     for role in keyrouter::Role::ALL {
-        match settings::parse_hotkey(set.role_desc(role)) {
-            Some(shortcut) if role.os_registered() => parsed.push(shortcut),
-            Some(_) => {}
-            None => {
-                let desc = set.role_desc(role);
-                errors.push(format!("unrecognized hotkey {desc:?}"));
-            }
+        match settings::role_shortcut(role, set.role_desc(role)) {
+            Ok(Some(shortcut)) if role.os_registered() => parsed.push(shortcut),
+            Ok(_) => {}
+            Err(e) => errors.push(e),
         }
     }
     if !errors.is_empty() {
@@ -173,6 +173,7 @@ pub fn install(
                     Some(keyrouter::Role::Dictate) => {
                         crate::executor::dispatch_dictate(app, pressed)
                     }
+                    Some(keyrouter::Role::Resend) => crate::executor::dispatch_resend(app, pressed),
                     Some(_) if pressed => crate::shortcut_to_router(app, fired),
                     _ => {}
                 }
@@ -209,11 +210,13 @@ pub fn install(
         // Validate every description (registered or not) so a bad entry
         // surfaces in the startup log; only the os-registered ones
         // register, and the lenient edge keeps the rest of the chords
-        // alive when one description is bad.
-        match settings::parse_hotkey(desc) {
-            Some(shortcut) if role.os_registered() => registered.push(shortcut),
-            Some(_) => {}
-            None => errors.push(format!("unrecognized hotkey {desc:?}")),
+        // alive when one description is bad. The resend role's empty
+        // description is the disabled state (#198), not a validation
+        // failure.
+        match settings::role_shortcut(role, desc) {
+            Ok(Some(shortcut)) if role.os_registered() => registered.push(shortcut),
+            Ok(_) => {}
+            Err(_) => errors.push(format!("unrecognized hotkey {desc:?}")),
         }
     }
     errors.extend(adapter.register(&registered));
@@ -368,7 +371,7 @@ mod tests {
     #[test]
     fn shortcuts_for_covers_every_role_in_declared_order() {
         let set = set("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
-        assert_eq!(Role::ALL.len(), 4);
+        assert_eq!(Role::ALL.len(), 5);
         let parsed = shortcuts_for(&set);
         let keys: Vec<(Code, Modifiers)> = parsed.iter().map(|s| (s.key, s.mods)).collect();
         let mods_lr = Modifiers::CONTROL | Modifiers::SHIFT;
@@ -394,5 +397,44 @@ mod tests {
             (Code::KeyD, dictate_mods),
         ];
         assert_eq!(keys, expected);
+    }
+
+    #[test]
+    fn an_empty_resend_description_is_disabled_not_an_error() {
+        // #198: the resend hotkey ships unbound — empty validates as
+        // "disabled" (no OS grab, no error) while any other role's empty
+        // description keeps its parse failure.
+        let adapter = FakeShortcuts::default();
+        let mut s = set("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
+        assert!(s.hotkey_resend.is_empty());
+        assert!(match_set(&adapter, &s).is_empty());
+        // Bound: the resend chord is registered like the dictate grab.
+        s.hotkey_resend = "Ctrl+Alt+R".to_string();
+        let errors = match_set(&adapter, &s);
+        assert!(errors.is_empty(), "{errors:?}");
+        #[cfg(target_os = "windows")]
+        assert_eq!(*adapter.registered.borrow(), 3);
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(*adapter.registered.borrow(), 5);
+        // And shortcuts_for carries it for the same set.
+        assert_eq!(
+            shortcuts_for(&s).len(),
+            if cfg!(target_os = "windows") { 3 } else { 5 }
+        );
+    }
+
+    #[test]
+    fn a_garbage_resend_description_still_errors_loudly() {
+        // Disabled ≠ unvalidated: a non-empty unparseable resend
+        // description never half-applies, like every other role.
+        let adapter = FakeShortcuts::default();
+        let mut s = set("Ctrl+Alt+V", "Ctrl+Shift+Left", "Ctrl+Shift+Right");
+        s.hotkey_resend = "not-a-hotkey".to_string();
+        let errors = match_set(&adapter, &s);
+        assert!(
+            errors.iter().any(|e| e.contains("not-a-hotkey")),
+            "{errors:?}"
+        );
+        assert_eq!(*adapter.registered.borrow(), 0);
     }
 }

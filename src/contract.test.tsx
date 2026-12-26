@@ -58,6 +58,7 @@ function sampleSettings() {
     hotkey_prev: "Ctrl+Shift+Left",
     hotkey_next: "Ctrl+Shift+Right",
     hotkey_dictate: "Ctrl+Shift+D",
+    hotkey_resend: "",
     dictation_trigger_mode: "hold",
     history_limit: 100,
     cancel_key: "escape",

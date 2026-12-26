@@ -75,6 +75,21 @@ impl DictationState {
             log::info!("dictation slot kept in memory only (no store attached)");
         }
     }
+
+    /// The last-dictation slot's text — the resend read surface (#198):
+    /// the hotkey and the tray entry deliver this through the dictation
+    /// paste plan. `None` is the empty slot (no take yet).
+    pub fn last_text(&self) -> Option<String> {
+        let mut store = self.store.lock().expect("dictation state poisoned");
+        store.as_mut().and_then(|s| s.last()).map(|e| e.text)
+    }
+
+    /// Whether a last-dictation slot exists — the tray entry's
+    /// enable-state fact (#198). Same lazy read as `last()`.
+    pub fn has_last(&self) -> bool {
+        let mut store = self.store.lock().expect("dictation state poisoned");
+        store.as_mut().is_some_and(|s| !s.is_empty())
+    }
 }
 
 /// Pure endpoint pick so the precedence is testable without touching the
@@ -367,6 +382,7 @@ async fn deliver_transcript(
     text: String,
 ) -> Result<String, String> {
     state.record_slot(&text, now_ms());
+    crate::tray_resend_available(app);
     let delivery = app.clone();
     let delivered_text = text.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -510,6 +526,7 @@ pub fn run_dev_wav(
         delivery_start.elapsed().as_micros()
     );
     state.record_slot(&text, now_ms());
+    crate::tray_resend_available(app);
     crate::paste::run_dictation_delivery(app, text.clone());
     log::info!("dev dictate delivered: {text:?}");
     Ok(())

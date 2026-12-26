@@ -224,6 +224,20 @@ const dictateUp = async () => {
   await keyUp(VK.CTRL);
 };
 
+// the resend chord (#198): Ctrl+Shift+R, the settings the dictation beats
+// write — the press re-pastes the slot head, the release decides nothing
+const resendDown = async () => {
+  await keyDown(VK.CTRL);
+  await keyDown(VK.SHIFT);
+  await keyDown('0x52');
+};
+
+const resendUp = async () => {
+  await keyUp('0x52');
+  await keyUp(VK.SHIFT);
+  await keyUp(VK.CTRL);
+};
+
 const pillRect = async () => {
   const r = await beatSend('pillscan');
   if (!r.ok || !r.result) return null;
@@ -257,6 +271,7 @@ const setDictationSettings = async () => {  const settingsPath = path.join(APP_D
     settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
   } catch {}
   settings.hotkey_dictate = 'Ctrl+Shift+D';
+  settings.hotkey_resend = 'Ctrl+Shift+R';
   settings.dictation_trigger_mode = 'hold';
   fs.writeFileSync(settingsPath, `${JSON.stringify(settings)}\n`);
   // restart the app so the chord re-registers and the stub endpoint env
@@ -423,6 +438,8 @@ const api = {
   writeSettings,
   dictateDown,
   dictateUp,
+  resendDown,
+  resendUp,
   waitPillVisible,
   waitPillGone,
   pillRect,

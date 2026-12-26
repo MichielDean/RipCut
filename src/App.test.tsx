@@ -45,6 +45,7 @@ const fullSettings = {
   hotkey_prev: "Ctrl+Shift+Left",
   hotkey_next: "Ctrl+Shift+Right",
     hotkey_dictate: "Ctrl+Shift+D",
+    hotkey_resend: "",
     dictation_trigger_mode: "hold",
   history_limit: 100,
   start_minimized: false,

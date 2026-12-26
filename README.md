@@ -68,6 +68,11 @@ the update button in Settings.
   an unreleased take auto-stops after 5 minutes. Requires a dictation
   server configured in settings (see below). If none is set yet, the pill
   shows "dictation is not configured" and nothing calls the network.
+- **Resend the last take**: bind the resend-last-dictation hotkey
+  (unbound by default; empty = disabled) and press it to re-paste the
+  most recent take into the focused app. The tray's “Resend last
+  dictation” entry does the same — enabled whenever a take exists,
+  greyed while none does.
 - While a take is live a small **dictation pill** floats in the
   bottom-right of your cursor's monitor: it pulses blue with a live
   waveform while you speak, turns orange the instant you release
@@ -109,7 +114,8 @@ globally (bezel open or closed).
 
 ### Settings
 
-Tray icon → preferences. Set hotkeys (main, prev, next, dictation), the
+Tray icon → preferences. Set hotkeys (main, prev, next, dictation,
+resend-last — empty means disabled), the
 dictation trigger mode (hold: press to talk, release to send — default;
 toggle: each press flips), cancel key, move-pasted-to-top, launch-at-login,
 exclusion rules. The dictation hotkey registers globally on every platform;

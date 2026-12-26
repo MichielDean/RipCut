@@ -399,6 +399,9 @@ pub mod linux {
                         crate::keyrouter::Role::Dictate => {
                             crate::executor::dispatch_dictate(&app, pressed)
                         }
+                        crate::keyrouter::Role::Resend => {
+                            crate::executor::dispatch_resend(&app, pressed)
+                        }
                         _ if pressed => crate::executor::dispatch_role(&app, role),
                         _ => {}
                     }
@@ -430,6 +433,7 @@ pub mod linux {
             "prev" => "Walk back one position in the RipCut bezel".into(),
             "next" => "Walk forward one position in the RipCut bezel".into(),
             "dictate" => "RipCut dictation (hold to talk, release to send)".into(),
+            "resend" => "Resend the last RipCut dictation".into(),
             other => format!("RipCut {other}"),
         }
     }
@@ -537,6 +541,9 @@ pub fn spawn_portal_fallback(
                 linux::xdg_trigger(settings.hotkey_desc(*role)),
             )
         })
+        // The resend role's empty description is the disabled state
+        // (#198): the portal binds it just as loosely — never bound.
+        .filter(|(_, trigger)| !trigger.is_empty())
         .collect::<Vec<_>>();
     tauri::async_runtime::spawn(async move {
         let outcome = linux::portal_run(app, triggers, status_cell.clone()).await;
