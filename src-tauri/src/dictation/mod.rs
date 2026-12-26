@@ -138,19 +138,21 @@ impl DictationState {
 
     /// The panel's delete: the entry row and its audio file, then the tray
     /// resend seam re-reads `has_last` from this state (the store-drain
-    /// sync lives with the caller). `false` = id already gone.
-    pub fn delete_entry(&self, id: u64) -> bool {
+    /// sync lives with the caller). Returns (removed, audio files that
+    /// refused deletion); removed=false = id already gone.
+    pub fn delete_entry(&self, id: u64) -> (bool, usize) {
         let mut store = self.store.lock().expect("dictation state poisoned");
         match store.as_mut() {
-            Some(s) => s.delete_entry(id).is_some(),
-            None => false,
+            Some(s) => s.delete_entry(id).map_or((false, 0), |(_, f)| (true, f)),
+            None => (false, 0),
         }
     }
 
-    /// The panel's clear-all: every entry and every audio artifact.
-    pub fn clear_all(&self) -> usize {
+    /// The panel's clear-all: every entry and every audio artifact,
+    /// (rows, audio files that refused deletion).
+    pub fn clear_all(&self) -> (usize, usize) {
         let mut store = self.store.lock().expect("dictation state poisoned");
-        store.as_mut().map(|s| s.clear_all()).unwrap_or(0)
+        store.as_mut().map(|s| s.clear_all()).unwrap_or((0, 0))
     }
 
     /// Re-transcribe (#200): the saved audio file re-runs the transport;
@@ -178,12 +180,13 @@ impl DictationState {
     }
 
     /// The success tail (factored for the transport error to fall straight
-    /// through): the entry is reworded with the same chain-receipt slot.
+    /// through): the entry is reworded and its chain receipt names the
+    /// redo — the receipt must describe the text it sits on.
     fn after_retranscribe(&self, id: u64, text: String) -> Result<String, String> {
         let mut store = self.store.lock().expect("dictation state poisoned");
         match store
             .as_mut()
-            .and_then(|s| s.update_transcript(id, text.clone(), None))
+            .and_then(|s| s.update_transcript(id, text.clone(), Some("pipeline:redone".into())))
         {
             Some(_) => Ok(text),
             // the entry vanished while the upload ran (another mutation
@@ -919,9 +922,10 @@ mod tests {
         let target_id = state.history()[0].id;
         // remember the audio name before the delete clears it
         let audio_name = state.history()[0].audio.clone().expect("audio ref");
-        assert!(state.delete_entry(target_id));
-        assert!(
-            !state.delete_entry(target_id),
+        assert_eq!(state.delete_entry(target_id), (true, 0));
+        assert_eq!(
+            state.delete_entry(target_id),
+            (false, 0),
             "the second delete is a no-op"
         );
         let rows = state.history();
@@ -935,7 +939,7 @@ mod tests {
         );
         // the tray seam's fact: the head drain shows through has_last
         assert!(state.has_last(), "the remaining take still holds the slot");
-        state.clear_all();
+        assert_eq!(state.clear_all(), (1, 0));
         assert!(!state.has_last(), "clear-all drains the resend slot");
     }
 

@@ -87,6 +87,14 @@ export default function Panel() {
   const [rawOpenId, setRawOpenId] = useState<number | null>(null);
   const [clearArmed, setClearArmed] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** The selected row (index into `visible`), the keyboard actions'
+   * context: keys never act without an explicit selection, so a stray
+   * keypress cannot destroy a take (a destructive action with no undo). */
+  const [selIdx, setSelIdx] = useState<number | null>(null);
+  /** What a mutation reports as partially failed: audio files that
+   * refused deletion stay until the next sweep — visible, not silent. */
+  const [audioWarn, setAudioWarn] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     const load = async () => {
@@ -96,6 +104,8 @@ export default function Panel() {
       } catch (error) {
         setLoadError(String(error));
       }
+      // even on error the read settled (the receipt gate keys off loaded)
+      setLoaded(true);
     };
     void load();
   }, []);
@@ -107,13 +117,17 @@ export default function Panel() {
   const groups = useMemo(() => groupByDay(visible), [visible]);
 
   useEffect(() => {
-    // the render receipt: the settled list shape, one line per settle
+    // the render receipt: the settled list shape, one line per settle;
+    // gated on the load (an unborn list shape is no shape at all)
+    if (!loaded || loadError) {
+      return;
+    }
     void invoke(commands.panelReport, {
       entries: visible.length,
       groups: groups.length,
       discardedShown: showDiscarded,
     }).catch((error) => console.error("panel invoke panelReport failed:", error));
-  }, [visible, showDiscarded /* groups derives from visible */]);
+  }, [visible, showDiscarded, loaded, loadError /* groups derives from visible */]);
 
   const fire = (line: string) => {
     void invoke(commands.panelLog, { message: line }).catch((error) =>
@@ -134,7 +148,7 @@ export default function Panel() {
     if (redo.get(entry.id)?.kind === "busy") {
       return; // in flight: one click, one attempt (a resolved failure is re-runnable by hand)
     }
-    setRedo(new Map(redo).set(entry.id, { kind: "busy" }));
+    setRedo((cur) => new Map(cur).set(entry.id, { kind: "busy" }));
     fire(`panel gesture: re-transcribe id=${entry.id}`);
     try {
       const result = await invoke<{ text: string }>(commands.dictationPanelRedo, { id: entry.id });
@@ -151,14 +165,30 @@ export default function Panel() {
     } catch (error) {
       // the visible failure (expired/gone audio, unconfigured endpoint,
       // transport error): stamped on the item, never a silent retry loop
-      setRedo(new Map(redo).set(entry.id, { kind: "error", message: String(error) }));
+      setRedo((cur) =>
+        new Map(cur).set(entry.id, { kind: "error", message: String(error) }));
     }
   };
 
   const deleteItem = async (entry: DictationEntryView) => {
     fire(`panel gesture: delete id=${entry.id}`);
     try {
-      await invoke(commands.dictationPanelDelete, { id: entry.id });
+      const result = await invoke<{ removed: boolean; audio_failed: number }>(
+        commands.dictationPanelDelete,
+        { id: entry.id },
+      );
+      if (result.audio_failed > 0) {
+        setAudioWarn(
+          `${result.audio_failed} audio file(s) stayed on disk — a sweep pass gets them on the next load`,
+        );
+      }
+      if (!result.removed) {
+        // a stale page list: the store answers the honest no-op — reload
+        // so the page matches the file instead of diverging
+        const rows = await invoke<DictationEntryView[]>(commands.dictationHistory);
+        setEntries(rows);
+        return;
+      }
       setEntries((rows) => rows.filter((row) => row.id !== entry.id));
       setRedo((cur) => {
         const next = new Map(cur);
@@ -179,7 +209,14 @@ export default function Panel() {
     setClearArmed(false);
     fire("panel gesture: clear");
     try {
-      await invoke(commands.dictationPanelClear);
+      const result = await invoke<{ removed: number; audio_failed: number }>(
+        commands.dictationPanelClear,
+      );
+      if (result.audio_failed > 0) {
+        setAudioWarn(
+          `${result.audio_failed} audio file(s) stayed on disk — a sweep pass gets them on the next load`,
+        );
+      }
       setEntries([]);
       setRedo(new Map());
     } catch (error) {
@@ -192,27 +229,45 @@ export default function Panel() {
   // Keyboard routes onto the same handlers the buttons fire — actions the
   // e2e harness can drive deterministically (xdotool keys) without click
   // geometry, and a keyboard affordance the window is focusable for.
-  // Keys act on the first visible item; 'a' is the same two-gesture
-  // clear-all arm the header button uses.
+  // Destructive and mutation keys act ONLY on the explicitly selected row
+  // (ArrowDown/ArrowUp move the selection, clicking a row selects it): a
+  // stray keypress without a selection never deletes or re-runs a take.
+  // 'a' is the same two-gesture clear-all arm the header button uses;
+  // modifier chords (Ctrl/Cmd+C, Ctrl+R…) stay browser-native.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const first = visible[0];
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
       if (event.key === "s") {
         fire(`panel gesture: show-discarded ${showDiscarded ? "off" : "on"}`);
         setShowDiscarded(!showDiscarded);
         return;
       }
-      if (!first) {
+      if (event.key === "a") {
+        void clearAll();
+        return;
+      }
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        setSelIdx((cur) => {
+          if (visible.length === 0) {
+            return null;
+          }
+          const idx = cur ?? (event.key === "ArrowDown" ? -1 : visible.length);
+          return Math.max(0, Math.min(visible.length - 1, idx + (event.key === "ArrowDown" ? 1 : -1)));
+        });
+        return;
+      }
+      const selected = selIdx !== null ? visible[selIdx] : undefined;
+      if (!selected || (selIdx ?? 0) >= visible.length) {
         return;
       }
       if (event.key === "r") {
-        void redoItem(first);
+        void redoItem(selected);
       } else if (event.key === "Delete" || event.key === "Backspace") {
-        void deleteItem(first);
+        void deleteItem(selected);
       } else if (event.key === "c") {
-        void copyItem(first, first.text);
-      } else if (event.key === "a") {
-        void clearAll();
+        void copyItem(selected, selected.text);
       }
     };
     document.addEventListener("keydown", onKey);
@@ -244,6 +299,11 @@ export default function Panel() {
           {clearArmed ? "Really clear?" : "Clear all"}
         </button>
       </header>
+      {audioWarn && (
+        <div className="panel-audio-warn" data-testid="panel-audio-warn" role="alert">
+          {audioWarn}
+        </div>
+      )}
       <div className="panel-list" data-testid="panel-list">
         {loadError && <div className="panel-load-error">{loadError}</div>}
         {groups.length === 0 && !loadError && (
@@ -260,9 +320,13 @@ export default function Panel() {
                 <div
                   key={entry.id}
                   className={
-                    entry.discarded ? "panel-item discarded" : "panel-item"
+                    (entry.discarded ? "panel-item discarded" : "panel-item") +
+                    (visible[selIdx ?? -1] === entry ? " selected" : "")
                   }
                   data-testid={`panel-item-${entry.id}`}
+                  onClick={() => {
+                    setSelIdx(visible.indexOf(entry));
+                  }}
                 >
                   <div className="panel-item-main">
                     <span className="panel-item-text" title={entry.text}>

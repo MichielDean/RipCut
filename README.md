@@ -168,15 +168,19 @@ Dictation settings:
 
 ### Dictation history panel keys
 
-When the panel window has focus:
+When the panel window has focus (destructive and mutation keys act on the
+<kbd>↓</kbd>/<kbd>↑</kbd>-selected row — clicking a row also selects it):
 
 | Key | Action |
 |---|---|
-| <kbd>r</kbd> | re-transcribe the newest shown take |
-| <kbd>Delete</kbd> / <kbd>Backspace</kbd> | delete the newest shown take |
-| <kbd>c</kbd> | copy the newest shown take's text |
+| <kbd>↓</kbd> / <kbd>↑</kbd> | select the next / previous row (mutations act on it) |
+| <kbd>r</kbd> | re-transcribe the selected take |
+| <kbd>Delete</kbd> / <kbd>Backspace</kbd> | delete the selected take |
+| <kbd>c</kbd> | copy the selected take's text |
 | <kbd>a</kbd> | arm clear all (press again to execute) |
 | <kbd>s</kbd> | toggle Show Discarded |
+
+Modifier chords (Ctrl/Cmd+C, Ctrl+R…) are untouched.
 
 ## Platform notes
 

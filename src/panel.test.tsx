@@ -145,7 +145,10 @@ describe("the panel render + list", () => {
 
 describe("clear all", () => {
   it("arms on the first click and drains on the second", async () => {
-    await renderPanel([entry({ id: 1, created_ms: DAY_A, text: "solo" })]);
+    await renderPanel([entry({ id: 1, created_ms: DAY_A, text: "solo" }), entry({ id: 2, created_ms: DAY_B, text: "solo2" })]);
+    mockedInvoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "dictation_panel_clear" ? { removed: 2, audio_failed: 0 } : undefined),
+    );
     const clear = screen.getByTestId("clear-all") as HTMLButtonElement;
     fireEvent.click(clear);
     expect(clear.textContent).toBe("Really clear?");
@@ -155,8 +158,7 @@ describe("clear all", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictation_panel_clear")).toBe(true);
-    expect(screen.queryByTestId("panel-item-1")).toBeNull();
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictation_panel_clear")).toBe(true);    expect(screen.queryByTestId("panel-item-1")).toBeNull();
   });
 });
 
@@ -166,6 +168,9 @@ describe("delete", () => {
       entry({ id: 1, created_ms: DAY_A, text: "doomed" }),
       entry({ id: 2, created_ms: DAY_B, text: "kept" }),
     ]);
+    mockedInvoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "dictation_panel_delete" ? { removed: true, audio_failed: 0 } : undefined),
+    );
     fireEvent.click(screen.getByTestId("panel-item-1").querySelector(".panel-delete")!);
     await act(async () => {
       await Promise.resolve();
@@ -173,6 +178,102 @@ describe("delete", () => {
     expect(mockedInvoke.mock.calls.some(([cmd, args]) => cmd === "dictation_panel_delete" && (args as { id: number }).id === 1)).toBe(true);
     expect(screen.queryByTestId("panel-item-1")).toBeNull();
     expect(screen.getByTestId("panel-item-2")).toBeTruthy();
+  });
+});
+
+describe("the keyboard routes (the e2e affordance)", () => {
+  const keyDown = (key: string, init: Partial<KeyboardEvent> = {}) =>
+    fireEvent.keyDown(document, { key, ...init });
+
+  it("act only on an explicit selection: no selection, no mutation", async () => {
+    await renderPanel([entry({ id: 1, created_ms: DAY_A, text: "solo", audio: "f.wav" })]);
+    keyDown("Delete"); // no selection yet: nothing fires
+    keyDown("r");
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictation_panel_delete")).toBe(false);
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictation_panel_retranscribe")).toBe(false);
+  });
+
+  it("modifier chords stay browser-native", async () => {
+    await renderPanel([entry({ id: 1, created_ms: DAY_A, text: "solo", audio: "f.wav" })]);
+    keyDown("ArrowDown"); // select the only row
+    keyDown("c", { ctrlKey: true, metaKey: true });
+    expect(
+      mockedInvoke.mock.calls.some(([cmd]) => cmd === "panel_log"),
+    ).toBe(false); // the copy gesture never fired for a modifier chord
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictation_panel_retranscribe")).toBe(false);
+  });
+
+  it("arrow selection + Delete routes the delete handler; 'r' routes re-transcribe", async () => {
+    await renderPanel([entry({ id: 1, created_ms: DAY_A, text: "doomed", audio: "f.wav" })]);
+    mockedInvoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "dictation_panel_delete" ? { removed: true, audio_failed: 0 } : undefined),
+    );
+    keyDown("ArrowDown");
+    keyDown("Delete");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      mockedInvoke.mock.calls.some(
+        ([cmd, args]) => cmd === "dictation_panel_delete" && (args as { id: number }).id === 1,
+      ),
+    ).toBe(true);
+    expect(screen.queryByTestId("panel-item-1")).toBeNull();
+  });
+
+  it("'s' toggles Show Discarded and receipts the gesture", async () => {
+    await renderPanel([
+      entry({ id: 1, created_ms: DAY_A, text: "kept" }),
+      entry({ id: 2, created_ms: DAY_B, text: "", discarded: true, note: "why" }),
+    ]);
+    keyDown("s");
+    expect(screen.getByTestId("panel-item-2")).toBeTruthy();
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "panel_log")).toBe(true);
+  });
+
+  it("ArrowUp/Down clamp to the list and the selection survives to 'c'", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    await renderPanel([entry({ id: 1, created_ms: DAY_A, text: "rowone" })]);
+    keyDown("ArrowUp"); // clamps to 0 on a single row
+    keyDown("c");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith("rowone");
+  });
+
+  it("a store no-op (removed=false) reloads instead of diverging", async () => {
+    const rows = [entry({ id: 1, created_ms: DAY_A, text: "stale?" })];
+    await renderPanel(rows);
+    mockedInvoke.mockImplementation((cmd: string) =>
+      cmd === "dictation_history"
+        ? Promise.resolve(rows)
+        : cmd === "dictation_panel_delete"
+          ? Promise.resolve({ removed: false, audio_failed: 0 })
+          : Promise.resolve(undefined),
+    );
+    keyDown("ArrowDown");
+    keyDown("Delete");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // the page re-read the store: the row stays, no silent divergence
+    expect(screen.getByTestId("panel-item-1")).toBeTruthy();
+    expect(mockedInvoke.mock.calls.filter(([cmd]) => cmd === "dictation_history").length >= 2).toBe(true);
+  });
+
+  it("audio files that refused deletion warn visibly", async () => {
+    await renderPanel([entry({ id: 1, created_ms: DAY_A, text: "locked", audio: "f.wav" })]);
+    mockedInvoke.mockImplementation((cmd: string) =>
+      Promise.resolve(cmd === "dictation_panel_delete" ? { removed: true, audio_failed: 1 } : undefined),
+    );
+    keyDown("ArrowDown");
+    keyDown("Delete");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("panel-audio-warn").textContent).toContain("1 audio file");
   });
 });
 

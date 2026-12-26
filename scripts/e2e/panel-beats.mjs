@@ -60,11 +60,20 @@ const latestReceipt = (os, needle) =>
 // waitPanelReadyViewLog (module top) then panelKey; a lost first
 // keystroke (X11 focus handoff) re-presses after a bounded poll —
 // each press is the same gesture the user sends, never a sleep
-const pressUntil = async (os, key, receiptNeedle, { timeoutMs = 12_000 } = {}) => {
+// press a key until its gesture receipt lands; each attempt sends `pre`
+// first (the selection keystroke: idempotent, and the mutation keys only
+// act on an explicit selection) then the key itself
+const pressUntil = async (
+  os,
+  key,
+  receiptNeedle,
+  { timeoutMs = 12_000, pre } = {},
+) => {
   let base = countOf(os, receiptNeedle);
-  await os.panelFocus?.();
   const deadline = Date.now() + timeoutMs;
   for (;;) {
+    await os.panelFocus?.();
+    if (pre) os.panelKey(pre);
     os.panelKey(key);
     base += 1; // this press may land; its gesture receipt is the poll
     const landed = await pollUntil(
@@ -193,7 +202,7 @@ export async function panelBeats(ctx) {
     // delete handler; the app logs the mutation receipt, the store file
     // drains, and the tray resend seam re-syncs (the store-drain receipt)
     const drainedBase = countOf(os, 'tray resend entry: drained');
-    const pressed = await pressUntil(os, 'Delete', 'panel gesture: delete');
+    const pressed = await pressUntil(os, 'Delete', 'panel gesture: delete', { pre: 'Down' });
     const deleted = await pollUntil(
       () => storeEntries(os).length === 0,
       { timeoutMs: 8000, intervalMs: 250 },
@@ -221,7 +230,7 @@ export async function panelBeats(ctx) {
       await os.startApp(['--panel-open']);
       await os.waitPanelVisible(15_000);
       await waitPanelReadyViewLog(os);
-      const pressedRedo = await pressUntil(os, 'r', 'panel gesture: re-transcribe', { timeoutMs: 30_000 });
+      const pressedRedo = await pressUntil(os, 'r', 'panel gesture: re-transcribe', { timeoutMs: 30_000, pre: 'Down' });
       const redone = pressedRedo && await pollUntil(
         () => {
           const head = storeHead(os);
@@ -251,7 +260,7 @@ export async function panelBeats(ctx) {
     const head = storeHead(os);
     if (head?.audio) {
       fs.rmSync(path.join(path.dirname(os.dictationsPath()), 'dictations.json.audio', head.audio), { force: true });
-      const pressedFail = await pressUntil(os, 'r', 'panel gesture: re-transcribe', { timeoutMs: 12_000 });
+      const pressedFail = await pressUntil(os, 'r', 'panel gesture: re-transcribe', { timeoutMs: 12_000, pre: 'Down' });
       const failed = pressedFail && await pollUntil(
         () => {
           const lines = appReceiptBody(os)

@@ -748,3 +748,15 @@ body.panel {
 .panel-raw-substitute {
   white-space: pre-line;
 }
+
+.panel-item.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.panel-audio-warn {
+  flex: none;
+  padding: 6px 14px;
+  font-size: 11px;
+  color: #b45309;
+}

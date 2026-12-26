@@ -94,6 +94,7 @@ pub fn dictation_history(state: State<'_, DictationState>) -> Vec<DictationEntry
 pub struct PanelMutation {
     pub removed: bool,
     pub remaining: usize,
+    pub audio_failed: usize,
 }
 
 /// Delete one entry (id came from the page's list). A missing id is
@@ -103,14 +104,20 @@ pub fn delete_entry_through(
     state: &State<'_, DictationState>,
     id: u64,
 ) -> PanelMutation {
-    let removed = state.delete_entry(id);
+    let (removed, audio_failed) = state.delete_entry(id);
     crate::tray_resend_available(app);
     let remaining = state.history().len();
     crate::diag::app_log(
         app,
-        &format!("panel mutation: delete id={id} removed={removed} remaining={remaining}"),
+        &format!(
+            "panel mutation: delete id={id} removed={removed} remaining={remaining} audio_failed={audio_failed}"
+        ),
     );
-    PanelMutation { removed, remaining }
+    PanelMutation {
+        removed,
+        remaining,
+        audio_failed,
+    }
 }
 
 #[tauri::command]
@@ -126,14 +133,21 @@ pub fn dictation_panel_delete(
 #[derive(serde::Serialize)]
 pub struct PanelClear {
     pub removed: usize,
+    pub audio_failed: usize,
 }
 
 /// Clear all entries: the store drain the tray sync follows.
 pub fn clear_through(app: &AppHandle<Wry>, state: &State<'_, DictationState>) -> PanelClear {
-    let removed = state.clear_all();
+    let (removed, audio_failed) = state.clear_all();
     crate::tray_resend_available(app);
-    crate::diag::app_log(app, &format!("panel mutation: clear removed={removed}"));
-    PanelClear { removed }
+    crate::diag::app_log(
+        app,
+        &format!("panel mutation: clear removed={removed} audio_failed={audio_failed}"),
+    );
+    PanelClear {
+        removed,
+        audio_failed,
+    }
 }
 
 #[tauri::command]

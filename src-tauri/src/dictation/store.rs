@@ -336,34 +336,46 @@ impl DictationStore {
     /// file behind it is data the user asked to be rid of). Crash-safe by
     /// the same order as prune: the entry list is saved first, the file
     /// deleted after, so an interrupted delete leaves an orphan the sweep
-    /// removes (never a dangling reference). Returns the removed entry, or
-    /// `None` when no row carries `id` (a stale panel list racing a
-    /// mutation elsewhere: the call is an honest no-op, not an error).
-    pub fn delete_entry(&mut self, id: u64) -> Option<DictationEntry> {
+    /// removes (never a dangling reference). Returns the removed entry
+    /// with the number of audio files that refused deletion (a locked
+    /// file case: the row is gone, the bytes may linger — the caller
+    /// surfaces that, the next load's sweep gets another pass), or `None`
+    /// when no row carries `id` (a stale panel list racing a mutation
+    /// elsewhere: the call is an honest no-op, not an error).
+    pub fn delete_entry(&mut self, id: u64) -> Option<(DictationEntry, usize)> {
         self.ensure_loaded();
         let idx = self.entries.iter().position(|e| e.id == id)?;
         let entry = self.entries.remove(idx);
         self.save();
-        if let Some(name) = &entry.audio {
-            let path = self.audio_dir.join(name);
-            if let Err(e) = fs::remove_file(&path) {
-                log::warn!("dictation audio delete failed for {name}: {e}");
+        let audio_failed = match &entry.audio {
+            Some(name) => {
+                let path = self.audio_dir.join(name);
+                match fs::remove_file(&path) {
+                    Ok(()) => 0,
+                    Err(e) => {
+                        log::warn!("dictation audio delete failed for {name}: {e}");
+                        1
+                    }
+                }
             }
-        }
-        Some(entry)
+            None => 0,
+        };
+        Some((entry, audio_failed))
     }
 
     /// Removes every entry and deletes every audio artifact under the
     /// audio dir: the clear-all surface (#200), the same drain the tray's
-    /// store sync follows. Returns the number of removed entries.
-    pub fn clear_all(&mut self) -> usize {
+    /// store sync follows. Returns (removed rows, audio files that
+    /// refused deletion — the next load's sweep gets another pass).
+    pub fn clear_all(&mut self) -> (usize, usize) {
         self.ensure_loaded();
         let removed = self.entries.len();
         if removed == 0 {
-            return 0;
+            return (0, 0);
         }
         self.entries = Vec::new();
         self.save();
+        let mut audio_failed = 0usize;
         if let Ok(names) = fs::read_dir(&self.audio_dir) {
             for item in names.flatten() {
                 if let Ok(name) = item.file_name().into_string()
@@ -371,18 +383,22 @@ impl DictationStore {
                     && let Err(e) = fs::remove_file(item.path())
                 {
                     log::warn!("dictation audio clear failed for {name}: {e}");
+                    audio_failed += 1;
                 }
             }
         }
-        removed
+        (removed, audio_failed)
     }
 
     /// Replaces one entry's transcript (the Re-transcribe write surface,
-    /// #200): id, created_ms, audio reference and receipt slots stay — the
-    /// update rewords the take that exists, it never re-dates it.
-    /// Returns the updated entry, or `None` when the id is gone (the same
-    /// stale-list posture as `delete_entry`). Nothing to save is skipped:
-    /// a write-through save keeps the file honest for the next load.
+    /// #200): id, created_ms, audio reference stay — the update rewords
+    /// the take that exists, it never re-dates it. The `chain` slot is
+    /// replaced whenever `Some` arrives: the receipt must describe the
+    /// text it sits on (a redo names itself, the re-transcribe surface
+    /// passes its own receipt; `None` keeps the old receipt). Returns the
+    /// updated entry, or `None` when the id is gone (the same
+    /// stale-list posture as `delete_entry`). Write-through save keeps
+    /// the file honest for the next load.
     pub fn update_transcript(
         &mut self,
         id: u64,
@@ -1106,7 +1122,8 @@ mod tests {
             .join("dictations.json.audio")
             .join(gone.audio.as_deref().expect("audio name"));
 
-        let removed = s.delete_entry(gone.id).expect("removed");
+        let (removed, audio_failed) = s.delete_entry(gone.id).expect("removed");
+        assert_eq!(audio_failed, 0, "a deleteable file reports 0 failures");
         assert_eq!(removed.text, "gone with audio");
         assert!(!audio_path.exists(), "the entry's own audio went with it");
         let rows = s.history();
@@ -1141,8 +1158,9 @@ mod tests {
             ..take("b", 2)
         });
         s.record_take(take("text-only", 3));
-        let removed = s.clear_all();
+        let (removed, audio_failed) = s.clear_all();
         assert_eq!(removed, 3);
+        assert_eq!(audio_failed, 0);
         assert!(s.history().is_empty());
         assert!(s.last().is_none(), "the resend slot drains with the store");
         let audio_dir = dir.path().join("dictations.json.audio");
@@ -1165,7 +1183,7 @@ mod tests {
     #[test]
     fn clear_all_on_an_empty_store_is_zero() {
         let (_dir, mut s) = fresh();
-        assert_eq!(s.clear_all(), 0);
+        assert_eq!(s.clear_all(), (0, 0));
     }
 
     #[test]
