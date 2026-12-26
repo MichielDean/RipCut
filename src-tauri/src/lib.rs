@@ -314,9 +314,15 @@ fn e2e_watch_release(app: &tauri::App) {
         .app_config_dir()
         .ok()
         .map(|d| d.join("e2e-bezel-enter"));
+    let key_trigger = app
+        .path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("e2e-bezel-key"));
     if let Some(trigger) = trigger {
         let _ = std::fs::remove_file(&trigger);
         let _ = enter_trigger.as_ref().map(|p| std::fs::remove_file(p));
+        let _ = key_trigger.as_ref().map(|p| std::fs::remove_file(p));
         std::thread::spawn(move || {
             loop {
                 if trigger.exists() {
@@ -339,10 +345,20 @@ fn e2e_watch_release(app: &tauri::App) {
                                 v.query
                             ),
                         );
-                    } else {
-                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                } else if let Some(p) = key_trigger.as_ref() {
+                    if p.exists() {
+                        let key = std::fs::read_to_string(p).unwrap_or_default();
+                        let _ = std::fs::remove_file(p);
+                        let key = key.trim().to_string();
+                        if !key.is_empty() {
+                            crate::executor::dispatch_bezel_key_for_e2e(&app_handle, &key);
+                        } else {
+                            diag::app_log(&app_handle, "e2e bezel-key dispatch skipped: empty key");
+                        }
                     }
                 }
+                std::thread::sleep(std::time::Duration::from_millis(100));
             }
         });
     }

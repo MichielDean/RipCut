@@ -386,6 +386,27 @@ export const waitBezelVisible = (timeoutMs = 8000) => pollUntil(bezelVisible, { 
 export const waitBezelGone = (timeoutMs = 3000) =>
   pollUntil(async () => !(await bezelVisible()), { timeoutMs, intervalMs: 250 });
 
+// the bezel-key sentinel: the System Events channel delivers bezel keys
+// seconds late or never on CI runners (receipts observed ~10s after the
+// send, some never), so the step/search beats touch e2e-bezel-key with the
+// key name and eat the app's own bezel_key receipt — the identical router
+// core route the webview and the hook share
+export const bezelKeySentinel = async (key, timeoutMs = 8000) => {
+  let before = 0;
+  try {
+    before = fs.readFileSync(VIEW_LOG, 'utf8').length;
+  } catch { /* fresh log */ }
+  fs.writeFileSync(path.join(APP_DATA, 'e2e-bezel-key'), key);
+  return pollUntil(() => {
+    try {
+      const body = fs.readFileSync(VIEW_LOG, 'utf8');
+      return body.indexOf(`bezel_key received: key="${key}"`, before) !== -1;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs, intervalMs: 150 });
+};
+
 export const lastViewLine = () => {
   try {
     const lines = fs.readFileSync(VIEW_LOG, 'utf8').split('\n').filter((l) => l.includes('view rendered:'));
@@ -542,14 +563,14 @@ async function accessibilityDiag() {
 const activateRipcut = () => osascript('tell application "System Events" to set frontmost of (first application process whose name contains "ipcut") to true');
 
 const seChord = {
-  // the chord opens via the registered hotkey (cgevent); bezel keys then
-  // arrive bare through System Events — the router's walk/step keys are
-  // BARE key presses when the bezel holds focus (command-dressed keys
-  // hit Command+Right etc., which is not the route)
+  // the chord opens and releases via the registered hotkey (cgevent); the
+  // bezel's walk/step and search-toggle keys ride the app's own
+  // e2e-bezel-key sentinel (receipt-verified), since the System Events
+  // channel delivers those keys seconds late or never on CI runners
   open: async () => fast(['chord', 'tap', 'v']),
-  stepRight: async () => seTap('right'),
+  stepRight: async () => bezelKeySentinel('ArrowRight'),
   enter: async () => (enterSentinel ? enterSentinel() : seTap('enter')),
-  tab: async () => seTap('tab', 'command down'),
+  tab: async () => bezelKeySentinel('Tab'),
   digit: async (d) => seTap(String(d)),
   space: async () => seTap('space'),
   type: (text) => seType(text),

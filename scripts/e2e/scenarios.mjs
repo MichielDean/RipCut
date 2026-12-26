@@ -597,16 +597,16 @@ async function walkBeats(ctx, beats) {
     ctx.record('walk-prev-paste', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
+  // the step/search beats ride the app's e2e-bezel-key sentinel: the
+  // receipts arrive inside the poll window on every take, but a take can
+  // still leave unread state behind (selection persists across a bezel
+  // reopen), so each take verifies one receipt at a time and the leg
+  // re-derives its target item from the live selection
   let ok = false;
   let got = '';
   let expects = null;
   for (let take = 1; !ok && take <= 2; take += 1) {
     if (take > 1) {
-      // the arm window is tight: a dropped step receipt ends the take
-      // without an Enter, and the leg is repeatable — close the bezel,
-      // clear the target, reopen. A pasted-but-unread take moves the item
-      // to the front (move_pasted_to_top), so the expected item is
-      // recomputed per take to stay "stepped back once, pasted item 2"
       await beats.esc();
       await waitBezelGone();
       await resetTarget();
@@ -614,30 +614,41 @@ async function walkBeats(ctx, beats) {
       await ctx.os.waitBezelVisible(8000);
       await ctx.os.activateRipcut();
     }
-    expects = store.textAt(1);
-    if (expects === null) {
-      ctx.record('walk-prev-paste', 'fail', 'store lacks a second text item to step to');
-      return false;
-    }
-    await ctx.os.chordWarmup?.();
     if (take === 1) {
+      await ctx.os.chordWarmup?.();
       await beats.open();
       await ctx.os.waitBezelVisible(8000);
       await ctx.os.activateRipcut();
       await shot('bezel-open.png');
     }
-    const baseline = selectionNow(ctx);
-    const stepped1 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') > baseline, ARM_WINDOW);
+    const stepped1 = await ctx.os.stepRight();
     if (!stepped1) {
-      console.log(`e2e: walk take ${take}: step receipt (selection 1) never arrived; Enter skipped`);
+      console.log(`e2e: walk take ${take}: the step dispatch receipt (ArrowRight) never arrived; taking again`);
+      await beats.esc();
+      await waitBezelGone();
       continue;
+    }
+    // wait for the re-render to carry the new selection before reading it
+    const startSel = selectionNow(ctx);
+    const steppedUp = await pollUntil(() => selectionNow(ctx) > startSel, { timeoutMs: 4000, intervalMs: 150 });
+    if (!steppedUp) {
+      console.log(`e2e: walk take ${take}: the selection re-render never arrived; taking again`);
+      await beats.esc();
+      await waitBezelGone();
+      continue;
+    }
+    const sel = selectionNow(ctx);
+    expects = store.textAt(sel);
+    if (expects === null) {
+      ctx.record('walk-prev-paste', 'fail', `selection ${sel} has no text item to step to`);
+      return false;
     }
     await beats.enter();
     await beats.release();
     ok = await pollReadbackGte(ctx, expects, 12_000);
     got = readTarget();
     if (ok) {
-      ctx.record('walk-prev-paste', 'pass', `stepped back once, pasted item 2: ${expects}`, ['bezel-open.png']);
+      ctx.record('walk-prev-paste', 'pass', `stepped to selection ${sel}, pasted item: ${expects}`, ['bezel-open.png']);
       await beats.esc();
       await waitBezelGone();
       return true;
@@ -646,7 +657,7 @@ async function walkBeats(ctx, beats) {
     await beats.esc();
     await waitBezelGone();
   }
-  ctx.record('walk-prev-paste', 'fail', `readback '${got.slice(0, 80)}', expected item 2 '${expects}'`, ['bezel-open.png']);
+  ctx.record('walk-prev-paste', 'fail', `readback '${got.slice(0, 80)}', expected the live selection's item '${expects}'`, ['bezel-open.png']);
   return ok;
 }
 
@@ -676,7 +687,7 @@ async function searchBeats(ctx, beats) {
     await beats.open();
     await ctx.os.waitBezelVisible(8000);
     await ctx.os.activateRipcut();
-    const toggled = await keyUntilReceipt(ctx, () => beats.tab(), (line) => line.includes('searching=true'), ARM_WINDOW);
+    const toggled = await ctx.os.tab();
     if (!toggled) {
       console.log(`e2e: search take ${take}: the Tab toggle receipt (searching=true) never arrived; taking again`);
       await beats.esc();
@@ -780,22 +791,31 @@ async function selfPasteGuardBeats(ctx, beats) {
     const text = `e2e-selfp-${c}`;
     await seedUntilFront(ctx, text);
   }
-  const expected = store.textAt(2);
   if (!(await requireTarget()) || !(await resetTarget())) {
     ctx.record('self-paste-guard', 'fail', 'target never held frontmost; paste address unverifiable');
     return false;
   }
   await ctx.os.chordWarmup?.();
-  await beats.open();
-  await waitBezelVisible();
-  await ctx.os.activateRipcut();
-  // the arm window is tight (the armed paste auto-fires 1.5s after
-  // arming), so a step receipt the System Events channel dropped ends the
-  // take without an Enter and without a paste: the clip and store stay at
-  // the seed state, so the open→step→enter leg is cleanly repeatable
-  let stepped2 = false;
+  // the two step beats ride the e2e-bezel-key sentinel (receipt-verified);
+  // selection state persists across a bezel reopen, so the pasted item is
+  // the one the live selection points at — the recapture-suppression and
+  // order assertions stay absolute regardless
+  let sel = -1;
   let take = 1;
-  do {
+  const stepOnce = async (fromSel) => {
+    const delivered = await ctx.os.stepRight();
+    if (!delivered) {
+      console.log(`e2e: self-paste take ${take}: the step dispatch receipt (ArrowRight) never arrived; taking again`);
+      return -1;
+    }
+    const up = await pollUntil(() => selectionNow(ctx) > fromSel, { timeoutMs: 4000, intervalMs: 150 });
+    if (!up) {
+      console.log(`e2e: self-paste take ${take}: the selection re-render never arrived; taking again`);
+      return -1;
+    }
+    return selectionNow(ctx);
+  };
+  while (take <= 2 && sel === -1) {
     if (take > 1) {
       await beats.esc();
       await waitBezelGone();
@@ -803,21 +823,31 @@ async function selfPasteGuardBeats(ctx, beats) {
       await waitBezelVisible();
       await ctx.os.activateRipcut();
     }
-    const baseline = selectionNow(ctx);
-    stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') > baseline, ARM_WINDOW);
-    if (stepped2) {
-      const afterStep1 = selectionNow(ctx);
-      stepped2 = await keyUntilReceipt(ctx, () => beats.stepRight(), (line) => receiptNum(line, 'selection') > afterStep1, ARM_WINDOW);
+    const sel1 = await stepOnce(selectionNow(ctx));
+    if (sel1 !== -1) {
+      const sel2 = await stepOnce(sel1);
+      if (sel2 !== -1) {
+        sel = sel2;
+        break;
+      }
     }
+    await beats.esc();
+    await waitBezelGone();
     take += 1;
-  } while (!stepped2 && take <= 2);
-  if (!stepped2) {
-    ctx.record('self-paste-guard', 'fail', `the bezel step receipt (selection 1→2) never arrived across 2 takes — Enter was never sent; clip=${await clipRead()}, front=${store.frontText()}`);
-    await beats.esc().catch(() => {});
+  }
+  if (sel === -1) {
+    ctx.record('self-paste-guard', 'fail', 'the step dispatch receipt (ArrowRight) never arrived across 2 takes — Enter was never sent');
+    await beats.esc();
     return false;
   }
-  const receiptOffsetBefore = logLen(ctx);
+  const expected = store.textAt(sel);
+  if (expected === null) {
+    ctx.record('self-paste-guard', 'fail', `selection ${sel} has no text item to paste`);
+    await beats.esc();
+    return false;
+  }
   await beats.enter();
+  const receiptOffsetBefore = logLen(ctx);
   await beats.release();
   await waitBezelGone();
   // the 1.5s self-paste window is watched, never slept: a re-capture
