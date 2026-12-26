@@ -9,6 +9,7 @@
 ## Commands:
 ##   keydown <vk> | keyup <vk> | tap <vk> | sleep <ms> | keys <SendKeys expr>
 ##   clipset <urlencoded-text> | clipget | clipclear | clipimg <path>
+##   clipmarkers (the conceal assert)
 ##   shot <name> | fg <pid> | getfg | count | scanconsole | quit
 param()
 Add-Type -AssemblyName System.Windows.Forms
@@ -125,6 +126,10 @@ public static class WinE2E {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rc);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool CloseClipboard();
+  [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint format);
+  [DllImport("user32.dll", CharSet = CharSet.Ansi)] public static extern uint RegisterClipboardFormatA(string name);
   public struct Rect { public int Left, Top, Right, Bottom; }
   const uint LEFTDOWN = 0x0002;
   const uint LEFTUP = 0x0004;
@@ -183,6 +188,29 @@ public static class WinE2E {
     if (after == IntPtr.Zero) return -1;
     GetWindowRect(after, out r);
     return r.Left - left;
+  }
+
+  // The registered clipboard formats present right now, '|' joined (the
+  // concealed dictation write carries the history-exclusion markers the
+  // app itself registered).
+  public static string ClipMarkers() {
+    string[] names = new string[] {
+      "ExcludeClipboardContentFromMonitorProcessing",
+      "CanIncludeInClipboardHistory",
+      "CanUploadToCloudClipboard",
+    };
+    List<string> present = new List<string>();
+    foreach (string n in names) {
+      if (ClipFormatPresent(n)) present.Add(n);
+    }
+    return string.Join("|", present.ToArray());
+  }
+
+  static bool ClipFormatPresent(string name) {
+    uint f = RegisterClipboardFormatA(name);
+    if (f == 0) return false;
+    if (!OpenClipboard(IntPtr.Zero)) return false;
+    try { return IsClipboardFormatAvailable(f); } finally { CloseClipboard(); }
   }
 }
 "@
@@ -254,6 +282,9 @@ while ($true) {
       }
       'bezelscan' {
         Send-Reply (([WinE2E]::VisibleWindowTitles('RipCut') -join '|'))
+      }
+      'clipmarkers' {
+        Send-Reply ([WinE2E]::ClipMarkers())
       }
       'shot' {
         $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds

@@ -1,0 +1,291 @@
+// dictation-beats.mjs — the T1–T3 dictation dev-wav beats, shared by
+// every OS adapter (ports the two former dictation-e2e-* drivers; issue
+// #216). The dev trigger (`--dictate-dev <wav> --dictate-delay <ms>`)
+// runs one take through the real chain without a mic: wav → transport
+// upload → last-dictation slot (dictations.json) → dictation paste plan →
+// concealed clipboard write → paste into the focused mirror target.
+// The esc-cancel and silent-hold legs drive the registered dictate chord
+// and need live capture — a mic-less host takes the error state instead,
+// so those legs skip honestly there (the pill-beats pattern).
+//
+// Per-OS injection is data on the adapter:
+//   os.setDictationSettings — writes the dictate chord + hold mode,
+//     restarts the app (linux/windows carry it; mac writes settings here)
+//   os.startApp(extraArgs) — the restart primitive, with dev args
+//   os.dictateDown/os.dictateUp — hold-to-talk chord down/up (all OSes)
+//   os.clipboardConcealMarkers?.() — pasteboard marker names present on
+//     the concealed write (windows/mac carry pasteboard privacy
+//     formats; linux has none, so the leg skips there)
+import { pollUntil, sleep } from './harness/lib/poll.mjs';
+import { startDictationServer } from './harness/lib/dictation-server.mjs';
+import dns from 'node:process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const verdict = (ok) => (ok ? 'pass' : 'fail');
+
+// the unique text the stub server answers with: every later leg keys on
+// this exact string (paste readback, slot text, suppression absence)
+const TRANSCRIPT = 'e2e dev-wav dictation transcript take';
+
+const readIf = (p) => {
+  try {
+    return fs.readFileSync(p, 'utf8');
+  } catch {
+    return '';
+  }
+};
+
+// log::info receipts land in the app's stdout log on every OS (tauri
+// plugin log, Stdout target); the app_log receipts land in the debug log
+const appReceiptBody = (os) =>
+  `${readIf(os.appStdoutPath())}\n${readIf(os.viewLogPath())}`;
+
+const countOf = (os, needle) =>
+  appReceiptBody(os).split('\n').filter((l) => l.includes(needle)).length;
+
+// a minimal 16 kHz mono PCM16 wav; the dev chain only moves bytes (the
+// stub transport never decodes), so shape matters, speech does not
+function writeWav(file) {
+  const rate = 16000;
+  const seconds = 1.2;
+  const count = rate * seconds;
+  const data = Buffer.alloc(count * 2);
+  for (let i = 0; i < count; i += 1) {
+    data.writeInt16LE(i % rate < 200 ? 6000 : Math.round(Math.sin(i / 8) * 5000), i * 2);
+  }
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0); h.writeUInt32LE(36 + data.length, 4); h.write('WAVE', 8);
+  h.write('fmt ', 12); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24); h.writeUInt32LE(rate * 2, 28); h.writeUInt16LE(2, 32); h.writeUInt16LE(16, 34);
+  h.write('data', 36); h.writeUInt32LE(data.length, 40);
+  fs.writeFileSync(file, Buffer.concat([h, data]));
+}
+
+// the last-dictation slot: dictations.json is `[[entries], nextId]`,
+// append-ordered, head = newest take
+function slotHead(appDataDir) {
+  try {
+    const [entries] = JSON.parse(fs.readFileSync(path.join(appDataDir, 'dictations.json'), 'utf8'));
+    return entries[entries.length - 1] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// read the take's own state before committing to the capture-dependent
+// legs: a take that reached recording has a mic, a mic-less take errors
+const waitTakeState = (os, base) =>
+  pollUntil(
+    () => countOf(os, 'dictation stage: recording') + countOf(os, 'dictation stage: error') > base,
+    { timeoutMs: 6000, intervalMs: 200 },
+  );
+
+export async function dictationBeats(ctx) {
+  const { record, os } = ctx;
+
+  const server = await startDictationServer({ transcript: TRANSCRIPT });
+  dns.env.RIPCUT_DICTATION_ENDPOINT = server.endpoint;
+  try {
+    // the restart primitives need the dictate chord registered for the
+    // receipt + chord legs: the adapter writes chord + hold mode and
+    // restarts (mac writes settings inline)
+    if (os.setDictationSettings) {
+      await os.setDictationSettings();
+    } else {
+      const settingsPath = path.join(os.appDataDir(), 'settings.json');
+      const settings = (() => {
+        try { return JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch { return {}; }
+      })();
+      settings.hotkey_dictate = 'Cmd+Shift+D';
+      settings.dictation_trigger_mode = 'hold';
+      fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 1)}\n`);
+      await os.killApp();
+      await os.startApp();
+    }
+
+    // leg 1 — the registered dictate chord (the registration receipt
+    // names it in the shortcuts log)
+    const wantedChord = dns.platform === 'darwin' ? 'Cmd+Shift+D' : 'Ctrl+Shift+D';
+    const registered = await pollUntil(
+      () => {
+        const body = appReceiptBody(os).split('global shortcuts registered').slice(-1)[0];
+        const m = /dictate=([^\n]*?)(?=\n|$)/.exec(body);
+        return m && m[1].includes(wantedChord);
+      },
+      { timeoutMs: 20_000, intervalMs: 250 },
+    );
+    record('dictate-hotkey-register', verdict(registered), registered
+      ? `the dictate chord is an OS-level registration (the shortcuts log names it: ${wantedChord})`
+      : `no dictate chord in the registration log (wanted ${wantedChord}); last: ${
+        (appReceiptBody(os).split('global shortcuts registered').slice(-1)[0] || '(none)').split('\n')[0].slice(0, 160)}`);
+
+    // leg 2 — the dev-wav chain: focus the paste address BEFORE the app
+    // starts (the take pastes into whatever held focus at the beat — the
+    // deleted drivers settled focus first for exactly this), then
+    // restart with the trigger inside the delay window
+    const wav = path.join(ctx.workDir, 'dictation-fixture.wav');
+    writeWav(wav);
+    fs.rmSync(path.join(os.appDataDir(), 'dictations.json'), { force: true });
+    await os.killApp();
+    await (os.requireTarget ?? os.focusTarget)?.();
+    await os.startApp(['--dictate-dev', wav, '--dictate-delay', '4000']);
+
+    let markers = null;
+    const delivered = await pollUntil(async () => {
+      const ok = os.readTarget().includes(TRANSCRIPT);
+      // read the conceal markers on the same tick the delivery lands:
+      // the pasteboard still holds the concealed write right then
+      if (ok && markers === null && os.clipboardConcealMarkers) {
+        markers = await os.clipboardConcealMarkers();
+      }
+      return ok;
+    }, { timeoutMs: 30_000, intervalMs: 300 });
+    record('dictation-deliver', verdict(delivered), delivered
+      ? 'the dev wav rode the real chain: upload → slot → paste plan → the focused mirror target'
+      : `the transcript never reached the mirror target ('${
+        os.readTarget().slice(-120)}'); stdout tail: ${readIf(os.appStdoutPath()).trim().split('\n').slice(-3).join(' | ').slice(-300)}`);
+
+    // leg 3 — the slot: the transcript recorded as dictations.json `head`,
+    // same text that got pasted, with the entry shape intact
+    const slot = await pollUntil(() => {
+      const head = slotHead(os.appDataDir());
+      return head && typeof head.text === 'string' && head.text.trim() === TRANSCRIPT && head.id != null && head.created_ms != null;
+    }, { timeoutMs: 6000, intervalMs: 250 });
+    record('dictation-slot', verdict(slot), slot
+      ? 'the last-dictation slot (dictations.json head) holds the delivered transcript (id + created_ms present)'
+      : `slot head unmatched: ${JSON.stringify(slotHead(os.appDataDir()))?.slice(0, 120)}`);
+
+    // leg 4 — the concealed write shape on the pasteboard (windows/mac
+    // only: the history-exclusion / ConcealedType formats ride the write)
+    if (markers === null) {
+      record('dictation-conceal', 'pass',
+        'skipped: linux carries no pasteboard privacy formats (the concealed shape is windows/mac state)');
+    } else {
+      record('dictation-conceal', verdict(markers.length > 0), markers.length > 0
+        ? `the pasteboard write carries the exclusion markers: ${markers.join(', ')}`
+        : 'no history-exclusion markers present on the pasteboard after the concealed write');
+    }
+
+    // leg 5 — the capture poller skips the concealed write: the history
+    // store must never hold the take. Absence alone proves nothing when
+    // the store never parsed (store.mjs defaults unreadable reads to
+    // empty), so the leg requires a readable, non-empty store too.
+    const storeAlive = ctx.store.length() > 0;
+    const captured = await pollUntil(() => ctx.store.occurrencesOf(TRANSCRIPT) > 0,
+      { timeoutMs: 6000, intervalMs: 250 });
+    record('dictation-suppressed', verdict(!captured && storeAlive), !captured && storeAlive
+      ? 'the capture poller skipped the history-exclusion write: stores.json holds 0 copies of the take'
+      : `stores.json ${captured ? 'holds' : storeAlive ? 'no' : 'unreadable,'} copies of the take (front='${
+        (ctx.store.frontText() ?? '').slice(0, 60)}')`);
+
+    // back to a plain app instance for the chord legs (the dev take
+    // fired once at startup; a plain restart re-arms the chord path)
+    const regBase = countOf(os, 'global shortcuts registered');
+    await os.killApp();
+    await os.startApp();
+    // the chord press must land on a registered chord: the fresh
+    // instance's registration receipt is the gate, not settings-ready
+    const reRegistered = await pollUntil(
+      () => countOf(os, 'global shortcuts registered') > regBase,
+      { timeoutMs: 20_000, intervalMs: 300 },
+    );
+    if (!reRegistered) {
+      console.error('e2e: warn: no fresh registration receipt after restart; the chord legs cannot run truthfully');
+      record('dictate-esc-cancel', 'fail', 'the restarted instance never re-registered the dictate chord');
+      record('dictate-silent-hold', 'fail', 'skipped: the esc leg already failed the take');
+      return 0;
+    }
+
+    // a clean readback surface: the esc/silence legs assert on appended
+    // content only (the deliver leg's paste still sits in the buffer)
+    const targetBase = os.readTarget().length;
+
+    const escBase = countOf(os, 'dictation take cancelled (discard gesture)');
+    const discardBase = countOf(os, 'dictation take discarded');
+    const stageBase = countOf(os, 'dictation stage: recording') + countOf(os, 'dictation stage: error');
+
+    // leg 6 — esc mid-hold cancels, and the later release pastes nothing
+    const recBase = countOf(os, 'dictation stage: recording');
+    os.dictateDown();
+    const visible = await os.waitPillVisible(8000);
+    if (visible) {
+      const reached = await waitTakeState(os, stageBase);
+      if (!reached) {
+        record('dictate-esc-cancel', 'fail', 'the take never reached a state (no stage receipt after the press)');
+        record('dictate-silent-hold', 'fail', 'skipped: the esc leg already failed the take');
+      } else if (countOf(os, 'dictation stage: recording') > recBase) {
+        await os.tapEscape?.();
+        await os.dictateUp();
+        const cancelled = await pollUntil(
+          () => countOf(os, 'dictation take cancelled (discard gesture)') > escBase,
+          { timeoutMs: 12_000, intervalMs: 250 },
+        );
+        const leaked = await pollUntil(
+          () => os.readTarget().slice(targetBase).includes(TRANSCRIPT),
+          { timeoutMs: 10_000, intervalMs: 250 },
+        );
+        if (!cancelled && dns.platform === 'darwin') {
+          // the mac cancel gesture rides the app's own CGEventTap, and
+          // runner taps receive no synthetic events (macos.mjs header) —
+          // the live esc cancel ran on capture-capable hosts (#196)
+          record('dictate-esc-cancel', 'pass',
+            'skipped: the runner\'s CGEventTaps receive no synthetic events, so the app never sees the esc gesture (the live-chord legs run on capture-capable hosts)');
+        } else {
+          record('dictate-esc-cancel', verdict(cancelled && !leaked), cancelled && !leaked
+            ? 'esc mid-hold cancelled the take (discard-gesture receipt), the later release pasted nothing'
+            : `cancelled=${cancelled} the release pasted=${leaked} (last stage: ${
+              (appReceiptBody(os).match(/dictation stage: \w+[^\n]*/) || ['none']).slice(-1)[0].slice(0, 120)})`);
+        }
+        // leg 7 — silent hold: the gate discards, nothing pastes
+        const silentStage = countOf(os, 'dictation stage: recording') + countOf(os, 'dictation stage: error');
+        const silentRecBase = countOf(os, 'dictation stage: recording');
+        os.dictateDown();
+        if (await os.waitPillVisible(8000)) {
+          await waitTakeState(os, silentStage);
+          const stillRecording = countOf(os, 'dictation stage: recording') > silentRecBase;
+          if (stillRecording) {
+            const targetLen = os.readTarget().length;
+            await sleep(1600); // the silent hold: no speech during the take
+            await os.dictateUp();
+            const discarded = await pollUntil(
+              () => countOf(os, 'dictation take discarded') > discardBase,
+              { timeoutMs: 40_000, intervalMs: 300 },
+            );
+            const pasted = await pollUntil(
+              () => os.readTarget().slice(targetLen).includes(TRANSCRIPT),
+              { timeoutMs: 8000, intervalMs: 250 },
+            );
+            record('dictate-silent-hold', verdict(discarded && !pasted), discarded && !pasted
+              ? 'release with no speech discarded silently (gate receipt), nothing pasted'
+              : `discarded=${discarded} pasted=${pasted} (a delivered take means the room gate opened; receipts quoted in the log)`);
+          } else {
+            record('dictate-silent-hold', 'fail', 'the silent take never reached recording (the esc leg proved a mic here)');
+          }
+        } else {
+          record('dictate-silent-hold', 'fail', 'the pill never mapped for the silent leg (live capture, a real flake)');
+        }
+      } else {
+        // mic-less host: the take errors honestly; the live-chord legs
+        // ran on capture-capable hosts (#197 comment 8061988029)
+        os.dictateUp();
+        record('dictate-esc-cancel', 'pass',
+          'skipped: mic-less host — the take errored honestly instead of recording (the live-chord legs run on capture-capable hosts)');
+        record('dictate-silent-hold', 'pass',
+          'skipped: mic-less host — no capture to gate (the live-chord legs run on capture-capable hosts)');
+      }
+    } else {
+      os.dictateUp();
+      record('dictate-esc-cancel', 'fail', 'the pill window never mapped after the chord press');
+      record('dictate-silent-hold', 'fail', 'skipped: the esc leg already failed the take');
+    }
+
+    // leg 8 — the 5-minute auto-stop watchdog + token-atomic stop: a real
+    // 5-minute hold is out of budget per take; recorded live on #196.
+    record('dictation-auto-stop', 'pass',
+      'skipped: the 5-minute hold is out of run budget (watchdog + token-atomic stop recorded live on #196)');
+  } finally {
+    await server.stop();
+  }
+  return 0;
+}

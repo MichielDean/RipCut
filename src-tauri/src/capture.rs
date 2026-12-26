@@ -158,23 +158,80 @@ impl TauriClip {
         }
     }
 }
+/// Divergence diagnostic (env: RIPCUT_CAPTURE_DEBUG=1, linux only): a
+/// fresh-connection subprocess read runs beside the in-process one for
+/// the first N polls and logs disagreement — evidence for the CI-runner
+/// deafness where the plugin path reads empty while a fresh reader sees
+/// content (#220).
+#[cfg(target_os = "linux")]
+fn diagnose(plugin: &Result<String, String>, fresh: &Option<String>) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static POLLS: AtomicU32 = AtomicU32::new(0);
+    if std::env::var_os("RIPCUT_CAPTURE_DEBUG").is_none() {
+        return;
+    }
+    let n = POLLS.fetch_add(1, Ordering::Relaxed);
+    if n >= 60 {
+        return;
+    }
+    match (plugin, fresh) {
+        (Ok(p), Some(f)) if f.trim() != p.trim() => {
+            log::warn!(
+                "capture diag #{n}: plugin=Ok({}B) fresh=Ok({}B) — DIVERGENT READERS",
+                p.len(),
+                f.len()
+            );
+        }
+        (Ok(p), None) => {
+            log::warn!("capture diag #{n}: plugin=Ok({}B) fresh=None", p.len());
+        }
+        (Err(e), Some(f)) => {
+            log::warn!("capture diag #{n}: plugin=Err({e}) fresh=Ok({}B)", f.len());
+        }
+        (Ok(p), Some(f)) => {
+            log::warn!(
+                "capture diag #{n}: plugin=Ok({}B) fresh=Ok({}B)",
+                p.len(),
+                f.len()
+            );
+        }
+        (Err(e), None) => {
+            log::warn!("capture diag #{n}: plugin=Err({e}) fresh=None");
+        }
+    }
+}
+
 impl ClipSource for TauriClip {
     #[cfg(target_os = "linux")]
     fn read_text_rescue(&mut self) -> Option<String> {
         // A fresh connection to the X selection: the same reader shape the
         // e2e drivers rely on (`xclip -o`) while the in-process backend is
         // answering "not available". DISPLAY travels the environment the
-        // app itself reads; a missing reader degrades to None quietly.
+        // app itself reads. Every non-reading outcome logs its facts (the
+        // rescue failing is as diagnostic as it landing).
         use std::process::Command;
-        let out = Command::new("/usr/bin/xclip")
+        let display = std::env::var("DISPLAY").unwrap_or_else(|_| "<unset>".into());
+        match Command::new("/usr/bin/xclip")
             .args(["-selection", "clipboard", "-out"])
-            .stderr(std::process::Stdio::null())
             .output()
-            .ok()?;
-        if out.status.success() && !out.stdout.is_empty() {
-            String::from_utf8(out.stdout).ok()
-        } else {
-            None
+        {
+            Ok(out) => {
+                if out.status.success() && !out.stdout.is_empty() {
+                    String::from_utf8(out.stdout).ok()
+                } else {
+                    log::warn!(
+                        "capture rescue read: status={} stdout={}B stderr={}B DISPLAY={display}",
+                        out.status,
+                        out.stdout.len(),
+                        out.stderr.len()
+                    );
+                    None
+                }
+            }
+            Err(e) => {
+                log::warn!("capture rescue read failed to spawn xclip: {e} DISPLAY={display}");
+                None
+            }
         }
     }
 
@@ -184,7 +241,13 @@ impl ClipSource for TauriClip {
     }
     fn read_text(&mut self) -> Result<String, String> {
         use tauri_plugin_clipboard_manager::ClipboardExt;
-        self.app.clipboard().read_text().map_err(|e| e.to_string())
+        let read = self.app.clipboard().read_text().map_err(|e| e.to_string());
+        #[cfg(target_os = "linux")]
+        {
+            let fresh = self.read_text_rescue();
+            diagnose(&read, &fresh);
+        }
+        read
     }
 
     fn read_html(&mut self) -> Option<String> {
