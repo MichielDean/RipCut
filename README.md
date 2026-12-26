@@ -142,6 +142,11 @@ Dictation settings:
 - **Keep dictation takes in clipboard history** — off by default (a take
   is a concealed write the capture poller skips); on, takes land in
   history like any paste.
+- **Save discarded dictation takes** — off by default: a cancelled or
+  failed take leaves no trace. On, those takes appear as flagged entries
+  in dictation history (Show Discarded), with their own audio kept 30
+  days for re-transcribe. Takes under one second are never saved,
+  either way; text is kept indefinitely and audio pruned after 30 days.
 
 ## Platform notes
 

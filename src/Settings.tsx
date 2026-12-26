@@ -35,13 +35,23 @@ const HOTKEY_ROWS: Array<
 ];
 
 const CHECK_ROWS: Array<
-  ["start_minimized" | "move_pasted_to_top" | "dictation_keep_in_history", string]
+  [
+    | "start_minimized"
+    | "move_pasted_to_top"
+    | "dictation_keep_in_history"
+    | "dictation_save_discarded",
+    string,
+  ]
 > = [
   ["start_minimized", "Start minimized (bezel hidden; tray icon only)"],
   ["move_pasted_to_top", "Move pasted item to top of history"],
   [
     "dictation_keep_in_history",
     "Keep dictation takes in clipboard history",
+  ],
+  [
+    "dictation_save_discarded",
+    "Save discarded dictation takes (applies from the next launch; takes under 1 second are never saved; audio is kept 30 days)",
   ],
 ];
 
@@ -119,6 +129,7 @@ export default function SettingsPage() {
     dictation_device: "",
     dictation_endpoint: "",
     dictation_keep_in_history: false,
+    dictation_save_discarded: false,
     exclusionsText: "",
   });
   const [status, setStatus] = useState("");
@@ -188,6 +199,7 @@ export default function SettingsPage() {
         dictation_endpoint: loaded.dictation_endpoint ?? "",
         dictation_device: loaded.dictation_device ?? "",
         dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
+        dictation_save_discarded: loaded.dictation_save_discarded ?? false,
         exclusionsText: exclusionsToText(exclusions ?? []),
       });
     } catch {
@@ -345,6 +357,7 @@ export default function SettingsPage() {
             dictation_endpoint: loaded.dictation_endpoint ?? "",
             dictation_device: loaded.dictation_device ?? "",
             dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
+            dictation_save_discarded: loaded.dictation_save_discarded ?? false,
             exclusionsText: d.exclusionsText,
             exclusions,
           })),
