@@ -121,6 +121,12 @@ pub struct Settings {
     /// concealed from clipboard-history managers and suppressed from the
     /// capture poller; when on, the write is plain and recorded.
     pub dictation_keep_in_history: bool,
+    /// Dictation saves discarded takes (the cancel gesture, failed or
+    /// empty captures) as flagged store entries the panel's Show
+    /// Discarded can surface (#199). Off by default — a discard is a
+    /// discard. The sub-second floor holds either way: a take under one
+    /// second is never persisted. Read at startup; applies next launch.
+    pub dictation_save_discarded: bool,
     /// The dictation server root, e.g. `http://192.168.1.20:11435`
     /// (decision #187: empty default — the app never calls anywhere
     /// unconfigured; a dictation trigger with this unset shows the
@@ -222,6 +228,7 @@ impl Default for Settings {
             start_minimized: true,
             move_pasted_to_top: true,
             dictation_keep_in_history: false,
+            dictation_save_discarded: false,
             dictation_endpoint: String::new(),
             dictation_device: String::new(),
             exclusions: crate::exclusions::default_rules(),
@@ -429,6 +436,10 @@ pub enum FieldPatch {
     DictationDevice(String),
     /// Whether dictation takes enter this app's clipboard history.
     DictationKeepInHistory(bool),
+    /// Whether discarded dictation takes (cancel gesture, failed or empty
+    /// captures) land as flagged store entries (#199). Plain boolean; the
+    /// sub-second floor is absolute either way.
+    DictationSaveDiscarded(bool),
     /// The settings window's remembered size. The window itself is the live
     /// consumer: the resize handler at the window applies settle values with
     /// a debounce, and the window's build restores from the cell. The
@@ -650,6 +661,9 @@ fn commit(updated: &mut Settings, patch: FieldPatch) -> Result<Option<EffectKind
         }
         FieldPatch::DictationKeepInHistory(value) => {
             updated.dictation_keep_in_history = value;
+        }
+        FieldPatch::DictationSaveDiscarded(value) => {
+            updated.dictation_save_discarded = value;
         }
         FieldPatch::Exclusions(exclusions) => {
             // Validate every content regex before saving so a typo in one
@@ -1146,6 +1160,7 @@ mod tests {
             ),
             (FieldPatch::DictationDevice("Blue Yeti".into()), true),
             (FieldPatch::DictationKeepInHistory(true), true),
+            (FieldPatch::DictationSaveDiscarded(true), true),
         ] {
             let result = apply(
                 &cell,
@@ -1455,6 +1470,7 @@ mod tests {
             start_minimized: true,
             move_pasted_to_top: true,
             dictation_keep_in_history: true,
+            dictation_save_discarded: true,
             dictation_endpoint: "http://192.168.1.20:11435".into(),
             dictation_device: "Blue Yeti".into(),
             exclusions: vec![ExclusionRule::scoped("secret-[0-9]+", Some("Vault"))],
