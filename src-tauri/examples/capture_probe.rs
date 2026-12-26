@@ -8,7 +8,7 @@ use ripcut_lib::dictation::capture::{Generation, Recording};
 fn main() {
     let gens = Generation::default();
     let start = std::time::Instant::now();
-    let recording = match Recording::start(&gens, None) {
+    let recording = match Recording::start(&gens, None, None) {
         Ok(r) => r,
         Err(e) => {
             println!("capture failed to start: {e}");

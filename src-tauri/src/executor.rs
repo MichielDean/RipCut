@@ -245,6 +245,19 @@ const DICTATION_AUTO_STOP: std::time::Duration = std::time::Duration::new(5 * 60
 
 fn perform_dictate_start(app: &AppHandle<tauri::Wry>) {
     let state = app.state::<crate::dictation::DictationState>();
+    // The endpoint resolves before the mic opens: the first-run state
+    // (empty settings URL, decision #187) shows the 'not configured' pill
+    // with the settings pointer, and the network is never touched.
+    match crate::dictation::resolve_endpoint(app) {
+        Ok(_) => {}
+        Err(unconfigured) => {
+            log::error!("dictation start blocked: {unconfigured}");
+            crate::pill::show_for_take(app);
+            emit_dictation(app, "error", Some(&unconfigured));
+            crate::pill::dismiss_on_stage(app, "error");
+            return;
+        }
+    }
     // The pill appears the moment a take begins (decision: visible only
     // during takes) — success or failure both deserve it.
     crate::pill::show_for_take(app);
@@ -268,7 +281,13 @@ fn perform_dictate_start(app: &AppHandle<tauri::Wry>) {
             );
         }
     });
-    match state.start_take(Some(sink)) {
+    // The remembered device comes from the live settings (empty = the
+    // system default); a vanished device errors into the same visible
+    // start-failure lane as a dead mic.
+    let device = app
+        .state::<crate::settings::SettingsCell>()
+        .with(|s| s.dictation_device());
+    match state.start_take(Some(sink), device) {
         Ok(token) => {
             emit_dictation(app, "recording", None);
             // The watchdog: one lightweight runtime task per take, not a
@@ -317,8 +336,18 @@ fn perform_dictate_stop(app: &AppHandle<tauri::Wry>) {
             }
             Err(e) => {
                 log::error!("dictation stop/transcribe failed: {e}");
-                emit_dictation(&handle, "error", Some(&e));
-                crate::pill::dismiss_on_stage(&handle, "error");
+                // The server-down state is its own visible stage: the
+                // bounded retry already ran its cooldown/backoff inside
+                // the transport, and the pill shows the server-not-
+                // responding state (no further auto-retries land behind
+                // the user's back).
+                let stage = if crate::dictation::transport::server_unavailable(&e) {
+                    "unavailable"
+                } else {
+                    "error"
+                };
+                emit_dictation(&handle, stage, Some(&e));
+                crate::pill::dismiss_on_stage(&handle, stage);
             }
         }
     });

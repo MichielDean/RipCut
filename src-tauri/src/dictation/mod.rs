@@ -24,8 +24,17 @@ use crate::dictation::transport::{DictationTransport, HttpTransport};
 use crate::dictation::wav::{PCM16_SAMPLE_RATE, encode_wav_pcm16};
 
 /// Env var holding the dictation server root for the dev trigger, e.g.
-/// `http://192.168.1.20:11435`. Replaced by settings in the settings slice.
+/// `http://192.168.1.20:11435`. The settings field is the product surface
+/// (empty default, decision #187); this env stays as the dev/e2e override
+/// and kicks in only while the settings URL is empty.
 pub const ENDPOINT_ENV: &str = "RIPCUT_DICTATION_ENDPOINT";
+
+/// The first-run state's message (decision #187): shown by the pill for a
+/// dictation trigger with nothing configured, and never followed by a
+/// network call.
+pub const UNCONFIGURED: &str =
+    "dictation is not configured — set the dictation server URL in RipCut settings";
+
 pub struct DictationState {
     generations: Generation,
     recording: std::sync::Mutex<Option<Recording>>,
@@ -68,33 +77,129 @@ impl DictationState {
     }
 }
 
-fn endpoint_from_env() -> Result<String, String> {
-    validate_endpoint(std::env::var(ENDPOINT_ENV).ok())
+/// Pure endpoint pick so the precedence is testable without touching the
+/// process environment: the settings URL wins whenever it is set; the env
+/// var (dev/e2e scripts) is the fallback; nothing configured is the
+/// first-run error that never reaches the network.
+fn pick_endpoint(settings_endpoint: &str, env: Option<String>) -> Result<String, String> {
+    let from_settings = settings_endpoint.trim();
+    if !from_settings.is_empty() {
+        return Ok(from_settings.to_string());
+    }
+    validate_endpoint(env)
+}
+
+/// The resolved endpoint for the running app: the settings field first,
+/// the env override second, the first-run error last.
+pub fn resolve_endpoint(app: &tauri::AppHandle) -> Result<String, String> {
+    let settings: tauri::State<crate::settings::SettingsCell> = app.state();
+    pick_endpoint(
+        &settings.with(|s| s.dictation_endpoint.to_string()),
+        std::env::var(ENDPOINT_ENV).ok(),
+    )
 }
 
 /// Pure endpoint check so configuration is testable without touching the
 /// process environment (env mutation is unsafe under edition 2024).
 fn validate_endpoint(value: Option<String>) -> Result<String, String> {
-    value.filter(|v| !v.trim().is_empty()).ok_or_else(|| {
-        format!(
-            "dictation endpoint not configured: set {ENDPOINT_ENV} (e.g. http://<server>:11435)"
-        )
-    })
+    value
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| UNCONFIGURED.to_string())
+}
+
+// ——— the settings-seam commands (slice #201) ———
+
+/// One input device as the picker consumes it. `name` is the cpal device
+/// name (empty for the system default, which the picker selects by
+/// default); `is_default` marks the host's default input.
+#[derive(serde::Serialize)]
+pub struct DeviceOption {
+    pub name: String,
+    pub is_default: bool,
+}
+
+/// The picker's list: every cpal input device plus the system default.
+#[tauri::command]
+pub fn dictation_list_devices() -> Vec<DeviceOption> {
+    capture::list_input_devices()
+        .into_iter()
+        .map(|device| DeviceOption {
+            name: device.name,
+            is_default: device.is_default,
+        })
+        .collect()
+}
+
+/// Pre-warms the capture route for `device` (None = system default): a
+/// short throwaway stream that opens the device and waits for its first
+/// buffer, so the next real take skips the cold-BT stall (#189). The
+/// selection path calls this on every change; a device that fails to warm
+/// reports the error and leaves the selection as-is.
+#[tauri::command]
+pub fn dictation_prewarm(device: Option<String>) -> Result<(), String> {
+    capture::prewarm_route(device.as_deref())
+}
+
+/// The test-connection seam behind the settings button: GET /health (STT
+/// state) and GET /models (the proxy's model list) against the endpoint
+/// the page hands over. Never fired for an empty URL — the frontend
+/// guards it and this command errors honestly if it ever arrives.
+#[derive(serde::Serialize)]
+pub struct TestConnection {
+    pub ok: bool,
+    pub ready: Option<bool>,
+    pub model: Option<String>,
+    pub models: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn dictation_test_connection(endpoint: String) -> Result<TestConnection, String> {
+    if endpoint.trim().is_empty() {
+        return Ok(TestConnection {
+            ok: false,
+            ready: None,
+            model: None,
+            models: Vec::new(),
+            error: Some(UNCONFIGURED.to_string()),
+        });
+    }
+    match transport::test_connection(&endpoint).await {
+        Ok(r) => Ok(TestConnection {
+            ok: true,
+            ready: r.health.ready,
+            model: r.health.model,
+            models: r.models,
+            error: None,
+        }),
+        Err(e) => Ok(TestConnection {
+            ok: false,
+            ready: None,
+            model: None,
+            models: Vec::new(),
+            error: Some(e.to_string()),
+        }),
+    }
 }
 
 impl DictationState {
-    /// Starts a microphone take. Any take already in progress is
+    /// Starts a microphone take on the chosen input device (`None`/empty
+    /// = system default). Any take already in progress is
     /// superseded: its generation token goes stale, its callbacks stop
     /// feeding, and its audio is dropped (generation-token start safety,
     /// spec #193). `sink`, when present, receives throttled RMS level
     /// samples for the pill's waveform.
-    pub fn start_take(&self, sink: Option<capture::LevelSink>) -> Result<u64, String> {
+    pub fn start_take(
+        &self,
+        sink: Option<capture::LevelSink>,
+        device: Option<String>,
+    ) -> Result<u64, String> {
         let mut live = self.recording.lock().expect("dictation state poisoned");
         // dropping the previous Recording stops its stream
         if live.take().is_some() {
             log::info!("dictation: superseding an in-progress take");
         }
-        let recording = Recording::start(&self.generations, sink)
+        let recording = Recording::start(&self.generations, sink, device.as_deref())
             .map_err(|e| format!("dictation capture failed to start: {e}"))?;
         let token = recording.generation_token;
         *live = Some(recording);
@@ -198,11 +303,14 @@ impl DictationState {
 
 /// Dev/invoke trigger #1: start capture. Invoke via the devtools console.
 #[tauri::command]
-pub fn dictate_start(state: State<'_, DictationState>) -> Result<(), String> {
+pub fn dictate_start(
+    app: tauri::AppHandle<tauri::Wry>,
+    state: State<'_, DictationState>,
+) -> Result<(), String> {
     // endpoint is validated up front so a misconfigured trigger fails at
     // start, before the user speaks
-    endpoint_from_env()?;
-    state.start_take(None).map(|_| ())
+    let _ = resolve_endpoint(&app)?;
+    state.start_take(None, None).map(|_| ())
 }
 
 /// Dev/invoke trigger #2: stop capture, upload, and deliver the polished
@@ -265,8 +373,11 @@ async fn finish_take_and_deliver(
     }
 }
 
-fn prepare_transport() -> Result<HttpTransport, String> {
-    let endpoint = endpoint_from_env()?;
+/// The transport is built per take from the live settings (settings URL
+/// first, env fallback): a settings change applies on the very next take
+/// without a restart.
+fn prepare_transport(app: &tauri::AppHandle<tauri::Wry>) -> Result<HttpTransport, String> {
+    let endpoint = resolve_endpoint(app)?;
     HttpTransport::new(&endpoint).map_err(|e| e.to_string())
 }
 
@@ -282,7 +393,7 @@ pub async fn stop_take_and_deliver(
     app: &tauri::AppHandle<tauri::Wry>,
     state: &DictationState,
 ) -> Result<Option<String>, String> {
-    let transport = prepare_transport()?;
+    let transport = prepare_transport(app)?;
     let text = state.stop_take(&transport).await?;
     finish_take_and_deliver(app, state, text).await
 }
@@ -291,7 +402,7 @@ pub async fn release_take_and_deliver(
     app: &tauri::AppHandle<tauri::Wry>,
     state: &DictationState,
 ) -> Result<Option<String>, String> {
-    let transport = prepare_transport()?;
+    let transport = prepare_transport(app)?;
     let text = state.stop_take_if_any(&transport).await?;
     finish_take_and_deliver(app, state, text).await
 }
@@ -301,7 +412,7 @@ pub async fn auto_stop_take_and_deliver(
     state: &DictationState,
     token: u64,
 ) -> Result<Option<String>, String> {
-    let transport = prepare_transport()?;
+    let transport = prepare_transport(app)?;
     let text = state.stop_take_if_token(&transport, token).await?;
     finish_take_and_deliver(app, state, text).await
 }
@@ -363,7 +474,7 @@ pub fn run_dev_wav(
     wav_path: &std::path::Path,
     delay_ms: u64,
 ) -> Result<(), String> {
-    let endpoint = match endpoint_from_env() {
+    let endpoint = match resolve_endpoint(app) {
         Ok(endpoint) => endpoint,
         Err(e) => {
             log::error!("dev dictate: {e}");
@@ -430,10 +541,7 @@ mod tests {
 
     #[test]
     fn endpoint_requires_configuration() {
-        assert_eq!(
-            validate_endpoint(None).unwrap_err(),
-            "dictation endpoint not configured: set RIPCUT_DICTATION_ENDPOINT (e.g. http://<server>:11435)"
-        );
+        assert_eq!(validate_endpoint(None).unwrap_err(), UNCONFIGURED);
         assert_eq!(
             validate_endpoint(Some("   ".to_string())).unwrap_err(),
             validate_endpoint(None).unwrap_err()
@@ -442,6 +550,24 @@ mod tests {
             validate_endpoint(Some("http://127.0.0.1:11435".into())).unwrap(),
             "http://127.0.0.1:11435"
         );
+    }
+
+    #[test]
+    fn settings_endpoint_wins_over_env() {
+        // the product surface beats the dev override: a set settings URL
+        // is the resolved endpoint even with the env var present
+        assert_eq!(
+            pick_endpoint(" http://settings:11435 ", Some("http://env:1".into()),).unwrap(),
+            "http://settings:11435"
+        );
+        // empty settings fall through to the env override (dev/e2e scripts)
+        assert_eq!(
+            pick_endpoint("", Some("http://env:11435".into())).unwrap(),
+            "http://env:11435"
+        );
+        // nothing anywhere is the first-run state, and its message points
+        // at the settings surface, never at a network call
+        assert_eq!(pick_endpoint("", None).unwrap_err(), UNCONFIGURED);
     }
 
     #[tokio::test]
@@ -459,7 +585,7 @@ mod tests {
         let state = DictationState::default();
         assert!(!state.is_recording());
         // without a device the start fails cleanly rather than hanging
-        let _ = state.start_take(None);
+        let _ = state.start_take(None, None);
         // recording state depends on device availability; the invariant is
         // stop always balances start
         let _ = state.recording.lock().unwrap().take();

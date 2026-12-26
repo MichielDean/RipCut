@@ -101,6 +101,15 @@ describe("the pill view", () => {
     expect(screen.getByTestId("pill-error").title).toContain("endpoint not configured");
   });
 
+  it("renders the server-unavailable state as its own visible stage", async () => {
+    await renderPill();
+    emitState("unavailable", "dictation server not responding");
+    const body = screen.getByTestId("pill-unavailable");
+    expect(body.title).toContain("not responding");
+    // the message renders, so the cooldown face carries the cause
+    expect(body.textContent).toContain("not responding");
+  });
+
   it("discarded and cancelled keep the idle render (the window hides next)", async () => {
     await renderPill();
     emitState("cancelled");

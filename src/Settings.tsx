@@ -29,9 +29,15 @@ const HOTKEY_ROWS: Array<[string, "hotkey" | "hotkey_prev" | "hotkey_next" | "ho
   ["Dictation hotkey", "hotkey_dictate"],
 ];
 
-const CHECK_ROWS: Array<["start_minimized" | "move_pasted_to_top", string]> = [
+const CHECK_ROWS: Array<
+  ["start_minimized" | "move_pasted_to_top" | "dictation_keep_in_history", string]
+> = [
   ["start_minimized", "Start minimized (bezel hidden; tray icon only)"],
   ["move_pasted_to_top", "Move pasted item to top of history"],
+  [
+    "dictation_keep_in_history",
+    "Keep dictation takes in clipboard history",
+  ],
 ];
 
 // How the dictation hotkey nests: hold-to-talk (press to talk, release to
@@ -41,6 +47,21 @@ const DICTATION_MODE_OPTIONS: Array<[string, string]> = [
   ["hold", "Hold: press to talk, release to send"],
   ["toggle", "Toggle: each press flips"],
 ];
+
+// The shape dictation_list_devices answers (Rust DeviceOption).
+export interface DeviceOption {
+  name: string;
+  is_default: boolean;
+}
+
+// The shape dictation_test_connection answers (Rust TestConnection).
+export interface TestConnectionResult {
+  ok: boolean;
+  ready: boolean | null;
+  model: string | null;
+  models: string[];
+  error: string | null;
+}
 
 // One exclusion rule per editor line: `regex | process` (the process part
 // optional). Empty patterns with a process scope exclude every capture
@@ -89,9 +110,20 @@ export default function SettingsPage() {
     move_pasted_to_top: true,
     cancel_key: "escape",
     dictation_trigger_mode: "hold",
+    dictation_device: "",
+    dictation_endpoint: "",
+    dictation_keep_in_history: false,
     exclusionsText: "",
   });
   const [status, setStatus] = useState("");
+  // Dictation device picker state: the cpal list loads once per page visit
+  // and the select commits straight through the settings pipeline.
+  const [devices, setDevices] = useState<DeviceOption[]>([]);
+  const [devicesError, setDevicesError] = useState("");
+  // Test-connection state: a one-shot probe per click, never on change.
+  const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
+  const [testInFlight, runTest] = useSingleFlight();
+  const [prewarmInFlight, runPrewarm] = useSingleFlight();
   const [updateStatus, setUpdateStatus] = useState("");
   // Launch-at-login is an OS-level registration, not a settings.json field:
   // it loads from and writes to the OS directly (applies immediately, no
@@ -134,16 +166,30 @@ export default function SettingsPage() {
     return () => document.body.classList.remove("settings-open");
   }, []);
 
+  const loadDefaults = async () => {
+    try {
+      const { exclusions, ...loaded } = await invoke<SettingsSnapshot>(
+        commands.getSettings,
+      );
+      historyCommitted.current = loaded.history_limit;
+      setDraft({
+        ...loaded,
+        // older persisted settings (or an older Rust build in a test
+        // stub) may predate the dictation fields; the controls need
+        // shapes, not undefineds
+        dictation_endpoint: loaded.dictation_endpoint ?? "",
+        dictation_device: loaded.dictation_device ?? "",
+        dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
+        exclusionsText: exclusionsToText(exclusions ?? []),
+      });
+    } catch {
+      setStatus("failed to load settings");
+    }
+  };
+
   useEffect(() => {
-    invoke<SettingsSnapshot>(commands.getSettings)
-      .then(({ exclusions, ...loaded }) => {
-        historyCommitted.current = loaded.history_limit;
-        setDraft({
-          ...loaded,
-          exclusionsText: exclusionsToText(exclusions ?? []),
-        });
-      })
-      .catch(() => setStatus("failed to load settings"));
+    void loadDefaults();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -158,6 +204,48 @@ export default function SettingsPage() {
           .catch(() => setAutostart(null)),
       );
   }, []);
+
+  useEffect(() => {
+    // The device list: a read-only enumeration, so one honest error state
+    // (instead of an empty select that reads as "no mics exist").
+    invoke<DeviceOption[]>(commands.dictationListDevices)
+      .then((list) => setDevices(Array.isArray(list) ? list : []))
+      .catch(() => setDevicesError("microphone list unavailable"));
+  }, []);
+
+  const changeDevice = (name: string) => {
+    setDraft((d) => ({ ...d, dictation_device: name }));
+    void applyField("dictation_device", name);
+    // selection pre-warms the capture route (#189/#191): the device
+    // opens and delivers its first buffer before the next take
+    void runPrewarm(async () => {
+      try {
+        await invoke(commands.dictationPrewarm, { device: name || null });
+      } catch (error) {
+        setStatus(`microphone pre-warm failed: ${String(error)}`);
+      }
+    });
+  };
+
+  const testConnection = () =>
+    runTest(async () => {
+      setTestResult(null);
+      try {
+        setTestResult(
+          await invoke<TestConnectionResult>(commands.dictationTest, {
+            endpoint: draft.dictation_endpoint.trim(),
+          }),
+        );
+      } catch (error) {
+        setTestResult({
+          ok: false,
+          ready: null,
+          model: null,
+          models: [],
+          error: String(error),
+        });
+      }
+    });
 
   const toggleAutostart = (enabled: boolean) =>
     runAutostart(async () => {
@@ -232,10 +320,16 @@ export default function SettingsPage() {
       setStatus("");
     } catch (error) {
       setStatus(String(error));
+      // the backend never went live — hold the last-applied truth (the
+      // same normalization the load path uses) and keep the exclusions
+      // text the user was editing
       invoke<SettingsSnapshot>(commands.getSettings)
         .then(({ exclusions, ...loaded }) =>
           setDraft((d) => ({
             ...loaded,
+            dictation_endpoint: loaded.dictation_endpoint ?? "",
+            dictation_device: loaded.dictation_device ?? "",
+            dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
             exclusionsText: d.exclusionsText,
             exclusions,
           })),
@@ -322,6 +416,70 @@ export default function SettingsPage() {
             </option>
           ))}
         </select>
+      </label>
+
+      <label>
+        Dictation server URL{" "}
+        <span className="hint">(empty until configured; e.g. http://192.168.1.20:11435)</span>
+        <input
+          type="text"
+          placeholder="http://<server>:11435"
+          spellCheck={false}
+          value={draft.dictation_endpoint}
+          onChange={(e) =>
+            setDraft((d) => ({ ...d, dictation_endpoint: e.target.value }))
+          }
+          onBlur={(e) =>
+            void applyField("dictation_endpoint", e.target.value.trim())
+          }
+        />
+      </label>
+
+      <div className="actions-row">
+        <button
+          disabled={draft.dictation_endpoint.trim() === "" || testInFlight}
+          onClick={testConnection}
+        >
+          Test dictation connection
+        </button>
+        {testResult && (
+          <span className="hint" data-testid="dictation-test-result">
+            {testResult.ok
+              ? `Connected — ${
+                  testResult.ready === true ? "ready" : "not ready"
+                }${testResult.model ? `, model ${testResult.model}` : ""}${
+                  (testResult.models ?? []).length > 0
+                    ? `; models: ${testResult.models.join(", ")}`
+                    : ""
+                }`
+              : `Connection failed: ${testResult.error}`}
+          </span>
+        )}
+        {testResult === null && draft.dictation_endpoint.trim() === "" && (
+          <span className="hint">
+            Set the URL, then run the test — nothing calls the network while
+            it is empty.
+          </span>
+        )}
+      </div>
+
+      <label>
+        Microphone{" "}
+        <span className="hint">(selecting pre-warms the route; empty = system default)</span>
+        <select
+          value={draft.dictation_device}
+          disabled={devices.length === 0 || prewarmInFlight}
+          onChange={(e) => changeDevice(e.target.value)}
+        >
+          <option value="">System default</option>
+          {devices.map((device) => (
+            <option key={device.name} value={device.name}>
+              {device.name}
+              {device.is_default ? " (default)" : ""}
+            </option>
+          ))}
+        </select>
+        {devicesError && <span className="hint">{devicesError}</span>}
       </label>
 
       {CHECK_ROWS.map(([field, label]) => (

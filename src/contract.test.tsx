@@ -63,6 +63,9 @@ function sampleSettings() {
     cancel_key: "escape",
     start_minimized: false,
     move_pasted_to_top: true,
+    dictation_endpoint: "",
+    dictation_device: "",
+    dictation_keep_in_history: false,
   };
 }
 
@@ -75,6 +78,8 @@ function stubBackend() {
       return Promise.resolve({ trusted: true, translocated: false, in_applications: true });
     if (cmd === "update_settings") return Promise.resolve(sampleSettings());
     if (cmd === "check_update") return Promise.resolve("1.2.3");
+    if (cmd === "dictation_list_devices")
+      return Promise.resolve([{ name: "Mic", is_default: false }]);
     return Promise.resolve(undefined);
   });
 }
@@ -106,7 +111,18 @@ async function exerciseAllInvokes() {
   );
   fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "300" } });
   fireEvent.blur(screen.getByRole("spinbutton"));
-  fireEvent.blur(screen.getByRole("textbox"));
+  // the dictation endpoint commits its trimmed text on blur
+  fireEvent.change(screen.getByPlaceholderText("http://<server>:11435"), {
+    target: { value: " http://stub:11435 " },
+  });
+  fireEvent.blur(screen.getByPlaceholderText("http://<server>:11435"));
+  // the device picker commits through the same pipeline (and pre-warms)
+  await userEvent.selectOptions(
+    screen.getByLabelText(/Microphone/i),
+    screen.getByRole("option", { name: "Mic" }),
+  );
+  // the exclusions textarea commits on blur (its field tag round-trips)
+  fireEvent.blur(screen.getByLabelText(/Exclusion rules/i));
   await userEvent.click(screen.getByText("Check for updates"));
 
   cleanup();
@@ -124,6 +140,7 @@ const MUST_INVOKE = [
   "resume_global_hotkeys",
   "check_update",
   "install_update",
+  "dictation_list_devices",
 ];
 
 describe("rust↔frontend contract", () => {

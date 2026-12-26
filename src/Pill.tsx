@@ -27,6 +27,7 @@ export type PillStage =
   | "delivered"
   | "discarded"
   | "cancelled"
+  | "unavailable"
   | "error";
 
 interface DictationStatePayload {
@@ -211,12 +212,15 @@ export default function Pill() {
     );
   }
 
-  if (stage === "error") {
+  if (stage === "error" || stage === "unavailable") {
     return (
       <div
-        className="pill-body pill-error"
-        data-testid="pill-error"
-        title={error ?? "dictation error"}
+        className={`pill-body pill-error ${stage === "unavailable" ? "pill-unavailable" : ""}`}
+        data-testid={stage === "unavailable" ? "pill-unavailable" : "pill-error"}
+        title={
+          error ??
+          (stage === "unavailable" ? "dictation server not responding" : "dictation error")
+        }
         onClick={bodyClick}
       >
         <button
@@ -229,7 +233,11 @@ export default function Pill() {
           ✕
         </button>
         <span className="pill-error-text">
-          {(error ?? "dictation error").slice(0, 60)}
+          {(error ??
+            (stage === "unavailable"
+              ? "dictation server not responding"
+              : "dictation error")
+          ).slice(0, 60)}
         </span>
       </div>
     );
