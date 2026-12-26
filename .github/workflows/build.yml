@@ -181,3 +181,6 @@ jobs:
           name: bundles-${{ inputs.name }}
           path: stage/
           if-no-files-found: error
+          # promote.yml consumes these after a separate approval gate, which
+          # can be dispatched days later; 90 days is the maximum retention
+          retention-days: 90

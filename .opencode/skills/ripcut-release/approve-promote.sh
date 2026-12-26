@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Approve (or inspect) the promote approval gate of a release pipeline run,
-# then verify the release published and the live update feed reflects it.
+# Approve (or inspect) the promote approval gate of a promote run, then
+# verify the release published and the live update feed reflects it.
 # Usage: approve-promote.sh <run-id> [--check-only] [--repository <owner/name>]
 # Approving publishes the release; a published release is permanent
 # (updater tags are immutable), so run with --check-only first when unsure.
