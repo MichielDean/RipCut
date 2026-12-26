@@ -59,6 +59,10 @@ export async function runLinux(ctx) {
   // env line up (the endpoint is the app's spawn-inherited fact)
   const { pillBeats } = await import('../../pill-beats.mjs');
   await pillBeats(ctx);
+  // the dev-wav dictation legs (issue #216): deliver → slot → concealed
+  // write → suppression, then the registered-chord cancel/silence legs
+  const { dictationBeats } = await import('../../dictation-beats.mjs');
+  await dictationBeats(ctx);
   os.copyTapLog();
   return 0;
 }

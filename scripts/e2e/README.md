@@ -46,6 +46,25 @@ verified them live 9/9 — see #197 comment 8061988029):
 | pill-click-stop | `stage=stopping` receipt through `dictate_pill_stop` (the hotkey's release path) |
 | pill-drag-persist | the pill window's rect moves and `pill-geometry.json` is written |
 
+Dictation dev-wav beats (`scripts/e2e/dictation-beats.mjs`) run right
+after the pill beats on all three OSes — they replace the two dedicated
+`dictation-e2e-<os>` drivers (one harness, no drift; #216). The app's
+own dev trigger (`--dictate-dev <wav> --dictate-delay <ms>`, no mic
+needed) rides one take through the real chain: transport upload →
+last-dictation slot → dictation paste plan (concealed clipboard write)
+→ paste into the focused mirror target, with the harness stub server
+answering the deterministic transcript:
+
+| dev-wav beat | assertion source |
+|---|---|
+| dictate-hotkey-register | the `global shortcuts registered` line names the registered dictate chord |
+| dictation-deliver | the transcript lands in the focused mirror target within the delay window |
+| dictation-slot | `dictations.json` head = the delivered transcript (id + created_ms present) |
+| dictation-conceal | the pasteboard carries the history-exclusion markers on the write (windows registered formats via `clipmarkers`; mac `org.nspasteboard.ConcealedType` via JXA; linux has no pasteboard privacy formats and skips) |
+| dictation-suppressed | `stores.json` history holds 0 copies of the take (the capture poller skips a marker-carrying write) |
+| dictate-esc-cancel / dictate-silent-hold | the registered chord drives a live take: `dictation take cancelled (discard gesture)` / `dictation take discarded` receipts, nothing pasted — mic-dependent legs that skip honestly on mic-less hosts (the pill pattern; live-chord runs on capture-capable hosts) |
+| dictation-auto-stop | the 5-minute watchdog + token-atomic stop, recorded live on #196 (a real 5-minute hold is out of run budget per leg) |
+
 CI runs one driver per runner (`pipeline.yml` job `e2e`, matrix
 ubuntu/windows/macos; windows and linux each run their complete chain,
 macos the core gate by default) — all three now run the shared node
@@ -166,9 +185,12 @@ cold-starts in about a second.
 
 Single tier: every OS runs the complete chain — no core/full split. On
 macOS the chord opens/closes via the registered hotkey (cgevent CGEvents)
-while the bezel keys travel through System Events (the accessibility
-channel the app's own paste delivery uses, which runner taps do see),
-so the CI gate's scenarios are identical across all three OSes.
+while the bezel's walk/step, search-toggle and query keystrokes ride the
+app's own `e2e-bezel-key` file sentinel (the identical `bezel_key` router
+core, receipt-verified in the app log) — System Events delivers those keys
+seconds late or never on CI runners, so the scenarios verify app-side state
+instead of trusting injection. The CI gate's scenarios are identical across
+all three OSes.
 ## macOS platform fact (proven, December 2026)
 
 CGEventTaps at every location (HID included) receive no synthetic events

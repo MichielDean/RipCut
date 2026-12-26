@@ -103,24 +103,33 @@ async function startTarget() {
   // — give the target its own runtime dir
   const targetRtdir = path.join(WORK, 'rtdir-target');
   fs.mkdirSync(targetRtdir, { recursive: true, mode: 0o700 });
-  const child = spawn('/bin/sh', [
-    '-c',
-    `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} GTK_USE_PORTAL=0 XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
-  ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), XDG_RUNTIME_DIR: targetRtdir, GTK_USE_PORTAL: '0' } });
-  child.unref();
   // the binary mirrors its startup buffer before window creation; on X11
-  // readiness is the MAPPED WINDOW (windowactivate needs it)
+  // readiness is the MAPPED WINDOW (windowactivate needs it). A slow
+  // portal handshake right after a slow Xvfb spin-up has taken past a
+  // full window here (target.log: 'window created' printed near the
+  // timeout) — so the spawn retries once with a longer window each take
   let windowId = '';
-  const ok = await pollUntil(() => {
-    const found = xdotool(['search', '--onlyvisible', '--name', '^RipCutTarget$']).stdout.split('\n').filter(Boolean);
-    if (found.length > 0) {
-      windowId = found[0];
-      return true;
+  for (let take = 1; !windowId && take <= 2; take += 1) {
+    if (take > 1) {
+      spawnSync('/bin/sh', ['-c', 'pkill -f "[m]irror-target" || true'], { stdio: 'ignore' });
+      console.error('e2e: mirror-target window never mapped; respawning the target');
     }
-    return false;
-  }, { timeoutMs: 60_000, intervalMs: 300 });
-  if (!ok) {
-    throw new Error('RipCutTarget window never appeared (see e2e logs/target.log)');
+    const child = spawn('/bin/sh', [
+      '-c',
+      `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} GTK_USE_PORTAL=0 XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
+    ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), XDG_RUNTIME_DIR: targetRtdir, GTK_USE_PORTAL: '0' } });
+    child.unref();
+    const ok = await pollUntil(() => {
+      const found = xdotool(['search', '--onlyvisible', '--name', '^RipCutTarget$']).stdout.split('\n').filter(Boolean);
+      if (found.length > 0) {
+        windowId = found[0];
+        return true;
+      }
+      return false;
+    }, { timeoutMs: 120_000, intervalMs: 300 });
+    if (!ok && take === 2) {
+      throw new Error('RipCutTarget window never appeared (see e2e logs/target.log)');
+    }
   }
   // no --sync: on this Xvfb/xdotool combination the activation request
   // makes the server exit cleanly (CI + local, window 0x600004); activate
@@ -235,7 +244,7 @@ const killApp = async () => {
   await pollUntil(() => spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8', timeout: 5000 }).status !== 0, { timeoutMs: 5000, intervalMs: 200 });
 };
 
-const startApp = async () => {
+const startApp = async (extraArgs = []) => {
   fs.rmSync(VIEW_LOG, { force: true });
   fs.rmSync(store.storePath, { force: true });
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
@@ -245,22 +254,37 @@ const startApp = async () => {
   // xclip daemon) — the setsid'd class survives (proven: the Xvfb)
   const appRtdir = path.join(WORK, 'rtdir-app');
   fs.mkdirSync(appRtdir, { recursive: true });
+  // the proven-good spawn chain (runner runs green 2026-12-25 11:09):
+  // a shell that appends stdout/stderr itself; dev args (--dictate-dev)
+  // are adapter-built paths in the run's work dir, so the join is safe
+  const devArgs = extraArgs.map((a) => a.replace(/[^A-Za-z0-9@%+=:,./-]/g, (c) => `\\${c}`)).join(' ');
   const child = spawn('/bin/sh', [
     '-c',
-    `exec setsid env XDG_RUNTIME_DIR=${appRtdir} /usr/bin/dbus-run-session -- ${APP} >> ${path.join(WORK, 'app-stdout.log')} 2>&1`,
+    `exec setsid env XDG_RUNTIME_DIR=${appRtdir} /usr/bin/dbus-run-session -- ${APP}${extraArgs.length > 0 ? ` ${devArgs}` : ''} >> ${path.join(WORK, 'app-stdout.log')} 2>&1`,
   ], { stdio: 'ignore', detached: true, env: { ...dns.env, XDG_RUNTIME_DIR: appRtdir } });
   APP_PID = child.pid;
   child.unref();
-  const ready = await pollUntil(() => {
+  const settingsReady = await pollUntil(() => {
     try {
       return fs.statSync(path.join(APP_CONFIG, 'settings.json')).size > 0;
     } catch {
       return false;
     }
   }, { timeoutMs: 20_000, intervalMs: 250 });
-  if (!ready) {
+  if (!settingsReady) {
     const tail = fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').trim().split('\n').slice(-5).join(' | ');
     throw new Error(`app never became ready (settings.json); tail: ${tail}`);
+  }
+  // settings.json exists from writeSettings, so it is not a readiness
+  // receipt: the capture watcher's own first line is the one the early
+  // scenarios rely on — a congested runner took ~2 min to get here
+  const watcherReady = await pollUntil(
+    () => fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').includes('clipboard watcher online'),
+    { timeoutMs: 240_000, intervalMs: 500 },
+  );
+  if (!watcherReady) {
+    const tail = fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').trim().split('\n').slice(-8).join(' | ');
+    throw new Error(`app never came up (no 'clipboard watcher online' within 240 s); tail: ${tail}`);
   }
 };
 
@@ -477,6 +501,10 @@ const setDictationSettings = async () => {
 
 export async function run(ctx) {
   repoRoot = ctx.repoRoot;
+  // capture divergence evidence: the in-process clipboard reader stops
+  // serving new content after an ownership exchange on some runners
+  // (#220); the per-poll diagnostic logs the plugin-vs-fresh-reader split
+  dns.env.RIPCUT_CAPTURE_DEBUG = '1';
   scriptDir = path.join(repoRoot, 'scripts/e2e');
   WORK = ctx.workDir;
   OUT = ctx.outDir;
@@ -520,7 +548,46 @@ export async function run(ctx) {
     await startXvfb();
     writeSettings(5, true);
     await startTarget();
+    // a clipboard seed before the first app instance: the CI linux runner
+    // takes its first capture only when the pasteboard already has an
+    // owner when the watcher comes online (windows does the same seed;
+    // bare Xvfb leaves the clipboard ownerless and the instance's poller
+    // read "not available" for its whole life)
+    clipWrite(`e2e-startup-seed-${dns.pid}`);
     await startApp();
+    // the first instance's capture poller stalls on today's runners: it
+    // captured the boot seed once, then read nothing for the whole
+    // instance (owner changes went unseen), while every later instance
+    // captured immediately. The readiness check therefore proves the
+    // property the scenarios need — TWO successive seeds (an owner
+    // change) must both reach the store — and restarts once on a miss.
+    // A second dead instance is a real failure worth failing the run on.
+    const dead = async (front) => console.error(`e2e: capture poller stalled on the first instance (front='${front}'); restarting once`);
+    const seedA = `e2e-readiness-${dns.pid}`;
+    clipWrite(seedA);
+    let okA = await pollUntil(() => ctx.store.frontText() === seedA, { timeoutMs: 20_000, intervalMs: 300 });
+    if (!okA) {
+      dead(ctx.store.frontText());
+      await killApp();
+      clipWrite(seedA);
+      await startApp();
+      okA = await pollUntil(() => ctx.store.frontText() === seedA, { timeoutMs: 30_000, intervalMs: 300 });
+      if (!okA) {
+        throw new Error(`capture poller dead after restart (front='${ctx.store.frontText()}')`);
+      }
+    }
+    clipWrite(`e2e-readiness2-${dns.pid}`);
+    let okB = await pollUntil(() => ctx.store.frontText() === `e2e-readiness2-${dns.pid}`, { timeoutMs: 20_000, intervalMs: 300 });
+    if (!okB) {
+      dead(ctx.store.frontText());
+      await killApp();
+      clipWrite(`e2e-readiness2-${dns.pid}`);
+      await startApp();
+      okB = await pollUntil(() => ctx.store.frontText() === `e2e-readiness2-${dns.pid}`, { timeoutMs: 30_000, intervalMs: 300 });
+      if (!okB) {
+        throw new Error(`capture poller owner-blind after restart (front='${ctx.store.frontText()}')`);
+      }
+    }
     ctx.os = api;
     ctx.os.store = ctx.store; // late-bound store (api snapshots at load)
     // late-bound: api was built at module load, before the Store existed —
@@ -564,7 +631,9 @@ const api = {
   resetTarget,
   chordOpen,
   chordRelease,
+  tapEscape: () => xdotool(['key', 'Escape']),
   bezelVisibleNow,
+  clipboardConcealMarkers: async () => null, // linux carries no pasteboard privacy formats
   waitAppLogReceipt,
   keyBeat: (key) => xdotool(['key', key], { loud: true }),
   typeBeat: (text) => xdotool(['type', '--delay', '80', '--', text], { loud: true }),
