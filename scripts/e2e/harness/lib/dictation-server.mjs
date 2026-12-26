@@ -12,7 +12,22 @@ export async function startDictationServer({ transcript } = {}) {
     transcript: transcript ?? 'e2e dictated transcript from the stub server',
     requests: 0,
     lastBody: null,
+    lastUrl: null,
     healths: 0,
+  };
+
+  // the multipart `context` field a dictation upload carried (#230: the
+  // client attaches where-spoken context; the T10 dev-wav beat asserts it
+  // rides the wire). reqwest puts part headers (Content-Disposition with
+  // `name="context"`) before the value, so scan from that name marker to
+  // the header/body blank line. null when the field was honestly absent.
+  const contextOf = (body) => {
+    const at = (body || '').indexOf('name="context"');
+    if (at < 0) return null;
+    const after = body.slice(at);
+    const blank = after.indexOf('\r\n\r\n');
+    if (blank < 0) return null;
+    return after.slice(blank + 4, after.indexOf('\r\n--', blank));
   };
   const server = http.createServer((req, res) => {
     let body = '';
@@ -20,7 +35,12 @@ export async function startDictationServer({ transcript } = {}) {
       body += chunk;
     });
     req.on('end', () => {
-      state.lastBody = body;
+      // only the transcription POST rides on lastBody: /health polls (the
+      // gate pings readiness) must never clobber the wire assert state
+      if (req.url === '/audio/transcriptions' || req.url.includes('/audio/transcriptions')) {
+        state.lastBody = body;
+        state.lastUrl = req.url;
+      }
       if (req.url === '/health') {
         state.healths += 1;
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -54,6 +74,7 @@ export async function startDictationServer({ transcript } = {}) {
     requestCount: () => state.requests,
     healthCount: () => state.healths,
     lastBody: () => state.lastBody,
+    contextField: () => contextOf(state.lastBody),
     stop: () => new Promise((resolve) => server.close(resolve)),
   };
 }
