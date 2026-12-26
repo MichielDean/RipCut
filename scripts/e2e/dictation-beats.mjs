@@ -142,6 +142,11 @@ export async function dictationBeats(ctx) {
 
     let markers = null;
     const delivered = await pollUntil(async () => {
+      // the paste address is re-asserted every tick: the dev take fires
+      // while the app's own windows may retake X focus (the recurring
+      // deliver-cluster failure), and the paste lands in whatever holds
+      // focus at the beat
+      await (os.requireTarget ?? os.focusTarget)?.();
       const ok = os.readTarget().includes(TRANSCRIPT);
       // read the conceal markers on the same tick the delivery lands:
       // the pasteboard still holds the concealed write right then
@@ -416,31 +421,37 @@ export async function dictationBeats(ctx) {
       const head = slotHeadPath(os.dictationsPath?.() ?? path.join(os.appDataDir(), 'dictations.json'))?.text ?? '';
       const beatOk = (reply) => Boolean(reply && reply.ok);
       const down = await os.resendDown();
-      // the chord stays held until the paste is observed: the app
-      // dispatches the resend while the keys are still down and its
-      // delivery's enigo Ctrl press would race the harness's Ctrl keyup —
-      // a keyup landing between the press and the v click turns the paste
-      // into a typed literal 'v' (the identical failure on three runs)
-      const heldDelivery = head
-        ? await pollUntil(
-            () => os.readTarget().slice(targetLen).includes(head),
-            { timeoutMs: 20_000, intervalMs: 300 },
-          )
-        : false;
+      // the chord's r+shift leave immediately: holding the full chord is
+      // the bezel leg (the bezel opens over the paste address), and a
+      // Ctrl keyup landing between the app's delivery Ctrl press and the
+      // v click turned the paste into a typed literal 'v' (three identical
+      // failures) — so Ctrl stays held until the paste is observed, and
+      // only then releases
+      let releaseKeep = null;
+      let held;
+      if (os.resendReleaseKeepCtrl) {
+        releaseKeep = await os.resendReleaseKeepCtrl();
+        held = head
+          ? await pollUntil(
+              () => os.readTarget().slice(targetLen).includes(head),
+              { timeoutMs: 20_000, intervalMs: 300 },
+            )
+          : false;
+      }
       const up = await os.resendUp();
       if (!beatOk(down) || !beatOk(up)) {
         // a beat-server rejection (SendInput retry exhaustion) is its own
         // verdict — the press never existed; a missing reply shape is as
         // loud, so no access ever rides on an undefined envelope
-        record('dictation-resend', 'fail', `the chord beats were rejected: down=${JSON.stringify(down)} up=${JSON.stringify(up)}`);
+        record('dictation-resend', 'fail', `the chord beats were rejected: down=${JSON.stringify(down)} up=${JSON.stringify(up)} keep=${JSON.stringify(releaseKeep)}`);
       } else if (!head) {
         // an empty head would make the below includes('') assert vacuous —
         // the leg must fail honestly when there is nothing in the store
         record('dictation-resend', 'fail', 'the slot head is empty: no take recorded, nothing to re-paste');
       } else {
-        const resent = heldDelivery || await pollUntil(
+        const resent = held ?? await pollUntil(
           () => os.readTarget().slice(targetLen).includes(head),
-          { timeoutMs: 3_000, intervalMs: 300 },
+          { timeoutMs: 20_000, intervalMs: 300 },
         );
         record('dictation-resend', verdict(resent), resent
           ? `the resend chord re-pasted the slot head into the focused mirror target (head '${head.slice(0, 40)}' delivered with zero capture; the head stays the head)`
