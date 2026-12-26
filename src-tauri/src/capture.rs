@@ -207,17 +207,31 @@ impl ClipSource for TauriClip {
         // A fresh connection to the X selection: the same reader shape the
         // e2e drivers rely on (`xclip -o`) while the in-process backend is
         // answering "not available". DISPLAY travels the environment the
-        // app itself reads; a missing reader degrades to None quietly.
+        // app itself reads. Every non-reading outcome logs its facts (the
+        // rescue failing is as diagnostic as it landing).
         use std::process::Command;
-        let out = Command::new("/usr/bin/xclip")
+        let display = std::env::var("DISPLAY").unwrap_or_else(|_| "<unset>".into());
+        match Command::new("/usr/bin/xclip")
             .args(["-selection", "clipboard", "-out"])
-            .stderr(std::process::Stdio::null())
             .output()
-            .ok()?;
-        if out.status.success() && !out.stdout.is_empty() {
-            String::from_utf8(out.stdout).ok()
-        } else {
-            None
+        {
+            Ok(out) => {
+                if out.status.success() && !out.stdout.is_empty() {
+                    String::from_utf8(out.stdout).ok()
+                } else {
+                    log::warn!(
+                        "capture rescue read: status={} stdout={}B stderr={}B DISPLAY={display}",
+                        out.status,
+                        out.stdout.len(),
+                        out.stderr.len()
+                    );
+                    None
+                }
+            }
+            Err(e) => {
+                log::warn!("capture rescue read failed to spawn xclip: {e} DISPLAY={display}");
+                None
+            }
         }
     }
 
