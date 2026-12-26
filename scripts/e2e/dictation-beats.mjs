@@ -50,9 +50,8 @@ const countOf = (os, needle) =>
 
 // a minimal 16 kHz mono PCM16 wav; the dev chain only moves bytes (the
 // stub transport never decodes), so shape matters, speech does not
-function writeWav(file) {
+function writeWav(file, seconds = 1.2) {
   const rate = 16000;
-  const seconds = 1.2;
   const count = rate * seconds;
   const data = Buffer.alloc(count * 2);
   for (let i = 0; i < count; i += 1) {
@@ -166,6 +165,26 @@ export async function dictationBeats(ctx) {
       ? 'the last-dictation slot (dictations.json head) holds the delivered transcript (id + created_ms present)'
       : `slot head unmatched: ${JSON.stringify(slotHead(os.appDataDir()))?.slice(0, 120)}`);
 
+    // leg 3a — the persisted audio: the head's own WAV lives store-adjacent
+    // (dictations.json.audio/, #199), a real RIFF the panel's Re-transcribe
+    // could hand back to the server
+    const wavReceipt = await pollUntil(() => {
+      const head = slotHead(os.appDataDir());
+      if (!head || typeof head.audio !== 'string') return null;
+      let bytes;
+      try {
+        bytes = fs.readFileSync(
+          path.join(os.appDataDir(), 'dictations.json.audio', head.audio),
+        );
+      } catch {
+        return null;
+      }
+      return bytes.length > 44 && bytes.subarray(0, 4).toString() === 'RIFF' ? head : null;
+    }, { timeoutMs: 8000, intervalMs: 250 });
+    record('dictation-audio-persisted', verdict(wavReceipt), wavReceipt
+      ? `the take's audio rides the persisted entry (dictations.json.audio/${wavReceipt.audio}, RIFF receipt)`
+      : `no committed wav beside the store under the head's audio name: ${JSON.stringify(slotHead(os.appDataDir())?.audio ?? null)}`);
+
     // leg 4 — the concealed write shape on the pasteboard (windows/mac
     // only: the history-exclusion / ConcealedType formats ride the write)
     if (markers === null) {
@@ -216,6 +235,43 @@ export async function dictationBeats(ctx) {
     record('dictation-settings-endpoint', verdict(settingsDelivered), settingsDelivered
       ? `the settings URL wins over the env override: the take uploaded to the settings endpoint and delivered '${SETTINGS_TRANSCRIPT.slice(0, 32)}…'`
       : `the settings-sourced transcript never reached the mirror target ('${os.readTarget().slice(-120)}')`);
+
+    // leg 6a — the sub-second floor (#193/#199): a 0.4 s dev wav rides the
+    // whole chain (upload, delivery) but the store refuses to persist it —
+    // the refusal receipt is the log line, and the store file stays gone
+    fs.rmSync(path.join(os.appDataDir(), 'dictations.json'), { force: true });
+    const shortWav = path.join(ctx.workDir, 'dictation-short-fixture.wav');
+    writeWav(shortWav, 0.4);
+    const refusedBase = countOf(os, 'never persisted');
+    await os.killApp();
+    await (os.requireTarget ?? os.focusTarget)?.();
+    await os.startApp(['--dictate-dev', shortWav, '--dictate-delay', '4000']);
+    const refused = await pollUntil(
+      () => countOf(os, 'never persisted') > refusedBase && slotHead(os.appDataDir()) === null,
+      { timeoutMs: 30_000, intervalMs: 300 },
+    );
+    record('dictation-sub-second-refused', verdict(refused), refused
+      ? 'the 0.4 s take transcribed and delivered but was never persisted (sub-second floor receipt)'
+      : `the sub-second refusal never landed (receipts ${countOf(os, 'never persisted')} vs base ${refusedBase}; slot head: ${JSON.stringify(slotHead(os.appDataDir())?.text ?? null)}`);
+
+    // restore a persisted head for the resend leg: one more full-length
+    // dev take — the refusal leg deliberately left the store empty, and
+    // the resend beat reads the head it re-pastes
+    const restoreWav = path.join(ctx.workDir, 'dictation-restore-fixture.wav');
+    writeWav(restoreWav);
+    fs.rmSync(path.join(os.appDataDir(), 'dictations.json'), { force: true });
+    await os.killApp();
+    await (os.requireTarget ?? os.focusTarget)?.();
+    await os.startApp(['--dictate-dev', restoreWav, '--dictate-delay', '4000']);
+    const restored = await pollUntil(() => {
+      const head = slotHead(os.appDataDir());
+      // the settings-endpoint stub still owns the endpoint here, so the
+      // exact text is the settings transcript; "a take landed" is the fact
+      return Boolean(head && head.created_ms != null && head.text?.trim().length > 0);
+    }, { timeoutMs: 30_000, intervalMs: 300 });
+    record('dictation-store-restored', verdict(restored), restored
+      ? 'a full-length take re-persisted after the refusal leg (the resend beat rides a real head)'
+      : 'the post-refusal restore take never landed in the store');
 
     // back to a plain app instance for the chord legs (the dev take
     // fired once at startup; a plain restart re-arms the chord path)

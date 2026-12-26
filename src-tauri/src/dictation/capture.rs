@@ -152,6 +152,9 @@ pub struct Recording {
     pub generation_token: u64,
     pub device_sample_rate: u32,
     pub device_channels: u16,
+    /// When capture started (recording's own clock, not the feed's): the
+    /// take-duration source for the store (#199 sub-second floor).
+    started: Instant,
 }
 
 /// One enumerated input device, plus the host-default flag the picker
@@ -266,6 +269,7 @@ impl Recording {
             generation_token,
             device_sample_rate: stream_config.sample_rate,
             device_channels: stream_config.channels,
+            started: Instant::now(),
         })
     }
 
@@ -279,7 +283,9 @@ impl Recording {
     }
 
     /// Stops capture and hands back the raw PCM16 recording. Err means the
-    /// take is discarded (stream error, or the silence gate never opened).
+    /// take is discarded (stream error, or the silence gate never opened)
+    /// but the taken audio still comes back: the store's save-discarded
+    /// path persists the taken take audio with a discarded flag (#199).
     pub fn finalize(mut self) -> Result<FinalizedTake, Discard> {
         self.generations.cancel(); // stale callbacks stop feeding
         let stream = self.stream.take();
@@ -293,21 +299,28 @@ impl Recording {
                 guard.first_buffer,
             )
         };
+        let duration_ms = self.started.elapsed().as_millis() as u64;
         let (failed, gate_opened, samples, first_buffer) = feed_state;
+        let discard = |reason: String, samples: Vec<i16>| Discard {
+            reason,
+            samples,
+            device_sample_rate: self.device_sample_rate,
+            duration_ms,
+        };
         if let Some(failed) = failed {
-            return Err(Discard {
-                reason: format!("capture stream error: {failed}"),
-            });
+            return Err(discard(format!("capture stream error: {failed}"), samples));
         }
         if !gate_opened {
-            return Err(Discard {
-                reason: "silent take: no audible audio above the gate".to_string(),
-            });
+            return Err(discard(
+                "silent take: no audible audio above the gate".to_string(),
+                samples,
+            ));
         }
         Ok(FinalizedTake {
             samples,
             device_sample_rate: self.device_sample_rate,
             first_buffer,
+            duration_ms,
         })
     }
 }
@@ -366,6 +379,9 @@ pub struct FinalizedTake {
     pub device_sample_rate: u32,
     /// start-to-first-buffer latency, surfaced for the latency budget
     pub first_buffer: Option<Duration>,
+    /// start-to-stop total, in ms: the store's sub-second floor reads it
+    /// (#193: takes under one second are never persisted).
+    pub duration_ms: u64,
 }
 
 /// How long the pre-warm waits for the device's first buffer before
@@ -450,6 +466,41 @@ fn warm_stream<T: SizedSample + Copy + 'static>(
 #[derive(Debug)]
 pub struct Discard {
     pub reason: String,
+    /// The taken audio (possibly empty): save-discarded persists it (#199).
+    pub samples: Vec<i16>,
+    pub device_sample_rate: u32,
+    pub duration_ms: u64,
+}
+
+#[cfg(test)]
+impl Recording {
+    /// A stream-less recording for store-leg tests: pre-filled samples at
+    /// a device rate, its start clock aged back so finalize reports the
+    /// test's duration. The gate stays closed, so finalize hands the
+    /// samples back through the Discard arm — the same arm a cancel-slash
+    /// supersede rides when the gate never opened.
+    pub(crate) fn detached(samples: Vec<i16>, sample_rate: u32, age: Duration) -> Self {
+        Self {
+            stream: None,
+            feed: Arc::new(Mutex::new(CaptureFeed {
+                generation_token: 0,
+                generations: Generation::default(),
+                samples,
+                gate: SilenceGate::default(),
+                started_at: Instant::now(),
+                first_buffer: None,
+                failed: None,
+                level_enabled: false,
+                next_level_at: Instant::now(),
+                level_skipped: 0,
+            })),
+            generations: Generation::default(),
+            generation_token: 0,
+            device_sample_rate: sample_rate,
+            device_channels: 1,
+            started: Instant::now() - age,
+        }
+    }
 }
 
 #[cfg(test)]

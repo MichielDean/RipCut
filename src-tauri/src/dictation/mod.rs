@@ -19,7 +19,7 @@ use std::time::Instant;
 use tauri::{Manager, State};
 
 use crate::dictation::capture::{Discard, Generation, Recording};
-use crate::dictation::store::DictationStore;
+use crate::dictation::store::{DictationEntry, DictationStore, TakeRecord};
 use crate::dictation::transport::{DictationTransport, HttpTransport};
 use crate::dictation::wav::{PCM16_SAMPLE_RATE, encode_wav_pcm16};
 
@@ -41,6 +41,12 @@ pub struct DictationState {
     /// The persisted dictation store (last-dictation slot, ticket #195).
     /// `None` keeps the slot in memory only — shots mode never persists.
     store: std::sync::Mutex<Option<DictationStore>>,
+    /// Save-discarded (#199): a cancelled, failed, or empty take is stored
+    /// as a flagged entry when this is on. Off by default (decision
+    /// #183's sibling posture); read at startup from settings — the flag
+    /// applies from the next launch, like the hotkeys. The sub-second
+    /// floor is absolute: a sub-1s take is never stored either way.
+    save_discarded: std::sync::atomic::AtomicBool,
 }
 
 impl Default for DictationState {
@@ -49,6 +55,7 @@ impl Default for DictationState {
             generations: Generation::default(),
             recording: std::sync::Mutex::new(None),
             store: std::sync::Mutex::new(None),
+            save_discarded: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -64,16 +71,46 @@ impl DictationState {
         }
     }
 
-    /// Records a take as the last-dictation slot; memory-only when no
-    /// store was attached (shots mode, or a data-dir resolution failure
-    /// the setup layer already surfaced).
-    fn record_slot(&self, text: &str, now_ms: u64) {
+    /// Sets the save-discarded flag (from settings at startup, #199).
+    pub fn set_save_discarded(&self, on: bool) {
+        self.save_discarded
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The store-level record: the entry comes back so the caller can log
+    /// or react; `None` means the store (or the lack of one) kept the take
+    /// out — the sub-second floor, or shots mode (memory-only).
+    fn record_take(&self, take: TakeRecord) -> Option<DictationEntry> {
         let mut store = self.store.lock().expect("dictation state poisoned");
         if let Some(store) = store.as_mut() {
-            store.record(text.to_owned(), None, None, now_ms);
+            store.record_take(take)
         } else {
             log::info!("dictation slot kept in memory only (no store attached)");
+            None
         }
+    }
+
+    /// A saved-discarded take (the cancel gesture, a failed or empty
+    /// capture): stored only when the setting is on, always subject to the
+    /// sub-second floor. `note` carries the reason the Show-Discarded read
+    /// (#200) can display.
+    fn record_discarded(&self, duration_ms: u64, samples: &[i16], rate: u32, note: String) {
+        if !self
+            .save_discarded
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        self.record_take(TakeRecord {
+            text: String::new(),
+            raw: None,
+            chain: None,
+            created_ms: now_ms(),
+            duration_ms,
+            wav: Some(normalized_audio(samples, rate)),
+            discarded: true,
+            note: Some(note),
+        });
     }
 
     /// The last-dictation slot's text — the resend read surface (#198):
@@ -85,10 +122,11 @@ impl DictationState {
     }
 
     /// Whether a last-dictation slot exists — the tray entry's
-    /// enable-state fact (#198). Same lazy read as `last()`.
+    /// enable-state fact (#198). Same lazy read as `last()`; a
+    /// saved-discarded head never counts (no transcript to resend).
     pub fn has_last(&self) -> bool {
         let mut store = self.store.lock().expect("dictation state poisoned");
-        store.as_mut().is_some_and(|s| !s.is_empty())
+        store.as_mut().and_then(|s| s.last()).is_some()
     }
 }
 
@@ -214,15 +252,26 @@ impl DictationState {
         device: Option<String>,
     ) -> Result<u64, String> {
         let mut live = self.recording.lock().expect("dictation state poisoned");
-        // dropping the previous Recording stops its stream
-        if live.take().is_some() {
+        // dropping the previous Recording stops its stream; a superseded
+        // take is a cancelled take — its taken audio goes through the
+        // save-discarded slot (floor-gated, #199) instead of vanishing
+        if let Some(recording) = live.take() {
             log::info!("dictation: superseding an in-progress take");
+            self.record_superseded(recording);
         }
         let recording = Recording::start(&self.generations, sink, device.as_deref())
             .map_err(|e| format!("dictation capture failed to start: {e}"))?;
         let token = recording.generation_token;
         *live = Some(recording);
         Ok(token)
+    }
+
+    /// A superseded take's store leg: the same shape a cancel gesture
+    /// gets. `finalize` stops the stream and cancels the stale generation
+    /// token; the take is already out of the live slot, so the recording
+    /// lock only covered the slot mutation.
+    fn record_superseded(&self, recording: Recording) {
+        self.store_discard_leg(recording, "superseded by a new take");
     }
 
     /// Stops the live take, normalizes it, and — when the silence gate
@@ -240,7 +289,7 @@ impl DictationState {
             .expect("dictation state poisoned")
             .take()
             .ok_or_else(|| "no dictation take in progress".to_string())?;
-        transcribe_taken(transport, recording).await
+        transcribe_taken(self, transport, recording).await
     }
 
     /// The lenient stop (the hotkey-watchdog side of the race with the
@@ -256,7 +305,7 @@ impl DictationState {
             .expect("dictation state poisoned")
             .take();
         match recording {
-            Some(recording) => transcribe_taken(transport, recording).await,
+            Some(recording) => transcribe_taken(self, transport, recording).await,
             None => {
                 log::info!("dictation: stop with no live take (already ended)");
                 Ok(None)
@@ -276,7 +325,7 @@ impl DictationState {
     ) -> Result<Option<String>, String> {
         let recording = self.take_if_token(token);
         match recording {
-            Some(recording) => transcribe_taken(transport, recording).await,
+            Some(recording) => transcribe_taken(self, transport, recording).await,
             None => {
                 log::info!("dictation: auto-stop skipped (take already ended or superseded)");
                 Ok(None)
@@ -321,13 +370,34 @@ impl DictationState {
         matches!(&*live, Some(r) if r.generation_token == token)
     }
 
-    /// Discards the live take without uploading: dropping the recording
-    /// handle stops the cpal stream, and the generation increment starves
-    /// any in-flight capture callback.
+    /// Discards the live take without uploading: the generation increment
+    /// starves any in-flight capture callback. When save-discarded is on
+    /// (#199), the taken audio is stored as a flagged entry — subject to
+    /// the sub-second floor — so the panel's Show Discarded surfaces it.
     pub fn cancel_take(&self) {
         let mut live = self.recording.lock().expect("dictation state poisoned");
-        drop(live.take());
         self.generations.cancel();
+        if let Some(recording) = live.take() {
+            drop(live);
+            self.store_discard_leg(recording, "discard gesture");
+        }
+    }
+
+    /// The store leg every discarded-but-taken take shares (cancel
+    /// gesture, supersede, failed or empty capture): the taken audio goes
+    /// through `record_discarded`, floor-gated. The note is the reason the
+    /// Show-Discarded row can display.
+    fn store_discard_leg(&self, recording: Recording, note: &str) {
+        let (duration_ms, samples, rate) = match recording.finalize() {
+            Ok(take) => (take.duration_ms, take.samples, take.device_sample_rate),
+            Err(Discard {
+                samples,
+                device_sample_rate,
+                duration_ms,
+                ..
+            }) => (duration_ms, samples, device_sample_rate),
+        };
+        self.record_discarded(duration_ms, &samples, rate, note.to_string());
     }
 }
 
@@ -356,32 +426,78 @@ pub async fn dictate_stop(
 }
 
 /// Finalizes an already-taken recording and uploads it: normalization,
-/// wav encode, transport upload. A take the silence gate closed returns
-/// Ok(None) — the silent discard (no paste, no history entry).
+/// wav encode, transport upload. A take the silence gate closed is a
+/// saved discards path — Ok(None) (no paste, no slot) unless
+/// save-discarded stored the flagged entry (#199).
 async fn transcribe_taken(
+    state: &DictationState,
     transport: &dyn DictationTransport,
     recording: Recording,
 ) -> Result<Option<String>, String> {
     match recording.finalize() {
-        Ok(take) => transcribe_prepared(transport, take).await.map(Some),
-        Err(Discard { reason }) => {
+        Ok(take) => {
+            let duration_ms = take.duration_ms;
+            // kept for the failure leg: an upload error is a failed take —
+            // its audio is already in hand, so store it flagged rather
+            // than lose the take with no record (#199)
+            let failure_leg = (take.samples.clone(), take.device_sample_rate);
+            let (wav, upload) = transcribe_prepared(transport, take);
+            let text = upload.await.map_err(|e| {
+                state.record_discarded(
+                    duration_ms,
+                    &failure_leg.0,
+                    failure_leg.1,
+                    format!("upload failed: {e}"),
+                );
+                e
+            })?;
+            // the completed take lands in the store with its own audio:
+            // the Re-transcribe input (#199/#200)
+            state.record_take(TakeRecord {
+                text: text.clone(),
+                raw: None,
+                chain: Some("pipeline:gate=open".into()),
+                created_ms: now_ms(),
+                duration_ms,
+                wav: Some(wav),
+                discarded: false,
+                note: None,
+            });
+            Ok(Some(text))
+        }
+        Err(Discard {
+            reason,
+            samples,
+            device_sample_rate,
+            duration_ms,
+        }) => {
             log::info!("dictation take discarded: {reason}");
+            state.record_discarded(duration_ms, &samples, device_sample_rate, reason);
             Ok(None)
         }
     }
 }
 
+/// The store's WAV bytes for a taken take: the 16 kHz mono encode the
+/// upload path uses, so the persisted audio is directly re-transcribable.
+fn normalized_audio(samples: &[i16], device_rate: u32) -> Vec<u8> {
+    encode_wav_pcm16(
+        &resample::resample_to_16k(samples, device_rate),
+        PCM16_SAMPLE_RATE,
+    )
+}
+
 /// The one upload → slot → delivery tail the three stop paths share. The
+/// slot was recorded in `transcribe_taken` (with the take's audio); the
 /// delivery itself is fully synchronous and long (clipboard open + the
 /// platform inject paths block, macOS up to a 4 s focus handoff): it runs
 /// on a blocking runtime worker (`spawn_blocking`), never as a raw thread
 /// whose join parks an async worker, and never across an await.
 async fn deliver_transcript(
     app: &tauri::AppHandle<tauri::Wry>,
-    state: &DictationState,
+    _state: &DictationState,
     text: String,
 ) -> Result<String, String> {
-    state.record_slot(&text, now_ms());
     crate::tray_resend_available(app);
     let delivery = app.clone();
     let delivered_text = text.clone();
@@ -519,13 +635,26 @@ pub fn run_dev_wav(
         std::thread::sleep(std::time::Duration::from_millis(delay_ms));
     }
     let transport = HttpTransport::new(&endpoint).map_err(|e| e.to_string())?;
-    let text =
-        tauri::async_runtime::block_on(transport.transcribe(wav)).map_err(|e| e.to_string())?;
+    let text = tauri::async_runtime::block_on(transport.transcribe(wav.clone()))
+        .map_err(|e| e.to_string())?;
     log::info!(
         "dictation upload: {} µs",
         delivery_start.elapsed().as_micros()
     );
-    state.record_slot(&text, now_ms());
+    // the take's own audio: duration from the canonical 16 kHz WAV size
+    // (44-byte header, 2 bytes/sample) — dev fixtures are the canonical
+    // hand-rolled encode, so no extra RIFF chunks exist to offset it
+    let duration_ms = ((wav.len() as u64).saturating_sub(44) / 2) * 1000 / 16_000;
+    state.record_take(TakeRecord {
+        text: text.clone(),
+        raw: None,
+        chain: Some("pipeline:gate=open,source=dev-wav".into()),
+        created_ms: now_ms(),
+        duration_ms,
+        wav: Some(wav),
+        discarded: false,
+        note: None,
+    });
     crate::tray_resend_available(app);
     crate::paste::run_dictation_delivery(app, text.clone());
     log::info!("dev dictate delivered: {text:?}");
@@ -535,7 +664,10 @@ pub fn run_dev_wav(
 fn transcribe_prepared(
     transport: &dyn DictationTransport,
     take: capture::FinalizedTake,
-) -> impl std::future::Future<Output = Result<String, String>> + '_ {
+) -> (
+    Vec<u8>,
+    impl std::future::Future<Output = Result<String, String>> + '_,
+) {
     let resample_start = Instant::now();
     let samples = resample::resample_to_16k(&take.samples, take.device_sample_rate);
     let resample_micros = resample_start.elapsed().as_micros();
@@ -554,15 +686,19 @@ fn transcribe_prepared(
         wav.len()
     );
     let upload_start = Instant::now();
-    async move {
-        let text = transport.transcribe(wav).await.map_err(|e| e.to_string())?;
-        log::info!(
-            "dictation upload: {} µs, transcript: {:?}",
-            upload_start.elapsed().as_micros(),
-            text
-        );
-        Ok(text)
-    }
+    let upload = {
+        let wav = wav.clone();
+        async move {
+            let text = transport.transcribe(wav).await.map_err(|e| e.to_string())?;
+            log::info!(
+                "dictation upload: {} µs, transcript: {:?}",
+                upload_start.elapsed().as_micros(),
+                text
+            );
+            Ok(text)
+        }
+    };
+    (wav, upload)
 }
 
 #[cfg(test)]
@@ -631,6 +767,7 @@ mod tests {
             samples: vec![100, 200, 300],
             device_sample_rate: 48_000,
             first_buffer: Some(std::time::Duration::from_millis(12)),
+            duration_ms: 0,
         };
         let resample_start = Instant::now();
         let samples = resample::resample_to_16k(&take.samples, take.device_sample_rate);
@@ -638,5 +775,101 @@ mod tests {
         let wav = encode_wav_pcm16(&samples, PCM16_SAMPLE_RATE);
         assert_eq!(samples.len(), 1);
         assert_eq!(wav.len(), 44 + 2);
+    }
+
+    #[test]
+    fn save_discarded_is_off_by_default_and_gates_discard_records() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = DictationState::default();
+        state.init_store(Some(dir.path().join("dictations.json")));
+        // flag off (the default): a discard stores nothing
+        state.record_discarded(5_000, &[100, -100], 16_000, "discard gesture".to_string());
+        let mut store = DictationStore::new(dir.path().join("dictations.json"));
+        assert!(store.history().is_empty());
+        // flag on: the flagged entry lands (empty text, the note kept)
+        state.set_save_discarded(true);
+        state.record_discarded(
+            5_000,
+            &[100, -100],
+            16_000,
+            "silent take: no audible audio above the gate".to_string(),
+        );
+        // store instances load lazily: a fresh reader sees the committed file
+        let entries = DictationStore::new(dir.path().join("dictations.json")).history();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].discarded);
+        assert!(entries[0].text.is_empty());
+        assert!(entries[0].audio.is_some(), "the taken audio was saved");
+        assert!(
+            entries[0]
+                .note
+                .as_deref()
+                .unwrap()
+                .starts_with("silent take")
+        );
+        // and the resend slot never sees a discard
+        assert!(state.last_text().is_none());
+    }
+
+    #[test]
+    fn the_sub_second_floor_holds_at_the_state_level() {
+        use crate::dictation::store::SUB_SECOND_MS;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = DictationState::default();
+        state.init_store(Some(dir.path().join("dictations.json")));
+        // save-discarded ON — the floor still holds (absolute rule #193)
+        state.set_save_discarded(true);
+        state.record_discarded(SUB_SECOND_MS - 1, &[100], 16_000, "discard".into());
+        assert!(
+            DictationStore::new(dir.path().join("dictations.json"))
+                .history()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_superseded_take_is_routed_through_the_discard_leg() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = DictationState::default();
+        state.init_store(Some(dir.path().join("dictations.json")));
+        // flag on: the supersede leg (start_take's take of the live
+        // recording) lands the old take as a flagged entry with its audio
+        state.set_save_discarded(true);
+        state.record_superseded(capture::Recording::detached(
+            vec![100; 2_000],
+            16_000,
+            std::time::Duration::from_millis(2_500),
+        ));
+        let entries = DictationStore::new(dir.path().join("dictations.json")).history();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].discarded);
+        assert_eq!(entries[0].note.as_deref(), Some("superseded by a new take"));
+        assert!(entries[0].audio.is_some());
+        // the floor holds here too: a sub-second supersede stores nothing
+        state.record_superseded(capture::Recording::detached(
+            vec![100; 20],
+            16_000,
+            std::time::Duration::from_millis(300),
+        ));
+        assert_eq!(
+            DictationStore::new(dir.path().join("dictations.json"))
+                .history()
+                .len(),
+            1
+        );
+        // and with the flag off, a supersede leaves no trace
+        let dir2 = tempfile::tempdir().expect("tempdir");
+        let off = DictationState::default();
+        off.init_store(Some(dir2.path().join("dictations.json")));
+        off.record_superseded(capture::Recording::detached(
+            vec![100; 2_000],
+            16_000,
+            std::time::Duration::from_millis(2_500),
+        ));
+        assert!(
+            DictationStore::new(dir2.path().join("dictations.json"))
+                .history()
+                .is_empty()
+        );
     }
 }

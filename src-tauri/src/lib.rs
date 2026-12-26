@@ -490,6 +490,13 @@ fn configure_state(app: &tauri::App, settings: &settings::Settings) {
     };
     app.state::<crate::dictation::DictationState>()
         .init_store(dictation_store);
+    // save-discarded is a startup read (#199): the flag applies from the
+    // next launch, like the hotkeys — one posture for every startup read.
+    let save_discarded = app
+        .state::<crate::settings::SettingsCell>()
+        .with(|s| s.dictation_save_discarded);
+    app.state::<crate::dictation::DictationState>()
+        .set_save_discarded(save_discarded);
 }
 
 /// Moves hook/daemon key events into the router in a worker thread; a panic
