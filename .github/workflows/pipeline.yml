@@ -158,7 +158,7 @@ jobs:
         if: >-
           steps.facts.outputs.is_main_push &&
           ! steps.taggate.outputs.skip &&
-          steps.existing.outputs.tag == ''
+          ! steps.existing.outputs.tag
         id: rc
         with:
           github_token: ${{ github.token }}
@@ -174,8 +174,8 @@ jobs:
         if: >-
           steps.facts.outputs.is_main_push &&
           ! steps.taggate.outputs.skip &&
-          steps.existing.outputs.tag == '' &&
-          steps.rc.outputs.new_version == ''
+          ! steps.existing.outputs.tag &&
+          ! steps.rc.outputs.new_version
         run: |
           echo "no feat/fix/breaking commits since the last tag; no release"
       - name: keep the version modules in sync with the tag
@@ -184,7 +184,7 @@ jobs:
         if: >-
           steps.facts.outputs.is_main_push &&
           ! steps.taggate.outputs.skip &&
-          (steps.existing.outputs.tag != '' || steps.rc.outputs.new_version != '')
+          (steps.existing.outputs.tag || steps.rc.outputs.new_version)
         env:
           ACTIONS_PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
           VERSION: ${{ steps.existing.outputs.version || steps.rc.outputs.new_version }}
@@ -303,12 +303,12 @@ jobs:
     # attached to a draft release (draft.yml), so the Releases page shows
     # the tag as a visible unshipped draft; the publish click there is the
     # whole publish flow. needs covers the success requirement entirely
-    # (a job only runs when every need succeeded); the tag condition is
+    # (a job only runs when every need succeeded); the bare tag check is
     # the only extra thing to check, so no release-shaped work happens on
     # a run that produced no tag
     name: stage draft release
     needs: [version, build-linux, build-macos, build-windows, e2e-linux, e2e-macos, e2e-windows]
-    if: ${{ needs.version.outputs.tag != '' }}
+    if: ${{ needs.version.outputs.tag }}
     uses: ./.github/workflows/draft.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
