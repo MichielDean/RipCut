@@ -118,8 +118,8 @@ async function startTarget() {
     }
     const child = spawn('/bin/sh', [
       '-c',
-      `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} GTK_USE_PORTAL=0 XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
-    ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), XDG_RUNTIME_DIR: targetRtdir, GTK_USE_PORTAL: '0' } });
+      `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} E2E_TARGET_EV=${path.join(OUT, 'logs', 'target-ev.log')} GTK_USE_PORTAL=0 XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
+    ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), E2E_TARGET_EV: path.join(OUT, 'logs', 'target-ev.log'), XDG_RUNTIME_DIR: targetRtdir, GTK_USE_PORTAL: '0' } });
     child.unref();
     const ok = await pollUntil(() => {
       const found = xdotool(['search', '--onlyvisible', '--name', '^RipCutTarget$']).stdout.split('\n').filter(Boolean);
