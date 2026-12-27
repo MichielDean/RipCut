@@ -474,9 +474,10 @@ export async function dictationBeats(ctx) {
           },
           { timeoutMs: 20_000, intervalMs: 300 },
         );
+        const finalBuffer = os.readTarget();
         record('dictation-resend', verdict(resent), resent
           ? `the resend chord re-pasted the slot head into the focused mirror target (head '${head.slice(0, 40)}' delivered with zero capture; the head stays the head)`
-          : `the resend press pasted nothing (slot head '${head.slice(0, 60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase}, target tail '${os.readTarget().slice(-60)}', focus='${os.activeWindowName?.() ?? 'n/a'}')`);
+          : `the resend press pasted nothing (slot head '${head.slice(0, 60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase}, paste-back receipts ${countOf(os, 'paste-back sent via enigo')}, targetLen=${targetLen} finalLen=${finalBuffer.length} headInFull=${finalBuffer.includes(head)} focus='${os.activeWindowName?.() ?? 'n/a'}' target tail '${finalBuffer.slice(-60)}')`);
       }
     }
   } finally {

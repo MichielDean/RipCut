@@ -112,9 +112,17 @@ pub(crate) fn run_dictation_delivery(
     app: &tauri::AppHandle<tauri::Wry>,
     text: String,
 ) -> PasteVerdict {
+    // entry receipt on stdout (log::info, not app_log): the view log gets
+    // wiped mid-e2e, so a delivery that stops before its write must still
+    // name itself in the archived log
+    log::info!(
+        "dictation delivery: entry (conceal gate pending, {} chars)",
+        text.len()
+    );
     let conceal = !app
         .state::<crate::settings::SettingsCell>()
         .with(|s| s.dictation_keep_in_history);
+    log::info!("dictation delivery: conceal={conceal}, planning the paste");
     let plan = pasteplan::PastePlan::dictation_plan(text, conceal);
     let verdict = pasteplan::run(plan, &mut TauriPlanEffects { app });
     report_verdict(app, &verdict);

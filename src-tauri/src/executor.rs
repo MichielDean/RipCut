@@ -250,8 +250,15 @@ pub(crate) fn perform_dictate_resend(app: &AppHandle<tauri::Wry>) {
         Some(text) => {
             crate::diag::app_log(app, "dictation resend dispatched");
             let delivery = app.clone();
+            // the spawn's lifecycle rides stdout: "spawned" before the
+            // thread starts, "done" on its return — a blocking-thread
+            // panic between the logs would otherwise lose the whole
+            // delivery between dispatch and write with no receipt
+            // anywhere
+            log::info!("resend: delivery spawned ({} chars)", text.len());
             tauri::async_runtime::spawn_blocking(move || {
                 crate::paste::run_dictation_delivery(&delivery, text);
+                log::info!("resend: delivery done");
             });
         }
         None => {
