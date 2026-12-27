@@ -254,8 +254,14 @@ export async function dictationBeats(ctx) {
     const settingsWav = path.join(ctx.workDir, 'dictation-settings-fixture.wav');
     writeWav(settingsWav);
     await os.startApp(['--dictate-dev', settingsWav, '--dictate-delay', '4000']);
+    // the paste address is re-asserted per tick: this take's delivery raced
+    // X focus drift under load the same way the deliver leg did (local
+    // run final-sample2, shared-box load)
     const settingsDelivered = await pollUntil(
-      () => os.readTarget().includes(SETTINGS_TRANSCRIPT),
+      async () => {
+        await (os.requireTarget ?? os.focusTarget)?.();
+        return os.readTarget().includes(SETTINGS_TRANSCRIPT);
+      },
       { timeoutMs: 30_000, intervalMs: 300 },
     );
     record('dictation-settings-endpoint', verdict(settingsDelivered), settingsDelivered
