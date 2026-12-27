@@ -55,7 +55,9 @@ concurrency:
 # Caller job names ("build + sign", "e2e") are the first half of the required
 # check contexts — do not rename them without updating the main ruleset.
 # The version job's tag output resolves which tree each stage checks out:
-# the bumped tag on release pushes, the plain tree otherwise.
+# the bumped tag on release pushes, the plain tree otherwise; its predicate
+# and bundles_* outputs are the pipeline's named facts, so a trigger-semantics
+# change edits the version job alone.
 jobs:
   version:
     # conventional commits since the last tag decide the next version;
@@ -70,6 +72,18 @@ jobs:
     outputs:
       tag: ${{ steps.ref.outputs.tag || steps.rc.outputs.new_tag || steps.existing.outputs.tag }}
       week: ${{ steps.week.outputs.week }}
+      # named predicates (should_build: everything but a non-tagged main
+      # push, so PR, dispatch, and the weekly warm-up keep building);
+      # predicates hold 'true' or nothing — never a 'false' string, which
+      # is truthy
+      should_build: >-
+        ${{ (github.event_name != 'push' || (steps.ref.outputs.tag
+        || steps.rc.outputs.new_tag || steps.existing.outputs.tag) != '')
+        && 'true' || '' }}
+      is_main_push: ${{ steps.facts.outputs.is_main_push }}
+      bundles_linux: ${{ steps.facts.outputs.bundles_linux }}
+      bundles_macos: ${{ steps.facts.outputs.bundles_macos }}
+      bundles_windows: ${{ steps.facts.outputs.bundles_windows }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -78,6 +92,30 @@ jobs:
       - name: shared week stamp (the apt cache key all downstream stages use)
         id: week
         run: echo "week=$(date -u +'%g-w%V')" >> "$GITHUB_OUTPUT"
+      - name: pipeline facts
+        # predicates emit only when true (a 'false' string is truthy),
+        # so gates check bare; bundles are values and always emit
+        id: facts
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            echo "is_main_push=true" >> "$GITHUB_OUTPUT"
+          fi
+          # release-shaped runs (a main release push or a tag) build the
+          # full installer set; PR and dispatch runs build bins only —
+          # nothing downstream of e2e consumes installers
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            {
+              echo "bundles_linux=deb,appimage"
+              echo "bundles_macos=dmg,app"
+              echo "bundles_windows=msi,nsis"
+            } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "bundles_linux=none"
+              echo "bundles_macos=none"
+              echo "bundles_windows=none"
+            } >> "$GITHUB_OUTPUT"
+          fi
       - name: manually pushed tag — release it as-is
         if: startsWith(github.ref, 'refs/tags/v')
         id: ref
@@ -85,7 +123,7 @@ jobs:
           echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
       - name: taggate (exit on a version-sync commit)
         id: taggate
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.facts.outputs.is_main_push
         run: |
           # a sync commit just landed and it must not spawn another release
           if [[ "$(git log -1 --pretty=%s)" == *"sync version modules"* ]]; then
@@ -93,9 +131,11 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "skip=false" >> "$GITHUB_OUTPUT"
+          :
       - name: a tag already points at HEAD — re-release it (retry continuity)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.taggate.outputs.skip != 'true'
+        if: >-
+          steps.facts.outputs.is_main_push &&
+          ! steps.taggate.outputs.skip
         id: existing
         run: |
           # release as-is when main's HEAD is already tagged (a failed sync
@@ -107,7 +147,10 @@ jobs:
             echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
           fi
       - uses: mathieudutour/github-tag-action@v7
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.taggate.outputs.skip != 'true' && steps.existing.outputs.tag == ''
+        if: >-
+          steps.facts.outputs.is_main_push &&
+          ! steps.taggate.outputs.skip &&
+          ! steps.existing.outputs.tag
         id: rc
         with:
           github_token: ${{ github.token }}
@@ -121,19 +164,19 @@ jobs:
         # log-only step, after the version calculus, so the gate sees its
         # real output and a skipped release reads as an expected outcome
         if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          steps.taggate.outputs.skip != 'true' &&
-          steps.existing.outputs.tag == '' &&
-          steps.rc.outputs.new_version == ''
+          steps.facts.outputs.is_main_push &&
+          ! steps.taggate.outputs.skip &&
+          ! steps.existing.outputs.tag &&
+          ! steps.rc.outputs.new_version
         run: |
           echo "no feat/fix/breaking commits since the last tag; no release"
       - name: keep the version modules in sync with the tag
         # sync main right after the tag push so the tagged tree stays the
         # build source; the sync commit's subject is read by taggate next
         if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-          steps.taggate.outputs.skip != 'true' &&
-          (steps.existing.outputs.tag != '' || steps.rc.outputs.new_version != '')
+          steps.facts.outputs.is_main_push &&
+          ! steps.taggate.outputs.skip &&
+          (steps.existing.outputs.tag || steps.rc.outputs.new_version)
         env:
           ACTIONS_PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
           VERSION: ${{ steps.existing.outputs.version || steps.rc.outputs.new_version }}
@@ -166,12 +209,10 @@ jobs:
   build-linux:
     name: build + sign
     needs: [version, classify]
-    # builds on PRs (required checks; docs-only skip via heavy) and releases;
-    # version-sync main pushes skip. release-shaped runs are pushes (a main
-    # release push or a tag) and build the full installer set; PR and
-    # dispatch runs build bins only — nothing downstream of e2e consumes
-    # installers.
-    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
+    # builds on PRs (required checks; docs-only skip via heavy), dispatch,
+    # and the weekly warm-up (bins-only, to keep caches alive); non-tagged
+    # main pushes skip. nothing downstream of e2e consumes installers.
+    if: ${{ needs.version.outputs.should_build }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
@@ -179,13 +220,13 @@ jobs:
       week: ${{ needs.version.outputs.week }}
       os: ubuntu-latest
       name: linux
-      bundles: ${{ github.event_name == 'push' && 'deb,appimage' || 'none' }}
+      bundles: ${{ needs.version.outputs.bundles_linux }}
     secrets: inherit
 
   build-macos:
     name: build + sign
     needs: [version, classify]
-    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
+    if: ${{ needs.version.outputs.should_build }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
@@ -193,13 +234,13 @@ jobs:
       week: ${{ needs.version.outputs.week }}
       os: macos-latest
       name: macos
-      bundles: ${{ github.event_name == 'push' && 'dmg,app' || 'none' }}
+      bundles: ${{ needs.version.outputs.bundles_macos }}
     secrets: inherit
 
   build-windows:
     name: build + sign
     needs: [version, classify]
-    if: ${{ github.event_name != 'push' || needs.version.outputs.tag != '' }}
+    if: ${{ needs.version.outputs.should_build }}
     uses: ./.github/workflows/build.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
@@ -207,13 +248,14 @@ jobs:
       week: ${{ needs.version.outputs.week }}
       os: windows-latest
       name: windows
-      bundles: ${{ github.event_name == 'push' && 'msi,nsis' || 'none' }}
+      bundles: ${{ needs.version.outputs.bundles_windows }}
     secrets: inherit
 
   e2e-linux:
-    # starts when the linux build lands, not when all builds finish
+    # starts when the linux build lands; version is a direct need because
+    # its week output is read here (needs exposes direct deps only)
     name: e2e
-    needs: [build-linux, classify]
+    needs: [version, build-linux, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
@@ -224,7 +266,7 @@ jobs:
 
   e2e-macos:
     name: e2e
-    needs: [build-macos, classify]
+    needs: [version, build-macos, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
@@ -235,7 +277,7 @@ jobs:
 
   e2e-windows:
     name: e2e
-    needs: [build-windows, classify]
+    needs: [version, build-windows, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
@@ -249,12 +291,12 @@ jobs:
     # attached to a draft release (draft.yml), so the Releases page shows
     # the tag as a visible unshipped draft; the publish click there is the
     # whole publish flow. needs covers the success requirement entirely
-    # (a job only runs when every need succeeded); the tag condition is
+    # (a job only runs when every need succeeded); the bare tag check is
     # the only extra thing to check, so no release-shaped work happens on
     # a run that produced no tag
     name: stage draft release
     needs: [version, build-linux, build-macos, build-windows, e2e-linux, e2e-macos, e2e-windows]
-    if: ${{ needs.version.outputs.tag != '' }}
+    if: ${{ needs.version.outputs.tag }}
     uses: ./.github/workflows/draft.yml
     with:
       tag: ${{ needs.version.outputs.tag }}
@@ -270,7 +312,6 @@ jobs:
     name: update outdated PR branches
     needs: [version]
     if: >-
-      ${{ !cancelled() && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' }}
+      ${{ !cancelled() && needs.version.outputs.is_main_push }}
     uses: ./.github/workflows/auto-update-branches.yml
     secrets: inherit
