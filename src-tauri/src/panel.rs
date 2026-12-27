@@ -66,9 +66,11 @@ pub fn panel_log(app: AppHandle, message: String) {
 }
 
 /// The panel's render receipt (the e2e view-receipt chain): the page
-/// reports the settled list shape; the command stamps the app version
-/// (a stale cached frontend logs an old `app=` — the version check the
-/// ui-renders beat and the panel beats share).
+/// reports the settled list shape; the command stamps the tree's Cargo
+/// version, exactly like report_view and report_pill — on a release run
+/// the build stamps package_info with the tag while the tree still holds
+/// the pre-sync version, so a stamped receipt can never match the
+/// version the e2e driver reads from the checkout's package.json.
 #[tauri::command]
 pub fn dictation_panel_report(
     app: AppHandle,
@@ -76,7 +78,7 @@ pub fn dictation_panel_report(
     groups: usize,
     discarded_shown: bool,
 ) {
-    let version = app.package_info().version.to_string();
+    let version = env!("CARGO_PKG_VERSION").to_string();
     crate::diag::app_log(
         &app,
         &format!(
