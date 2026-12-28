@@ -9,6 +9,7 @@
 // the bezel through the stream; xdotool's keystrokes that also land in
 // the focused mirror target are scratch the readbacks tolerate.
 import { execFile, spawn, spawnSync } from 'node:child_process';
+import net from 'node:net';
 import dns from 'node:process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -241,6 +242,81 @@ const ripgrepCount = () => {
   return r.status === 0 ? parseInt(r.stdout.trim(), 10) : 0;
 };
 
+// the app's singleton claim is a fixed port bound once per instance
+// (src-tauri/src/lib.rs INSTANCE_PORT); a competing launch exits
+// silently, so the port's state is the harness's honest liveness probe
+const INSTANCE_PORT = 45724;
+
+const singletonPortHeld = () =>
+  new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(true));
+    srv.listen(INSTANCE_PORT, '127.0.0.1', () => srv.close(() => resolve(false)));
+  });
+
+// reap the helper processes a leaked or aborted e2e chain left behind:
+// every dbus-run-session/portal the harness fathers carries XDG_RUNTIME_DIR
+// under its work's rtdir-* dir, an address space the desktop session never
+// occupies. Left alone they accumulate (inotify instances drain →
+// 'Cannot initialize inotify' inside later webviews) and a leaked ripcut
+// holds the singleton port so every later launch insta-exits.
+// scope: 'all' wipes every rtdir-blessed process (run start: none of this
+// run's helpers exist yet, and an earlier run's stale ones do); 'foreign'
+// protects this run's own rtdirs — the mirror target lives on one of them
+const reapLeftoverHelpers = (scope = 'foreign') => {
+  const ownPrefix = path.join(WORK, 'rtdir-');
+  let reaped = 0;
+  for (const entry of fs.readdirSync('/proc')) {
+    if (!/^\d+$/.test(entry)) continue;
+    let environ = '';
+    try {
+      environ = fs.readFileSync(`/proc/${entry}/environ`, 'utf8');
+    } catch {
+      continue; // kernel threads and foreign-uid processes
+    }
+    const rtdir = (/(?:^|\0)XDG_RUNTIME_DIR=([^\0]*)/.exec(environ) ?? [])[1] ?? '';
+    if (!/rtdir-(app|target)/.test(rtdir)) continue;
+    if (scope !== 'all' && rtdir.startsWith(ownPrefix)) continue;
+    try {
+      process.kill(parseInt(entry, 10), 'SIGKILL');
+      reaped += 1;
+    } catch {}
+  }
+  if (reaped > 0) {
+    console.error(`e2e: reaped ${reaped} leftover e2e-bus process(es) from earlier runs`);
+  }
+  return reaped;
+};
+
+// clear the singleton claim after process death: pgrep silence is not
+// release — bind the port; if it stays held, escalate to SIGKILL and
+// fail with the holder's identity rather than let the next startApp
+// record a silent duplicate-launch exit several legs later
+const awaitSingletonFree = async ({ timeoutMs = 10_000 } = {}) => {
+  const freed = await pollUntil(async () => !(await singletonPortHeld()), { timeoutMs, intervalMs: 150 });
+  if (freed) return true;
+  spawnSync('/usr/bin/pkill', ['-9', '-f', APP]);
+  const killed = await pollUntil(async () => !(await singletonPortHeld()), { timeoutMs: 5000, intervalMs: 150 });
+  if (killed) {
+    console.error(`e2e: singleton port stayed bound after TERM; SIGKILL released it`);
+    return true;
+  }
+  const holder = (() => {
+    for (const entry of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      let cmdline = '';
+      try {
+        cmdline = fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8').replace(/\0/g, ' ');
+      } catch {
+        continue;
+      }
+      if (cmdline.startsWith(APP)) return `${entry} (${cmdline.trim()})`;
+    }
+    return 'unknown pid';
+  })();
+  throw new Error(`singleton port ${INSTANCE_PORT} still held after kill by ${holder}`);
+};
+
 const killApp = async () => {
   if (APP_PID !== null) {
     try {
@@ -253,6 +329,8 @@ const killApp = async () => {
   spawnSync('/usr/bin/pkill', ['-f', APP]);
   // observable: the daemon and its child are actually gone
   await pollUntil(() => spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8', timeout: 5000 }).status !== 0, { timeoutMs: 5000, intervalMs: 200 });
+  await awaitSingletonFree();
+  reapLeftoverHelpers();
 };
 
 // the previous app instance's receipt log, archived per phase: every
@@ -270,6 +348,15 @@ const archiveViewLog = () => {
 };
 
 const startApp = async (extraArgs = []) => {
+  // pre-flight: a held singleton port here means the upcoming instance
+  // would insta-exit via the app's own duplicate guard — reclaim the
+  // port first, and fail loudly when it cannot be reclaimed
+  if (await singletonPortHeld()) {
+    console.error(`e2e: singleton port bound before launch; killing the holder`);
+    spawnSync('/usr/bin/pkill', ['-f', APP]);
+    await awaitSingletonFree({ timeoutMs: 5000 });
+    reapLeftoverHelpers();
+  }
   archiveViewLog();
   fs.rmSync(store.storePath, { force: true });
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
@@ -654,6 +741,8 @@ export async function run(ctx) {
   // port (its 'duplicate launch exits' would insta-kill this run's app)
   spawnSync('/usr/bin/pkill', ['-f', APP]);
   spawnSync('/usr/bin/pkill', ['-f', path.join(repoRoot, 'src-tauri/target/release/mirror-target')]);
+  reapLeftoverHelpers('all');
+  await awaitSingletonFree({ timeoutMs: 10_000 });
   fs.chmodSync(APP, 0o755);
   for (const need of ['node', 'openssl', 'Xvfb', 'xdotool', 'xclip', 'openbox', 'import', 'convert', 'python3', 'dbus-run-session']) {
     const probe = spawnSync('/usr/bin/env', [need, '--version'], { encoding: 'utf8' });
