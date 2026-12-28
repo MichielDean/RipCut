@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { describeHotkey, keyName, stagedModifiers } from "./hotkeys";
 
-const ev = (key: string, mods: Partial<KeyboardEvent> = {}): KeyboardEvent =>
+const ev = (key: string, mods: Partial<KeyboardEvent> = {}, code = key): KeyboardEvent =>
   ({
     key,
+    code,
     ctrlKey: false,
     metaKey: false,
     shiftKey: false,
@@ -12,36 +13,31 @@ const ev = (key: string, mods: Partial<KeyboardEvent> = {}): KeyboardEvent =>
   }) as KeyboardEvent;
 
 describe("keyName", () => {
-  it("uppercases letters regardless of case", () => {
-    expect(keyName("v")).toBe("V");
-    expect(keyName("V")).toBe("V");
+  it("shortens KeyX codes to the letter", () => {
+    expect(keyName("KeyV")).toBe("V");
+    expect(keyName("KeyA")).toBe("A");
   });
 
-  it("passes digits through verbatim", () => {
-    expect(keyName("0")).toBe("0");
-    expect(keyName("9")).toBe("9");
+  it("shortens DigitN codes to the digit", () => {
+    expect(keyName("Digit0")).toBe("0");
+    expect(keyName("Digit9")).toBe("9");
   });
 
-  it("maps arrows to Left/Right/Up/Down", () => {
-    expect(keyName("ArrowLeft")).toBe("Left");
-    expect(keyName("ArrowRight")).toBe("Right");
-    expect(keyName("ArrowUp")).toBe("Up");
-    expect(keyName("ArrowDown")).toBe("Down");
-  });
-
-  it("maps space", () => {
-    expect(keyName(" ")).toBe("Space");
-  });
-
-  it("accepts navigation keys", () => {
-    for (const key of ["Home", "End", "PageUp", "PageDown"]) {
-      expect(keyName(key)).toBe(key);
+  it("maps arrows and space to legacy labels", () => {
+    for (const [code, label] of [
+      ["ArrowLeft", "Left"],
+      ["ArrowRight", "Right"],
+      ["ArrowUp", "Up"],
+      ["ArrowDown", "Down"],
+      ["Space", "Space"],
+    ] as const) {
+      expect(keyName(code)).toBe(label);
     }
   });
 
-  it("rejects unsupported keys (F-keys, punctuation, Enter, Tab)", () => {
-    for (const key of ["F5", ";", "Enter", "Tab", "Delete", "PrintScreen"]) {
-      expect(keyName(key)).toBeNull();
+  it("binds every other real key by its code name verbatim", () => {
+    for (const code of ["Backquote", "Minus", "BracketLeft", "F5", "Numpad2", "PageUp", "Quote"]) {
+      expect(keyName(code)).toBe(code);
     }
   });
 });
@@ -64,28 +60,27 @@ describe("stagedModifiers", () => {
 describe("describeHotkey", () => {
   it("returns null while only modifiers are held (staging)", () => {
     for (const key of ["Control", "Shift", "Alt", "Meta"]) {
-      expect(describeHotkey(ev(key, { ctrlKey: true }))).toBeNull();
+      expect(describeHotkey(ev(key, { ctrlKey: true }, "ControlLeft"))).toBeNull();
     }
   });
 
   it("renders ctrl+letter with canonical casing", () => {
-    expect(describeHotkey(ev("v", { ctrlKey: true, shiftKey: true }))).toBe("Ctrl+Shift+V");
+    expect(describeHotkey(ev("v", { ctrlKey: true, shiftKey: true }, "KeyV"))).toBe("Ctrl+Shift+V");
   });
 
-  it("renders bare letters without modifiers", () => {
-    expect(describeHotkey(ev("q"))).toBe("Q");
+  it("renders ctrl+backquote", () => {
+    expect(describeHotkey(ev("`", { ctrlKey: true }, "Backquote"))).toBe("Ctrl+Backquote");
   });
 
-  it("renders digit combos", () => {
-    expect(describeHotkey(ev("1", { ctrlKey: true, altKey: true }))).toBe("Ctrl+Alt+1");
+  it("cancels on Escape", () => {
+    expect(describeHotkey(ev("Escape", {}, "Escape"))).toBe("__cancel__");
   });
 
-  it("renders arrow combos", () => {
-    expect(describeHotkey(ev("ArrowLeft", { ctrlKey: true, shiftKey: true }))).toBe("Ctrl+Shift+Left");
+  it("renders a bare key with no modifiers", () => {
+    expect(describeHotkey(ev("q", {}, "KeyQ"))).toBe("Q");
   });
 
-  it("cancels unsupported keys", () => {
-    expect(describeHotkey(ev("F5"))).toBe("__cancel__");
-    expect(describeHotkey(ev("Enter", { ctrlKey: true }))).toBe("__cancel__");
+  it("renders punctuation combos by code name", () => {
+    expect(describeHotkey(ev("-", { ctrlKey: true, altKey: true }, "Minus"))).toBe("Ctrl+Alt+Minus");
   });
 });
