@@ -12,9 +12,16 @@ beforeEach(() => {
 
 const pill = () => screen.getByRole("button");
 
-const key = (init: KeyboardEventInit) =>
+// DOM code for a KeyboardEvent.key, when the test only names the key
+const codeForKey = (key: string): string => {
+  if (/^[a-zA-Z]$/.test(key)) return `Key${key.toUpperCase()}`;
+  if (/^[0-9]$/.test(key)) return `Digit${key}`;
+  return key;
+};
+
+const key = (init: KeyboardEventInit & { key: string; code?: string }) =>
   act(() => {
-    window.dispatchEvent(new KeyboardEvent("keydown", init));
+    window.dispatchEvent(new KeyboardEvent("keydown", { code: codeForKey(init.key), ...init }));
   });
 
 const hotkeyInvokes = (): string[] =>
@@ -80,7 +87,7 @@ describe("HotkeyInput recording", () => {
     expect(onCommit).toHaveBeenCalledWith("");
   });
 
-  it("unsupported keys cancel the recording", async () => {
+  it("bare keys record but never commit (combos carry a modifier)", async () => {
     const onCommit = vi.fn();
     render(<HotkeyInput label="Paste hotkey" value="Ctrl+Shift+V" onCommit={onCommit} />);
     await userEvent.click(pill());
@@ -118,7 +125,7 @@ describe("HotkeyInput recording", () => {
     for (const repeat of [false, true, true]) {
       act(() => {
         window.dispatchEvent(
-          new KeyboardEvent("keydown", { key: "v", ctrlKey: true, shiftKey: true, repeat }),
+          new KeyboardEvent("keydown", { key: "v", code: "KeyV", ctrlKey: true, shiftKey: true, repeat }),
         );
       });
     }
