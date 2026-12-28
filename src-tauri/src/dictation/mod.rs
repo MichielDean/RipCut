@@ -710,6 +710,7 @@ pub fn run_dev_wav(
             return Err(e);
         }
     };
+    log::info!("dev dictate: endpoint={endpoint}");
     let wav = std::fs::read(wav_path).map_err(|e| format!("dev dictate read {wav_path:?}: {e}"))?;
     let state: State<'_, DictationState> = app.state();
     let delivery_start = Instant::now();

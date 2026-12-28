@@ -111,13 +111,15 @@ async function startTarget() {
   let windowId = '';
   for (let take = 1; !windowId && take <= 2; take += 1) {
     if (take > 1) {
-      spawnSync('/bin/sh', ['-c', 'pkill -f "[m]irror-target" || true'], { stdio: 'ignore' });
+      // scoped by path: a bare name sweep kills every mirror-target on
+      // a shared box (two gate sessions trample each other's targets)
+      spawnSync('/usr/bin/pkill', ['-f', bin], { stdio: 'ignore' });
       console.error('e2e: mirror-target window never mapped; respawning the target');
     }
     const child = spawn('/bin/sh', [
       '-c',
-      `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} GTK_USE_PORTAL=0 XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
-    ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), XDG_RUNTIME_DIR: targetRtdir, GTK_USE_PORTAL: '0' } });
+      `exec setsid env DISPLAY=${DISPLAY} E2E_TARGET_OUT=${bufferPath} E2E_TARGET_CTRL=${path.join(WORK, 'target-clear')} E2E_TARGET_EV=${path.join(OUT, 'logs', 'target-ev.log')} GTK_USE_PORTAL=0 XDG_RUNTIME_DIR=${targetRtdir} /usr/bin/dbus-run-session -- ${resolved} >> ${path.join(OUT, 'logs', 'target.log')} 2>&1`,
+    ], { stdio: 'ignore', detached: true, env: { ...dns.env, DISPLAY, E2E_TARGET_OUT: bufferPath, E2E_TARGET_CTRL: path.join(WORK, 'target-clear'), E2E_TARGET_EV: path.join(OUT, 'logs', 'target-ev.log'), XDG_RUNTIME_DIR: targetRtdir, GTK_USE_PORTAL: '0' } });
     child.unref();
     const ok = await pollUntil(() => {
       const found = xdotool(['search', '--onlyvisible', '--name', '^RipCutTarget$']).stdout.split('\n').filter(Boolean);
@@ -138,6 +140,15 @@ async function startTarget() {
   TARGET_WIN = windowId;
 }
 
+// the window that holds X focus right now: the paste delivers into
+// exactly this, so a missed paste names its address instead of a guess
+const activeWindowName = () => {
+  const id = xdotool(['getactivewindow']).stdout.split('\n').filter(Boolean)[0];
+  if (!id) return 'none';
+  return xdotool(['getwindowname', id]).stdout.trim() || `id ${id}`;
+};
+
+// focus the paste target AND verify
 const focusTarget = async () => {
   xdotool(['windowactivate', TARGET_WIN]);
   if (!xdotool(['windowactive', TARGET_WIN]).ok) {
@@ -244,8 +255,22 @@ const killApp = async () => {
   await pollUntil(() => spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8', timeout: 5000 }).status !== 0, { timeoutMs: 5000, intervalMs: 200 });
 };
 
-const startApp = async (extraArgs = []) => {
+// the previous app instance's receipt log, archived per phase: every
+// startApp wipes the log, so a leg that fails after the next launch has
+// no evidence left — the archive keeps every phase's receipts in the
+// artifact (e2e-out/logs/ripcut-debug-<n>.log)
+let archiveIndex = 0;
+const archiveViewLog = () => {
+  try {
+    if (fs.existsSync(VIEW_LOG)) {
+      fs.cpSync(VIEW_LOG, path.join(OUT, 'logs', `ripcut-debug-${archiveIndex++}.log`), { force: true });
+    }
+  } catch {}
   fs.rmSync(VIEW_LOG, { force: true });
+};
+
+const startApp = async (extraArgs = []) => {
+  archiveViewLog();
   fs.rmSync(store.storePath, { force: true });
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
   // a session bus: the tray/StatusNotifier path wants D-Bus even on X11
@@ -295,6 +320,26 @@ const lastViewLine = () => {
   try {
     const lines = fs.readFileSync(VIEW_LOG, 'utf8').split('\n').filter((l) => l.includes('view rendered:'));
     return lines[lines.length - 1] || '';
+  } catch {
+    return '';
+  }
+};
+
+// the step-render baseline: the log length before the step dispatch and
+// the first receipt line rendered past it (see scenarios.mjs walk leg)
+const viewLogLength = () => {
+  try {
+    return fs.statSync(VIEW_LOG).size;
+  } catch {
+    return 0;
+  }
+};
+
+const viewLineAfter = (offset) => {
+  try {
+    const body = fs.readFileSync(VIEW_LOG, 'utf8');
+    const at = body.indexOf('view rendered:', offset);
+    return at < 0 ? '' : body.slice(at, body.indexOf('\n', at));
   } catch {
     return '';
   }
@@ -435,6 +480,17 @@ const resendUp = () => {
   return xdotool(['keyup', 'ctrl']);
 };
 
+// release the chord's r+shift but keep Ctrl held: the app dispatches the
+// resend while the keys are still down, and its delivery's Ctrl press
+// racing a harness Ctrl keyup turned pastes into a typed literal 'v'.
+// Only Ctrl stays held — the full chord held (the bezel leg) opens the
+// bezel over the paste address, so r+shift leave before any hold.
+const resendReleaseKeepCtrl = () => {
+  xdotool(['keyup', 'r']);
+  xdotool(['keyup', 'shift']);
+  return { ok: true };
+};
+
 const pillWindowId = () => {
   const r = xdotool(['search', '--onlyvisible', '--name', '^RipCut Dictation$']);
   return r.stdout.split('\n').filter(Boolean)[0] || null;
@@ -523,6 +579,14 @@ const panelFocus = async () => {
   // activate only: a titlebar click arms the WM's move state and swallows
   // the synthetic key that follows (measured on this Xvfb/openbox pair)
   xdotool(['windowactivate', id], { loud: true });
+  // verify the activation took: a recurring press failure needs facts —
+  // name the window that actually holds focus when it is not the panel
+  const active = xdotool(['getactivewindow']).stdout.split('\n').filter(Boolean)[0] || 'none';
+  if (active !== id) {
+    const name = xdotool(['getwindowname', active], { loud: true }).stdout.trim();
+    console.error(`e2e: panel focus: active window '${name}' (${active}) is not the panel (${id})`);
+    return false;
+  }
   return true;
 };
 
@@ -589,7 +653,7 @@ export async function run(ctx) {
   // leftover sweep: a previous run's app may still hold the singleton
   // port (its 'duplicate launch exits' would insta-kill this run's app)
   spawnSync('/usr/bin/pkill', ['-f', APP]);
-  spawnSync('/bin/sh', ['-c', 'pkill -f "[m]irror-target" || true']);
+  spawnSync('/usr/bin/pkill', ['-f', path.join(repoRoot, 'src-tauri/target/release/mirror-target')]);
   fs.chmodSync(APP, 0o755);
   for (const need of ['node', 'openssl', 'Xvfb', 'xdotool', 'xclip', 'openbox', 'import', 'convert', 'python3', 'dbus-run-session']) {
     const probe = spawnSync('/usr/bin/env', [need, '--version'], { encoding: 'utf8' });
@@ -686,6 +750,8 @@ const api = {
   dictationsPath: () => path.join(APP_DATA, 'dictations.json'),
   appVersionFromPackage,
   lastViewLine,
+  viewLogLength,
+  viewLineAfter,
   viewLogContains,
   viewLogPath: () => VIEW_LOG,
   appStdoutPath: () => path.join(WORK, 'app-stdout.log'),
@@ -694,6 +760,7 @@ const api = {
   readTarget,
   waitTargetText,
   focusTarget,
+  activeWindowName,
   resetTarget,
   chordOpen,
   chordRelease,
@@ -714,6 +781,7 @@ const api = {
   dictateUp,
   resendDown,
   resendUp,
+  resendReleaseKeepCtrl,
   waitPanelVisible,
   panelRect,
   panelFocus,

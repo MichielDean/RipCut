@@ -41,7 +41,13 @@ pub fn enigo_paste(modifier: enigo::Key, init_error_prefix: &str) -> Result<(), 
     use enigo::{Direction, Enigo, Key, Keyboard, Settings};
     let mut enigo =
         Enigo::new(&Settings::default()).map_err(|e| format!("{init_error_prefix}{e}"))?;
+    // stale modifiers release first: a chord still held over the paste
+    // (a user's own fingers, or the e2e harness's released-late keys)
+    // leaves Control pressed with no fresh transition — a duplicate press
+    // yields no event, the target's key state never re-arms Control, and
+    // the v click types nothing (observed on the CI rig, run 52021549033)
     let _ = enigo.key(Key::Shift, Direction::Release);
+    let _ = enigo.key(modifier, Direction::Release);
     std::thread::sleep(std::time::Duration::from_millis(30));
     let _ = enigo.key(modifier, Direction::Press);
     std::thread::sleep(std::time::Duration::from_millis(30));

@@ -25,17 +25,22 @@ pub const PANEL_TITLE: &str = "RipCut Dictation History";
 pub const PANEL_WIDTH: f64 = 460.0;
 pub const PANEL_HEIGHT: f64 = 620.0;
 
-/// Creates the panel webview, hidden. Built visible then hidden
-/// pre-event-loop: the same Linux GTK mapping fact the pill dodges
-/// (a hidden-built window never maps when later shown).
+/// Creates the panel webview, hidden. macOS/Linux build visible then hide
+/// pre-event-loop: a hidden-built window never maps when later shown there
+/// (the Linux GTK mapping fact the pill dodges too). Windows builds
+/// hidden at creation: a visible-then-hide build maps the window for a
+/// frame before the hide lands, flashing a small empty window at every
+/// app launch (the settings window proves hidden-built windows show
+/// fine on Windows).
 pub fn create(app: &AppHandle<Wry>) {
-    let window = match WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::default())
+    let builder = WebviewWindowBuilder::new(app, PANEL_LABEL, WebviewUrl::default())
         .title(PANEL_TITLE)
         .inner_size(PANEL_WIDTH, PANEL_HEIGHT)
         .min_inner_size(380.0, 320.0)
-        .resizable(true)
-        .build()
-    {
+        .resizable(true);
+    #[cfg(target_os = "windows")]
+    let builder = builder.visible(false);
+    let window = match builder.build() {
         Ok(window) => window,
         Err(e) => {
             log::error!("panel window build failed: {e}");
@@ -61,9 +66,11 @@ pub fn panel_log(app: AppHandle, message: String) {
 }
 
 /// The panel's render receipt (the e2e view-receipt chain): the page
-/// reports the settled list shape; the command stamps the app version
-/// (a stale cached frontend logs an old `app=` — the version check the
-/// ui-renders beat and the panel beats share).
+/// reports the settled list shape; the command stamps the tree's Cargo
+/// version, exactly like report_view and report_pill — on a release run
+/// the build stamps package_info with the tag while the tree still holds
+/// the pre-sync version, so a stamped receipt can never match the
+/// version the e2e driver reads from the checkout's package.json.
 #[tauri::command]
 pub fn dictation_panel_report(
     app: AppHandle,
@@ -71,7 +78,7 @@ pub fn dictation_panel_report(
     groups: usize,
     discarded_shown: bool,
 ) {
-    let version = app.package_info().version.to_string();
+    let version = env!("CARGO_PKG_VERSION").to_string();
     crate::diag::app_log(
         &app,
         &format!(

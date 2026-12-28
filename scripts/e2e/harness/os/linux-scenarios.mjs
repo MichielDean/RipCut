@@ -6,6 +6,7 @@
 // image, duplicate) come from scenarios.mjs.
 import { pollUntil, sleep } from '../lib/poll.mjs';
 import { makeMinimalRedPng } from '../lib/red-png.mjs';
+import dns from 'node:process';
 import fs from 'node:fs';
 
 // app-side paste receipt: 'paste write outcome: Ok' in the app's stdout
@@ -35,6 +36,14 @@ export async function runLinux(ctx) {
   const { report } = ctx;
   const os = ctx.os;
 
+  // E2E_ONLY=csv of scenario names runs only those legs (a local debug
+  // filter): the adapter still wires everything; unnamed legs are
+  // skipped through a no-op stub, so each leg's own preconditions read
+  // honestly
+  const only = (dns.env.E2E_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const want = (name) => !only.length || only.includes(name);
+  const gate = (asyncImpl, name) => (want(name) ? asyncImpl() : Promise.resolve(0));
+
   const capture = await import('../../scenarios.mjs');
   const core = {
     captureText: capture.captureText,
@@ -43,30 +52,30 @@ export async function runLinux(ctx) {
     imageCapture: capture.imageCapture,
   };
 
-  await core.captureText(ctx);
-  await core.uiRenders(ctx);
-  await cancelPaste(ctx);
-  await releasePaste(ctx);
-  await walk(ctx);
-  await searchPaste(ctx);
-  await roundTrip(ctx);
-  await core.dedupeCap(ctx);
-  await core.imageCapture(ctx);
-  await selfPasteGuard(ctx);
-  await capture.duplicateLaunch(ctx);
+  await gate(() => core.captureText(ctx), 'capture-text');
+  await gate(() => core.uiRenders(ctx), 'ui-renders');
+  await gate(() => cancelPaste(ctx), 'cancel-paste');
+  await gate(() => releasePaste(ctx), 'release-paste');
+  await gate(() => walk(ctx), 'walk');
+  await gate(() => searchPaste(ctx), 'search-paste');
+  await gate(() => roundTrip(ctx), 'roundtrip');
+  await gate(() => core.dedupeCap(ctx), 'dedupe-cap');
+  await gate(() => core.imageCapture(ctx), 'image-capture');
+  await gate(() => selfPasteGuard(ctx), 'self-paste-guard');
+  await gate(() => capture.duplicateLaunch(ctx), 'duplicate-launch');
   // the dictation pill beats: pillBeats sets the stub server's endpoint
   // on dns.env and restarts the app, so the registration and the spawn
   // env line up (the endpoint is the app's spawn-inherited fact)
   const { pillBeats } = await import('../../pill-beats.mjs');
-  await pillBeats(ctx);
+  await gate(() => pillBeats(ctx), 'pill');
   // the dev-wav dictation legs (issue #216): deliver → slot → concealed
   // write → suppression, then the registered-chord cancel/silence legs
   const { dictationBeats } = await import('../../dictation-beats.mjs');
-  await dictationBeats(ctx);
+  await gate(() => dictationBeats(ctx), 'dictation');
   // the dictation panel beats (#200): open-from-tray + mutation and
   // re-transcribe receipts, served by the harness dictation stub
   const { panelBeats } = await import('../../panel-beats.mjs');
-  await panelBeats(ctx);
+  await gate(() => panelBeats(ctx), 'panel');
   os.copyTapLog();
   return 0;
 }

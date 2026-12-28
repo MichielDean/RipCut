@@ -141,8 +141,14 @@ export async function dictationBeats(ctx) {
     await os.startApp(['--dictate-dev', wav, '--dictate-delay', '4000']);
 
     let markers = null;
+    // a dev take that errors fast-fails the leg with the reason: the
+    // transport's per-attempt timeout can outlive this leg's budget, so a
+    // hung transcribe would otherwise read as a silent 30 s timeout
+    const failBase = countOf(os, 'dev dictate failed');
     const delivered = await pollUntil(async () => {
+      await (os.requireTarget ?? os.focusTarget)?.();
       const ok = os.readTarget().includes(TRANSCRIPT);
+      if (countOf(os, 'dev dictate failed') > failBase) return true; // the app named the failure; the verdict is false
       // read the conceal markers on the same tick the delivery lands:
       // the pasteboard still holds the concealed write right then
       if (ok && markers === null && os.clipboardConcealMarkers) {
@@ -150,10 +156,13 @@ export async function dictationBeats(ctx) {
       }
       return ok;
     }, { timeoutMs: 30_000, intervalMs: 300 });
-    record('dictation-deliver', verdict(delivered), delivered
+    const failLines = readIf(os.appStdoutPath()).split('\n').filter((l) => l.includes('dev dictate failed')).slice(failBase);
+    const devFailLine = failLines.slice(-1)[0] || '';
+    const deliveredOk = delivered && devFailLine === '';
+    record('dictation-deliver', verdict(deliveredOk), deliveredOk
       ? 'the dev wav rode the real chain: upload → slot → paste plan → the focused mirror target'
       : `the transcript never reached the mirror target ('${
-        os.readTarget().slice(-120)}'); stdout tail: ${readIf(os.appStdoutPath()).trim().split('\n').slice(-3).join(' | ').slice(-300)}`);
+        os.readTarget().slice(-120)}')${devFailLine ? `; app said: '${devFailLine.slice(0, 180)}'` : '; no dev-take failure receipt'}`);
 
     // leg 3 — the slot: the transcript recorded as dictations.json `head`,
     // same text that got pasted, with the entry shape intact — and the
@@ -245,8 +254,14 @@ export async function dictationBeats(ctx) {
     const settingsWav = path.join(ctx.workDir, 'dictation-settings-fixture.wav');
     writeWav(settingsWav);
     await os.startApp(['--dictate-dev', settingsWav, '--dictate-delay', '4000']);
+    // the paste address is re-asserted per tick: this take's delivery raced
+    // X focus drift under load the same way the deliver leg did (local
+    // run final-sample2, shared-box load)
     const settingsDelivered = await pollUntil(
-      () => os.readTarget().includes(SETTINGS_TRANSCRIPT),
+      async () => {
+        await (os.requireTarget ?? os.focusTarget)?.();
+        return os.readTarget().includes(SETTINGS_TRANSCRIPT);
+      },
       { timeoutMs: 30_000, intervalMs: 300 },
     );
     record('dictation-settings-endpoint', verdict(settingsDelivered), settingsDelivered
@@ -413,10 +428,29 @@ export async function dictationBeats(ctx) {
       // holds focus at the beat
       await (os.requireTarget ?? os.focusTarget)();
       const targetLen = os.readTarget().length;
-      const down = await os.resendDown();
-      const up = await os.resendUp();
       const head = slotHeadPath(os.dictationsPath?.() ?? path.join(os.appDataDir(), 'dictations.json'))?.text ?? '';
       const beatOk = (reply) => Boolean(reply && reply.ok);
+      const down = await os.resendDown();
+      // the release window is deterministic, both directions: a Ctrl keyup
+      // landing between the delivery's Ctrl press and the v click turns
+      // the paste into a typed literal 'v' (four identical CI/local
+      // failures), and a release racing INTO the press leaves the target's
+      // Control state un-armed. The app's paste now clears stale Shift and
+      // its modifier before pressing (platform.rs enigo_paste — a held
+      // chord re-arms the transition), so Ctrl stays held until the app's
+      // own paste-back receipt lands on the stdout log, then releases:
+      // the harness's keys can no longer touch the press→click window,
+      // and a chord held over the paste is the bezel leg (run
+      // 52014368371) — r and shift leave immediately
+      const stdoutBefore = readIf(os.appStdoutPath()).length;
+      if (os.resendReleaseKeepCtrl) {
+        await os.resendReleaseKeepCtrl();
+        await pollUntil(
+          () => readIf(os.appStdoutPath()).slice(stdoutBefore).includes('paste-back sent via enigo'),
+          { timeoutMs: 8_000, intervalMs: 100 },
+        );
+      }
+      const up = await os.resendUp();
       if (!beatOk(down) || !beatOk(up)) {
         // a beat-server rejection (SendInput retry exhaustion) is its own
         // verdict — the press never existed; a missing reply shape is as
@@ -427,13 +461,23 @@ export async function dictationBeats(ctx) {
         // the leg must fail honestly when there is nothing in the store
         record('dictation-resend', 'fail', 'the slot head is empty: no take recorded, nothing to re-paste');
       } else {
+        // the paste can land on either side of the release; the poll
+        // re-asserts the paste address on every tick (a surface that maps
+        // mid-window takes X focus with it — the pill error surface, run
+        // 52021549033: the app logged outcome Ok and paste-back sent
+        // while the target buffer never grew) and a miss names the
+        // window that held focus
         const resent = await pollUntil(
-          () => os.readTarget().slice(targetLen).includes(head),
+          async () => {
+            await (os.requireTarget ?? os.focusTarget)?.();
+            return os.readTarget().slice(targetLen).includes(head);
+          },
           { timeoutMs: 20_000, intervalMs: 300 },
         );
+        const finalBuffer = os.readTarget();
         record('dictation-resend', verdict(resent), resent
           ? `the resend chord re-pasted the slot head into the focused mirror target (head '${head.slice(0, 40)}' delivered with zero capture; the head stays the head)`
-          : `the resend press pasted nothing (slot head '${head.slice(0, 60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase}, target tail '${os.readTarget().slice(-60)}')`);
+          : `the resend press pasted nothing (slot head '${head.slice(0, 60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase}, paste-back receipts ${countOf(os, 'paste-back sent via enigo')}, targetLen=${targetLen} finalLen=${finalBuffer.length} headInFull=${finalBuffer.includes(head)} focus='${os.activeWindowName?.() ?? 'n/a'}' target tail '${finalBuffer.slice(-60)}')`);
       }
     }
   } finally {
