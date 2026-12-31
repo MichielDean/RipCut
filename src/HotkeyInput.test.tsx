@@ -87,14 +87,14 @@ describe("HotkeyInput recording", () => {
     expect(onCommit).toHaveBeenCalledWith("");
   });
 
-  it("bare keys record but never commit (combos carry a modifier)", async () => {
+  it("commits a bare F-key with no modifier", async () => {
     const onCommit = vi.fn();
     render(<HotkeyInput label="Paste hotkey" value="Ctrl+Shift+V" onCommit={onCommit} />);
     await userEvent.click(pill());
 
-    key({ key: "F5" });
+    key({ key: "F5", code: "F5" });
 
-    expect(onCommit).not.toHaveBeenCalled();
+    expect(onCommit).toHaveBeenCalledWith("F5");
     expect(hotkeyInvokes()[1]).toBe("resume_global_hotkeys");
   });
 
@@ -134,14 +134,15 @@ describe("HotkeyInput recording", () => {
     expect(hotkeyInvokes()).toContain("resume_global_hotkeys");
   });
 
-  it("a bare letter press does not commit (results must contain a modifier)", async () => {
+  it("commits a bare letter press with no modifier", async () => {
     const onCommit = vi.fn();
     render(<HotkeyInput label="Paste hotkey" value="Ctrl+Shift+V" onCommit={onCommit} />);
     await userEvent.click(pill());
 
     key({ key: "q" });
 
-    // describes as "Q" but the pill only commits combos with modifiers
-    expect(onCommit).not.toHaveBeenCalled();
+    // single keys bind without modifiers: the backend parses the same
+    // bare-token form (settings.rs Hotkey::to_shortcut, empty modifiers)
+    expect(onCommit).toHaveBeenCalledWith("Q");
   });
 });

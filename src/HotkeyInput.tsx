@@ -35,7 +35,9 @@ export default function HotkeyInput({
       invoke(commands.resumeGlobalHotkeys).catch(() => {});
       if (result === "__clear__") {
         onCommit("");
-      } else if (result !== "__cancel__" && result && result.includes("+")) {
+      // bare keys ("F5", "Space", …) bind too: only the cancel marker
+      // is rejected here, and finish() receives no other falsy result
+      } else if (result !== "__cancel__" && result) {
         onCommit(result);
       }
       setDisplay(null);
