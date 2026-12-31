@@ -87,6 +87,8 @@ export default function Pill() {
             // stale loud peak from the last take must not flatten it
             levels.current = [];
             peak.current = PEAK_FLOOR;
+            grewRef.current = false;
+            setGrew(false);
           }
         }),
       );
@@ -99,6 +101,10 @@ export default function Pill() {
             level,
           );
           levels.current = [...levels.current.slice(-(WAVE_BARS - 1)), level];
+          if (!grewRef.current) {
+            grewRef.current = true;
+            setGrew(true);
+          }
           // one render per sample (~30/s of a tiny tree — cheap to paint,
           // and the bars stay in lockstep with the audio)
           setWaveTick((t) => t + 1);
@@ -196,6 +202,12 @@ export default function Pill() {
     drag.current = null;
   };
 
+  // Compact start: a take begins as a small pulsing bar; the first
+  // audible level sample tells the backend to grow the pill (the Rust
+  // resize keeps the center fixed), and this flag swaps the waveform in.
+  const [grew, setGrew] = useState(false);
+  const grewRef = useRef(false);
+
   const wave = (): number[] => {
     void waveTick;
     if (stage === "recording") {
@@ -230,7 +242,11 @@ export default function Pill() {
         >
           ✕
         </button>
-        <Waveform processing={processing} bars={wave()} active={stage === "recording"} />
+        {stage === "recording" && !grew ? (
+          <span className="pill-idle-mic" data-testid="pill-compact-mic">🎙</span>
+        ) : (
+          <Waveform processing={processing} bars={wave()} active={stage === "recording"} />
+        )}
       </div>
     );
   }
