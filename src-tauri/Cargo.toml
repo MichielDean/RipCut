@@ -1,6 +1,6 @@
 [package]
 name = "ripcut"
-version = "1.27.5"
+version = "1.27.6"
 default-run = "ripcut"
 description = "Keyboard-first clipboard history manager for Windows, macOS and Linux"
 authors = []
