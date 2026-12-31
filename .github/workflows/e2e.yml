@@ -57,8 +57,8 @@ jobs:
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         uses: actions/cache@v6
         with:
-          # archives only: /var/lib/apt/lists breaks the cache save (tar
-          # exit 2 on mutating state); apt-get update re-populates it cheaply
+          # archives only: the root-owned lock/partial files inside the
+          # archives directory block the save; the cleanup step removes them
           path: |
             /var/cache/apt/archives
           key: apt-linux-e2e-${{ steps.aptweek.outputs.week }}
@@ -71,6 +71,9 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq -o Acquire::Retries=10
           sudo apt-get install -y -qq -o Acquire::Retries=10 xvfb xclip xdotool openbox imagemagick dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3 libayatana-appindicator3-1 libasound2-dev
+          # root-owned lock/partial files block the cache save (tar cannot
+          # read them); removing them lets the post-job save succeed
+          sudo rm -rf /var/cache/apt/archives/partial /var/cache/apt/archives/lock
           chmod +x src-tauri/target/release/ripcut src-tauri/target/release/mirror-target
       - name: harness lint + wiring check
         if: inputs.heavy != 'false'

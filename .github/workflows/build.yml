@@ -88,8 +88,8 @@ jobs:
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         uses: actions/cache@v6
         with:
-          # archives only: /var/lib/apt/lists breaks the cache save (tar
-          # exit 2 on mutating state) and its absence just re-runs apt-get update
+          # archives only: the root-owned lock/partial files inside the
+          # archives directory block the save; the cleanup step removes them
           path: |
             /var/cache/apt/archives
           key: apt-linux-dev-${{ steps.aptweek.outputs.week }}
@@ -100,6 +100,9 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libpipewire-0.3-dev libgbm-dev libegl-dev libasound2-dev
+          # root-owned lock/partial files block the cache save (tar cannot
+          # read them); removing them lets the post-job save succeed
+          sudo rm -rf /var/cache/apt/archives/partial /var/cache/apt/archives/lock
       - name: install frontend deps
         if: inputs.heavy != 'false'
         run: npm ci
