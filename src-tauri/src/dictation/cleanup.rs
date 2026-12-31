@@ -16,6 +16,118 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+/// The custom vocabulary block's ceiling, in characters: the lists are
+/// user-owned so they are honest free text, but a runaway paste must
+/// not drown the transcript itself. Entries accumulate until the cap;
+/// the rest are dropped.
+const MAX_VOCAB_CHARS: usize = 4000;
+
+/// Entry-count ceilings, the same runaway-paste posture as the char
+/// cap: generous for a spelling list, bounded for a prompt.
+const MAX_NAMES: usize = 200;
+const MAX_DICTIONARY: usize = 200;
+
+/// The user's names, free text split on newlines, commas and
+/// semicolons: trimmed, empties dropped, deduped case-insensitively
+/// (the same lenient paste grammar the dictation apps in the wild
+/// accept, because the textarea is pasted into more than typed into).
+pub fn parse_names(raw: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for part in raw.split(['\n', ',', ';']) {
+        let name = part.trim();
+        if name.is_empty()
+            || names
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(name))
+            || names.len() >= MAX_NAMES
+        {
+            continue;
+        }
+        names.push(name.to_string());
+    }
+    names
+}
+
+/// The user's corrections, one mapping per line: `wrong -> right`
+/// (the unicode arrow is tolerated). Lines without a separator, blank
+/// sides, or a duplicated left side contribute nothing — a lenient
+/// read, because a half-edited line must never reach the prompt as a
+/// garbled instruction.
+pub fn parse_dictionary(raw: &str) -> Vec<(String, String)> {
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for line in raw.lines() {
+        let Some((wrong, right)) = line.split_once("->").or_else(|| line.split_once("→")) else {
+            continue;
+        };
+        let (wrong, right) = (wrong.trim(), right.trim());
+        if wrong.is_empty()
+            || right.is_empty()
+            || entries
+                .iter()
+                .any(|(existing, _)| existing.eq_ignore_ascii_case(wrong))
+            || entries.len() >= MAX_DICTIONARY
+        {
+            continue;
+        }
+        entries.push((wrong.to_string(), right.to_string()));
+    }
+    entries
+}
+
+/// The vocabulary block appended after the base system prompt: the
+/// high-priority spelling instruction, then the names line, then the
+/// correction lines — each section present only when its list is
+/// non-empty. One prose line per entry keeps the block readable by a
+/// small local model.
+fn vocabulary_block(names_raw: &str, dictionary_raw: &str) -> Option<String> {
+    let names = parse_names(names_raw);
+    let dictionary = parse_dictionary(dictionary_raw);
+    if names.is_empty() && dictionary.is_empty() {
+        return None;
+    }
+    let mut block = String::from(
+        "Custom vocabulary (high priority): use these exact spellings in \
+         the output when relevant.\n",
+    );
+    if !names.is_empty() {
+        block.push_str(
+            "Names — when a spoken word or phrase sounds like one of \
+            these names (a phonetic near-miss), correct it to the exact listed \
+            spelling, e.g. \"cron thee\" -> Kranthi:\n",
+        );
+        block.push_str(&names.join(", "));
+        block.push('\n');
+    }
+    if !dictionary.is_empty() {
+        block.push_str(
+            "Corrections — wherever the text before -> appears in the output, \
+             replace it with the exact text after it:\n",
+        );
+        for (wrong, right) in &dictionary {
+            block.push_str(&format!("{wrong} -> {right}\n"));
+        }
+    }
+    // the ceiling only sheds whole lines (each line is a heading or one
+    // entry), so what survives stays coherent; a single line over the
+    // cap on its own is hard-truncated rather than lost — the header
+    // must always survive
+    if block.chars().count() > MAX_VOCAB_CHARS {
+        let mut bounded = String::new();
+        for line in block.lines() {
+            let candidate = format!("{}{}\n", bounded, line);
+            if candidate.chars().count() > MAX_VOCAB_CHARS {
+                if bounded.is_empty() {
+                    bounded = line.chars().take(MAX_VOCAB_CHARS).collect();
+                }
+                break;
+            }
+            bounded = candidate;
+        }
+        block = bounded;
+    }
+    Some(block)
+}
+
 /// Timeout budget for one cleanup call: an LLM answering a short
 /// transcript, so generous but bounded — and always followed by the
 /// fallback, never a blocked take.
@@ -39,12 +151,24 @@ pub struct CleanupConfig {
     pub model: String,
     /// The system prompt; empty = [`DEFAULT_PROMPT`].
     pub prompt: String,
+    /// The user's custom names, free text (one per line; commas and
+    /// semicolons also separate). Parsed per take by [`parse_names`].
+    pub custom_names: String,
+    /// The user's `wrong -> right` corrections, free text (one per
+    /// line). Parsed per take by [`parse_dictionary`].
+    pub custom_dictionary: String,
 }
 
 impl CleanupConfig {
     /// A configured pass (non-empty endpoint) with the fields trimmed;
     /// empty model/prompt fall back to the built-in rules.
-    pub fn from_settings(endpoint: &str, model: &str, prompt: &str) -> Option<Self> {
+    pub fn from_settings(
+        endpoint: &str,
+        model: &str,
+        prompt: &str,
+        custom_names: &str,
+        custom_dictionary: &str,
+    ) -> Option<Self> {
         let endpoint = endpoint.trim();
         if endpoint.is_empty() {
             return None;
@@ -53,6 +177,8 @@ impl CleanupConfig {
             endpoint: endpoint.to_string(),
             model: model.trim().to_string(),
             prompt: prompt.trim().to_string(),
+            custom_names: custom_names.to_string(),
+            custom_dictionary: custom_dictionary.to_string(),
         })
     }
 
@@ -61,6 +187,19 @@ impl CleanupConfig {
             DEFAULT_PROMPT
         } else {
             &self.prompt
+        }
+    }
+
+    /// The complete system prompt sent on the wire: the base prompt
+    /// (the user's own, or the built-in default) with the custom
+    /// vocabulary block appended after it. Appending — never
+    /// intermixing — keeps the user's own prompt in its voice and the
+    /// vocabulary as data the pass consults, the layering the cleanup
+    /// model honors.
+    pub fn full_system_prompt(&self) -> String {
+        match vocabulary_block(&self.custom_names, &self.custom_dictionary) {
+            Some(block) => format!("{}\n\n{}", self.system_prompt().trim(), block),
+            None => self.system_prompt().to_string(),
         }
     }
 
@@ -151,7 +290,14 @@ pub async fn cleanup_transcript(config: &CleanupConfig, transcript: &str) -> Opt
         }
     };
     let started = std::time::Instant::now();
-    match chat_completion_once(&url, &config.model, config.system_prompt(), transcript).await {
+    match chat_completion_once(
+        &url,
+        &config.model,
+        &config.full_system_prompt(),
+        transcript,
+    )
+    .await
+    {
         Ok(text) => {
             log::info!(
                 "dictation cleanup: {} ms, cleaned {} -> {} chars",
@@ -295,50 +441,58 @@ mod tests {
     #[test]
     fn empty_endpoint_disables_the_pass() {
         assert_eq!(
-            CleanupConfig::from_settings("", "m", "p"),
+            CleanupConfig::from_settings("", "m", "p", "", ""),
             None,
             "empty endpoint = pass disabled, the pre-cleanup wire"
         );
-        assert_eq!(CleanupConfig::from_settings("   ", "m", "p"), None);
+        assert_eq!(CleanupConfig::from_settings("   ", "m", "p", "", ""), None);
     }
 
     #[test]
     fn blank_fields_fall_back_to_builtin_rules() {
-        let config = CleanupConfig::from_settings("http://h:11434/v1", "  ", " ").expect("some");
+        let config =
+            CleanupConfig::from_settings("http://h:11434/v1", "  ", " ", " ", " ").expect("some");
         assert_eq!(config.model, "");
         assert_eq!(config.system_prompt(), DEFAULT_PROMPT);
+        // absent vocabulary, the full prompt is exactly the base
+        assert_eq!(config.full_system_prompt(), DEFAULT_PROMPT);
     }
 
     #[test]
     fn custom_prompt_wins_over_the_default() {
-        let config =
-            CleanupConfig::from_settings("http://h:1/v1", "m", "keep it verbatim").expect("some");
+        let config = CleanupConfig::from_settings("http://h:1/v1", "m", "keep it verbatim", "", "")
+            .expect("some");
         assert_eq!(config.system_prompt(), "keep it verbatim");
     }
 
     #[test]
     fn urls_join_the_openai_base() {
-        let config =
-            CleanupConfig::from_settings("http://192.168.1.20:11434/v1", "", "").expect("some");
+        let config = CleanupConfig::from_settings("http://192.168.1.20:11434/v1", "", "", "", "")
+            .expect("some");
         assert_eq!(
             config.chat_url().unwrap(),
             "http://192.168.1.20:11434/v1/chat/completions"
         );
         // trailing slash tolerated
-        let config = CleanupConfig::from_settings("http://h:1/v1/", "", "").expect("some");
+        let config = CleanupConfig::from_settings("http://h:1/v1/", "", "", "", "").expect("some");
         assert_eq!(config.chat_url().unwrap(), "http://h:1/v1/chat/completions");
         // no /v1 in the base: the join stays literal, the user's base is
         // the authority
-        let config = CleanupConfig::from_settings("http://h:1", "", "").expect("some");
+        let config = CleanupConfig::from_settings("http://h:1", "", "", "", "").expect("some");
         assert_eq!(config.chat_url().unwrap(), "http://h:1/chat/completions");
     }
 
     #[tokio::test]
     async fn the_pass_posts_model_and_messages_and_reads_the_reply() {
         let server = StubServer::spawn("cleaned text");
-        let config =
-            CleanupConfig::from_settings(&format!("http://{}/v1", server.addr), "llama3.2:3b", "")
-                .expect("some");
+        let config = CleanupConfig::from_settings(
+            &format!("http://{}/v1", server.addr),
+            "llama3.2:3b",
+            "",
+            "",
+            "",
+        )
+        .expect("some");
         let cleaned = cleanup_transcript(&config, "um, raw text")
             .await
             .expect("cleaned");
@@ -352,19 +506,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_pass_sends_the_vocabulary_after_the_base_prompt() {
+        let server = StubServer::spawn("ok");
+        let config = CleanupConfig::from_settings(
+            &format!("http://{}/v1", server.addr),
+            "",
+            "my own rules",
+            "Kranthi, michiel",
+            "olama -> Ollama",
+        )
+        .expect("some");
+        cleanup_transcript(&config, "raw").await.expect("cleaned");
+        let body = server.bodies.lock().unwrap().join("\n");
+        // the user's prompt leads, the vocabulary block follows it on
+        // the same wire — never replaces it (serde_json sorts object
+        // keys, so the markers stay key-agnostic)
+        let sys_at = body
+            .find("\"content\":\"my own rules")
+            .expect("the user's prompt leads the system content");
+        assert!(body.contains("\"content\":\"my own rules\\n\\nCustom vocabulary (high priority)"));
+        assert!(body.contains("Kranthi, michiel"));
+        assert!(body.contains("olama -> Ollama"));
+        let names_at = body.find("Kranthi, michiel").expect("names present");
+        assert!(
+            names_at > sys_at,
+            "the vocabulary rides after the base prompt"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_vocabulary_sends_the_base_prompt_alone() {
+        let server = StubServer::spawn("ok");
+        let config = CleanupConfig::from_settings(
+            &format!("http://{}/v1", server.addr),
+            "",
+            "my own rules",
+            " \n,; ",
+            "no separator here",
+        )
+        .expect("some");
+        cleanup_transcript(&config, "raw").await.expect("cleaned");
+        let body = server.bodies.lock().unwrap().join("\n");
+        assert!(body.contains("my own rules"));
+        assert!(!body.contains("Custom vocabulary"));
+    }
+
+    // ——— the vocabulary parser and block ———
+
+    #[test]
+    fn names_parse_leniently_and_dedupe() {
+        assert_eq!(
+            parse_names("Kranthi, michiel\n Nazifa;  ;\nkranthi,Michiel"),
+            vec![
+                "Kranthi".to_string(),
+                "michiel".to_string(),
+                "Nazifa".to_string()
+            ],
+            "commas, semicolons and newlines all separate; case-insensitive dedupe"
+        );
+        assert!(parse_names("  \n, ;").is_empty());
+    }
+
+    #[test]
+    fn dictionary_parses_two_sided_lines_and_skips_the_rest() {
+        assert_eq!(
+            parse_dictionary(
+                "olama -> Ollama\nno separator\n -> lonely\nempty ->\nkalima → Colima\nolama -> Dup"
+            ),
+            vec![
+                ("olama".to_string(), "Ollama".to_string()),
+                ("kalima".to_string(), "Colima".to_string()),
+            ],
+            "both arrows work; invalid/blank/lone sides and duplicate lefts are dropped"
+        );
+    }
+
+    #[test]
+    fn the_block_contains_only_nonempty_sections() {
+        let config =
+            CleanupConfig::from_settings("http://h:1/v1", "", "base", "Kranthi", "").expect("some");
+        let full = config.full_system_prompt();
+        assert!(full.starts_with("base"));
+        assert!(full.contains("Kranthi"));
+        assert!(!full.contains("Corrections"));
+    }
+
+    #[tokio::test]
     async fn a_failing_cleanup_server_falls_back_instead_of_losing_the_take() {
         // bind then drop: the port is closed, the pass fails, fallback
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         drop(listener);
-        let config =
-            CleanupConfig::from_settings(&format!("http://{addr}/v1"), "", "").expect("some");
+        let config = CleanupConfig::from_settings(&format!("http://{addr}/v1"), "", "", "", "")
+            .expect("some");
         assert!(cleanup_transcript(&config, "raw").await.is_none());
     }
 
     #[tokio::test]
     async fn an_invalid_endpoint_falls_back_with_no_panic() {
-        let config = CleanupConfig::from_settings("not a url", "", "").expect("some");
+        let config = CleanupConfig::from_settings("not a url", "", "", "", "").expect("some");
         // the pass resolves None through the join error — logged fallback
         assert!(cleanup_transcript(&config, "x").await.is_none());
     }

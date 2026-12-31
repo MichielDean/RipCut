@@ -150,6 +150,16 @@ pub struct Settings {
     /// The cleanup system prompt. Empty = the built-in default polish
     /// prompt (see dictation::cleanup::DEFAULT_PROMPT).
     pub dictation_cleanup_prompt: String,
+    /// The user's custom vocabulary, one name per line (commas and
+    /// semicolons also separate). Injected into the cleanup system
+    /// prompt so the LLM corrects phonetic near-misses to the exact
+    /// listed spellings. Empty = nothing injected.
+    pub dictation_custom_names: String,
+    /// The user's custom corrections, one mapping per line: `wrong ->
+    /// right`. Injected into the cleanup system prompt so the LLM
+    /// replaces the left side with the right side. Empty = nothing
+    /// injected.
+    pub dictation_custom_dictionary: String,
     /// Password/exclusion rules: skip capture on a content-regex match
     /// (optionally process-scoped), an excluded source process, or a
     /// do-not-monitor marker convention. Default: the major password
@@ -250,6 +260,8 @@ impl Default for Settings {
             dictation_cleanup_endpoint: String::new(),
             dictation_cleanup_model: String::new(),
             dictation_cleanup_prompt: String::new(),
+            dictation_custom_names: String::new(),
+            dictation_custom_dictionary: String::new(),
             exclusions: crate::exclusions::default_rules(),
             window_size: None,
         }
@@ -488,6 +500,17 @@ pub enum FieldPatch {
     DictationCleanupModel(String),
     /// The cleanup system prompt; empty = the built-in default.
     DictationCleanupPrompt(String),
+    /// The user's custom names, one per line (commas and semicolons
+    /// also separate); empty = nothing injected into the cleanup
+    /// prompt. Free text — the cleanup prompt composer is the only
+    /// consumer, and unknown spacing is the user's intent.
+    DictationCustomNames(String),
+    /// The user's custom `wrong -> right` corrections, one per line;
+    /// empty = nothing injected. Free text for the same reason: a line
+    /// without a `->` separator contributes nothing (the composer
+    /// skips it), and policing the format here would reject a draft
+    /// mid-edit.
+    DictationCustomDictionary(String),
     /// The remembered input-device name for dictation; empty = system
     /// default. Any name is storable (a device can vanish — a mid-run
     /// disconnect); the capture side resolves and errors honestly at
@@ -760,6 +783,12 @@ fn commit(updated: &mut Settings, patch: FieldPatch) -> Result<Option<EffectKind
         }
         FieldPatch::DictationCleanupPrompt(prompt) => {
             updated.dictation_cleanup_prompt = prompt;
+        }
+        FieldPatch::DictationCustomNames(names) => {
+            updated.dictation_custom_names = names;
+        }
+        FieldPatch::DictationCustomDictionary(dictionary) => {
+            updated.dictation_custom_dictionary = dictionary;
         }
         FieldPatch::DictationKeepInHistory(value) => {
             updated.dictation_keep_in_history = value;
@@ -1672,6 +1701,8 @@ mod tests {
             dictation_cleanup_endpoint: "http://192.168.1.20:11434/v1".into(),
             dictation_cleanup_model: "llama3.2:3b".into(),
             dictation_cleanup_prompt: "keep it verbatim".into(),
+            dictation_custom_names: "Kranthi\nMichiel".into(),
+            dictation_custom_dictionary: "olama -> Ollama".into(),
             exclusions: vec![ExclusionRule::scoped("secret-[0-9]+", Some("Vault"))],
             window_size: Some(WindowSize {
                 width: 700,

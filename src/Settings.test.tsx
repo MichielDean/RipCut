@@ -189,8 +189,34 @@ describe("dictation settings (slice #201)", () => {
     });
   });
 
-  it("the test-connection probe reports health, model and proxy models", async () => {
+  it("the vocabulary textareas commit their fields on blur", async () => {
     await renderLoaded();
+    await openDictation();
+    const names = screen.getByLabelText(/Custom names/i);
+    await userEvent.type(names, "Kranthi");
+    fireEvent.blur(names);
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: {
+          field: "dictation_custom_names",
+          value: "Kranthi",
+        },
+      });
+    });
+    const dictionary = screen.getByLabelText(/Custom dictionary/i);
+    await userEvent.type(dictionary, "olama -> Ollama");
+    fireEvent.blur(dictionary);
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: {
+          field: "dictation_custom_dictionary",
+          value: "olama -> Ollama",
+        },
+      });
+    });
+  });
+
+  it("the test-connection probe reports health, model and proxy models", async () => {    await renderLoaded();
     await openDictation();
     await userEvent.click(
       screen.getByRole("button", { name: /Test dictation connection/i }),

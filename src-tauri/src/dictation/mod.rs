@@ -710,6 +710,8 @@ pub fn prepare_cleanup(app: &tauri::AppHandle<tauri::Wry>) -> Option<cleanup::Cl
             &s.dictation_cleanup_endpoint,
             &s.dictation_cleanup_model,
             &s.dictation_cleanup_prompt,
+            &s.dictation_custom_names,
+            &s.dictation_custom_dictionary,
         )
     })
 }
