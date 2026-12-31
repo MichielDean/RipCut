@@ -133,7 +133,7 @@ export default function SettingsPage() {
     move_pasted_to_top: true,
     cancel_key: "escape",
     dictation_trigger_mode: "hold",
-    pill_placement: "center",
+    pill_placement: "bottom-center",
     dictation_device: "",
     dictation_model: "",
     dictation_cleanup_endpoint: "",
@@ -234,7 +234,7 @@ export default function SettingsPage() {
         dictation_cleanup_endpoint: loaded.dictation_cleanup_endpoint ?? "",
         dictation_cleanup_model: loaded.dictation_cleanup_model ?? "",
         dictation_cleanup_prompt: loaded.dictation_cleanup_prompt ?? "",
-        pill_placement: loaded.pill_placement ?? "center",
+        pill_placement: loaded.pill_placement ?? "bottom-center",
         dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
         exclusionsText: exclusionsToText(exclusions ?? []),
       });
@@ -424,7 +424,7 @@ export default function SettingsPage() {
             dictation_cleanup_endpoint: loaded.dictation_cleanup_endpoint ?? "",
             dictation_cleanup_model: loaded.dictation_cleanup_model ?? "",
             dictation_cleanup_prompt: loaded.dictation_cleanup_prompt ?? "",
-            pill_placement: loaded.pill_placement ?? "center",
+            pill_placement: loaded.pill_placement ?? "bottom-center",
             dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
             exclusionsText: d.exclusionsText,
             exclusions,
@@ -623,9 +623,11 @@ export default function SettingsPage() {
             void applyField("pill_placement", v);
           }}
         >
-          <option value="center">Center</option>
+          <option value="bottom-center">Bottom center</option>
+          <option value="bottom-left">Bottom left</option>
           <option value="bottom-right">Bottom right</option>
           <option value="top-center">Top center</option>
+          <option value="center">Center</option>
         </select>
       </label>
 

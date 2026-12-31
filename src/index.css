@@ -474,59 +474,139 @@ body.pill {
   background: transparent;
 }
 
+/* State is an accent on one dark pill, never a repaint: the same
+   near-black glass body carries every stage, and the border + glow
+   shift per state. A take's stages flow into each other without the
+   body flashing between bright fills. */
 .pill-body {
   position: absolute;
   inset: 12px;           /* must match src-tauri/src/pill.rs PADDING_PX */
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: linear-gradient(180deg, #171a23, #101219);
+  box-shadow:
+    0 8px 28px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 10px;
   user-select: none;
   cursor: pointer;
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  /* the donor entrance: a 200ms scale-in so the take opens settled */
+  animation: pill-entrance 200ms cubic-bezier(0.2, 0, 0, 1);
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .pill-body {
+    animation: none;
+  }
+}
+
+/* idle: neutral until the mic is live */
 .pill-idle {
-  background: linear-gradient(135deg, #374151, #4b5563);
-  color: #f9fafb;
+  color: #9ca3af;
 }
 
-.pill-idle .pill-idle-mic,
+.pill-idle .pill-idle-mic {
+  font-size: 20px;
+  line-height: 1;
+}
+
+/* recording: a quiet dark capsule — donor-style, no glow while
+   listening; the waveform is the feedback */
+.pill-live {
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #eff6ff;
+}
+
+/* the identity slot inside the live/bodies */
+.pill-mic {
+  font-size: 18px;
+  line-height: 1;
+  flex: none;
+}
+
+.pill-divider {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.16);
+  margin: 0 2px;
+  flex: none;
+}
+
+/* the busy beat: a small spinner orb centered inside the body — the body
+   itself stays the honest hit region; macOS keeps a transparent window so
+   the orb floats alone there */
+.pill-busy {
+  border-color: rgba(251, 191, 36, 0.4);
+  color: #fde68a;
+}
+
+.pill-orb {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pill-spinner {
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  border: 2px solid rgba(251, 191, 36, 0.2);
+  border-top-color: #fbbf24;
+  animation: pill-spin 0.9s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes pill-spin {
+  to { transform: rotate(360deg); }
+}
+
+.pill-mic-busy {
+  animation: pill-mic 1.4s ease-in-out infinite;
+}
+
+/* delivered: a green check in the same small orb */
+.pill-done {
+  border-color: rgba(52, 211, 153, 0.55);
+  color: #a7f3d0;
+  cursor: default;
+}
+
+/* macOS has a transparent window: the orb is the whole surface */
+body.pill.mac .pill-busy,
+body.pill.mac .pill-done {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
 .pill-done .pill-done-check {
   font-size: 20px;
   line-height: 1;
 }
 
-.pill-live {
-  background: linear-gradient(135deg, #3b82f6, #6366f1);
-  color: #eff6ff;
-  animation: pill-pulse 1.2s ease-in-out infinite;
-}
-
-.pill-transcribing,
-.pill-stopping {
-  background: linear-gradient(135deg, #f59e0b, #d97706);
-  animation: none;
-}
-
-.pill-done {
-  background: linear-gradient(135deg, #10b981, #059669);
-  color: #ecfdf5;
-  cursor: default;
-}
-
+/* error: red accent, the reason still readable */
 .pill-error {
-  background: linear-gradient(135deg, #dc2626, #b91c1c);
-  color: #fef2f2;
+  border-color: rgba(248, 113, 113, 0.5);
+  box-shadow:
+    0 8px 28px rgba(0, 0, 0, 0.5),
+    0 0 18px rgba(220, 38, 38, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  color: #fecaca;
 }
 
 /* the server-unavailable cooldown face: the same shape as error, its own
    hue, and it stays past the error window (DISMISS_UNAVAILABLE) */
 .pill-unavailable {
-  background: linear-gradient(135deg, #c2410c, #9a3412);
-  color: #ffedd5;
+  border-color: rgba(251, 146, 60, 0.55);
+  color: #fed7aa;
 }
 
 .pill-error .pill-error-text {
@@ -538,7 +618,7 @@ body.pill {
 
 .pill-cancel {
   border: none;
-  background: rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.12);
   color: inherit;
   border-radius: 50%;
   width: 22px;
@@ -548,33 +628,49 @@ body.pill {
   cursor: pointer;
   padding: 0;
   flex: none;
+  margin-left: 4px;
 }
 
 .pill-cancel:hover {
-  background: rgba(255, 255, 255, 0.45);
+  background: rgba(255, 255, 255, 0.3);
 }
 
 .pill-wave {
+  position: relative;
+  width: 74px;           /* 19 bars × 4px pitch − one gap */
+  height: 26px;
+  overflow: hidden;
+  flex: none;
+  mask-image: linear-gradient(to right, transparent 0, #000 8px, #000 calc(100% - 6px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 8px, #000 calc(100% - 6px), transparent 100%);
+}
+
+.pill-wave-track {
   display: flex;
   align-items: center;
   gap: 2px;
-  height: 26px;
-  flex: 1;
+  height: 100%;
+  width: max-content;
+  will-change: transform;
 }
 
 .pill-bar {
-  width: 4px;
-  border-radius: 2px;
+  width: 2px;
+  flex: none;
+  border-radius: 999px;
   background: linear-gradient(180deg, #ffffff, #dbeafe);
   min-height: 2px;
   /* bars follow the ~30/s level samples: a short height fade reads as
      sound, a hard jump reads as redraw */
-  transition: height 50ms ease-out;
+  transition: height 80ms ease-out, opacity 80ms ease-out;
 }
 
-/* the compact start: the mic alone pulses until the first audible
-   sample grows the pill to its waveform */
-.pill-compact-mic {
+.pill-bar-live {
+  transform-origin: center;
+}
+
+/* the idle beat before a take claims the pill: the mic pulses */
+.pill-idle .pill-idle-mic {
   animation: pill-mic 1.2s ease-in-out infinite;
 }
 
@@ -583,13 +679,9 @@ body.pill {
   50% { opacity: 0.45; }
 }
 
-.pill-bar-live {
-  transform-origin: center;
-}
-
-@keyframes pill-pulse {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.04); }
+@keyframes pill-entrance {
+  from { opacity: 0; transform: scale(0.82); }
+  to   { opacity: 1; transform: scale(1); }
 }
 
 /* The pill's window is opaque everywhere except macOS (see the first
