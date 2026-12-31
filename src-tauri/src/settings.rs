@@ -102,8 +102,9 @@ pub struct Settings {
     /// send) or "toggle" (press flips). Default "hold" — the donor
     /// rhythm (Wispr Flow / OpenWispr hold).
     pub dictation_trigger_mode: String,
-    /// Where a never-dragged dictation pill lands: "center" (default),
-    /// "bottom-right", or "top-center" on the cursor's monitor. A dragged
+    /// Where a never-dragged dictation pill lands: "bottom-center"
+    /// (default), "bottom-right", "bottom-left", "top-center", or
+    /// "center" on the cursor's monitor. A dragged
     /// position is remembered per monitor and overrides this default.
     pub pill_placement: String,
     /// The resend-last-dictation chord (#198). Empty = disabled.
@@ -239,7 +240,7 @@ impl Default for Settings {
             // is the disabled state, never an error.
             hotkey_resend: String::new(),
             dictation_trigger_mode: "hold".to_string(),
-            pill_placement: "center".to_string(),
+            pill_placement: "bottom-center".to_string(),
             start_minimized: true,
             move_pasted_to_top: true,
             dictation_keep_in_history: false,
@@ -678,11 +679,17 @@ fn commit(updated: &mut Settings, patch: FieldPatch) -> Result<Option<EffectKind
             updated.dictation_trigger_mode = mode;
         }
         FieldPatch::PillPlacement(placement) => {
-            const PLACEMENTS: [&str; 3] = ["center", "bottom-right", "top-center"];
+            const PLACEMENTS: [&str; 5] = [
+                "center",
+                "bottom-center",
+                "bottom-left",
+                "bottom-right",
+                "top-center",
+            ];
             let placement = placement.trim().to_lowercase();
             if !PLACEMENTS.contains(&placement.as_str()) {
                 return Err(format!(
-                    "unrecognized pill placement {:?} (expected center, bottom-right, or top-center)",
+                    "unrecognized pill placement {:?} (expected bottom-center, bottom-left, bottom-right, top-center, or center)",
                     placement
                 ));
             }
@@ -1296,6 +1303,8 @@ mod tests {
             (FieldPatch::DictationTriggerMode("toggle".into()), true),
             (FieldPatch::DictationTriggerMode("hold".into()), true),
             (FieldPatch::DictationTriggerMode("banana".into()), false),
+            (FieldPatch::PillPlacement("bottom-center".into()), true),
+            (FieldPatch::PillPlacement("bottom-left".into()), true),
             (FieldPatch::PillPlacement("top-center".into()), true),
             (FieldPatch::PillPlacement("bottom-right".into()), true),
             (FieldPatch::PillPlacement("banana".into()), false),
@@ -1446,7 +1455,7 @@ mod tests {
             "hotkey_next": "Ctrl+Shift+Right",
             "hotkey_dictate": "Cmd+Shift+D",
             "dictation_trigger_mode": "hold",
-            "pill_placement": "center",
+            "pill_placement": "bottom-center",
             "history_limit": 100,
             "cancel_key": "escape",
             "start_minimized": true,

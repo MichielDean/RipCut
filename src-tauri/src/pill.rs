@@ -21,13 +21,12 @@ use tauri::{AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuild
 
 pub const PILL_LABEL: &str = "pill";
 
-/// Full and compact sizes in logical pixels. A take starts compact —
-/// a small rounded bar — and grows to the full waveform pill once the
-/// mic produces audio; terminal stages run full width so their text
-/// fits. The pill body is rendered inset by PADDING_PX so the frame
+/// Fixed footprint in logical pixels, the full waveform pill from the
+/// first frame of a take (no window resizes mid-take: a resize forces a
+/// position recompute that has mis-anchored the pill across monitors).
+/// The pill body is rendered inset by PADDING_PX so the frame
 /// edges stay click-through; the frontend draws with the same constant.
 pub const PILL_FULL_WIDTH: f64 = 320.0;
-pub const PILL_COMPACT_WIDTH: f64 = 120.0;
 pub const PILL_HEIGHT: f64 = 72.0;
 /// Interactive-body inset from the window frame, logical pixels. Keep both
 /// sides (Rust + `src/Pill.tsx`) on this one value.
@@ -80,9 +79,10 @@ fn monitor_for(monitors: &[MonitorRect], cx: i32, cy: i32) -> Option<usize> {
     monitors.iter().position(|m| m.contains(cx, cy))
 }
 
-/// The pill's default spots (pill_placement): center is the default —
-/// the take's HUD sits where the eyes already are; the corners are the
-/// classic HUD docks. A remembered drag position overrides all three.
+/// The pill's configurable spots (pill_placement): bottom-center is the
+/// default — the take's HUD sits where the eyes already are; the middle
+/// and corners are the classic HUD docks. A remembered drag position
+/// overrides all four until the pill comes back somewhere else.
 fn anchor_center(m: &MonitorRect, pill_w: i32, pill_h: i32) -> (i32, i32) {
     (m.x + (m.width - pill_w) / 2, m.y + (m.height - pill_h) / 2)
 }
@@ -91,17 +91,28 @@ fn anchor_top_center(m: &MonitorRect, pill_w: i32, _pill_h: i32) -> (i32, i32) {
     (m.x + (m.width - pill_w) / 2, m.y + 24)
 }
 
+fn anchor_bottom_left(m: &MonitorRect, _pill_w: i32, pill_h: i32) -> (i32, i32) {
+    (m.x + 24, m.y + m.height - pill_h - 24)
+}
+
+fn anchor_bottom_center(m: &MonitorRect, pill_w: i32, pill_h: i32) -> (i32, i32) {
+    (m.x + (m.width - pill_w) / 2, m.y + m.height - pill_h - 24)
+}
+
 fn anchor_bottom_right(m: &MonitorRect, pill_w: i32, pill_h: i32) -> (i32, i32) {
     (m.x + m.width - pill_w - 24, m.y + m.height - pill_h - 24)
 }
 
 /// The default anchor for a placement value; an unknown value falls to
-/// the center (the settings validation should make that unreachable).
+/// the bottom-center (the settings validation should make that
+/// unreachable).
 fn anchor_for(placement: &str, m: &MonitorRect, pill_w: i32, pill_h: i32) -> (i32, i32) {
     match placement {
-        "bottom-right" => anchor_bottom_right(m, pill_w, pill_h),
+        "center" => anchor_center(m, pill_w, pill_h),
         "top-center" => anchor_top_center(m, pill_w, pill_h),
-        _ => anchor_center(m, pill_w, pill_h),
+        "bottom-left" => anchor_bottom_left(m, pill_w, pill_h),
+        "bottom-right" => anchor_bottom_right(m, pill_w, pill_h),
+        _ => anchor_bottom_center(m, pill_w, pill_h),
     }
 }
 
@@ -224,10 +235,6 @@ pub fn show_for_take(app: &AppHandle<Wry>) {
         }
     };
     let (cx, cy) = (cursor.x as i32, cursor.y as i32);
-    // a take starts compact: the size read below is the compact window's
-    // real size, and the grown pill keeps the center it started with
-    // (set_mode_full's math)
-    let _ = window.set_size(tauri::LogicalSize::new(PILL_COMPACT_WIDTH, PILL_HEIGHT));
     let pill_size = window.outer_size().unwrap_or_default();
     let pill_w = (pill_size.width as i32).max(1);
     let pill_h = (pill_size.height as i32).max(1);
@@ -351,70 +358,11 @@ pub fn stage_dismissal(stage: &str) -> Option<Duration> {
     }
 }
 
-/// Schedules the hide for a terminal dictation stage, if one applies.
-/// A stage with text to read (delivered, error, unavailable) renders
-/// full width first — the compact start was the recording HUD, and the
-/// final message deserves the room.
+/// Schedules the hide for a terminal dictation stage, if one applies —
+/// the window's footprint never changes, so this only decides timing.
 pub fn dismiss_on_stage(app: &AppHandle<Wry>, stage: &str) {
-    if stage_dismissal(stage).is_some() && stage != "discarded" && stage != "cancelled" {
-        expand_to_full(app);
-    }
     if let Some(delay) = stage_dismissal(stage) {
         hide_soon(app, delay);
-    }
-}
-
-/// The growth half of the pill's two sizes: from the compact start to
-/// the full waveform pill, keeping the pill's center fixed so the bar
-/// grows out from where the user is already looking. Clamped back onto
-/// the monitor it sits on.
-pub fn expand_to_full(app: &AppHandle<Wry>) {
-    resize_to(app, PILL_FULL_WIDTH);
-}
-
-fn resize_to(app: &AppHandle<Wry>, width: f64) {
-    let Some(window) = app.get_webview_window(PILL_LABEL) else {
-        return;
-    };
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let _ = window.set_size(tauri::LogicalSize::new(width, PILL_HEIGHT));
-    let (Ok(size), Ok(pos)) = (window.outer_size(), window.outer_position()) else {
-        return;
-    };
-    let center_x = pos.x as f64 / scale + size.width as f64 / scale / 2.0;
-    let center_y = pos.y as f64 / scale + size.height as f64 / scale / 2.0;
-    let mut x = (center_x - width / 2.0).round() as i32;
-    let mut y = (center_y - PILL_HEIGHT / 2.0).round() as i32;
-    // clamp onto the monitor under the pill's center when one claims it
-    if let Ok(monitors) = app.available_monitors() {
-        let cx = x + (width * scale) as i32 / 2;
-        let cy = y + (PILL_HEIGHT * scale) as i32 / 2;
-        let rect = monitors.into_iter().find(|m| {
-            let (mx, my, mw, mh) = (
-                m.position().x,
-                m.position().y,
-                m.size().width as i32,
-                m.size().height as i32,
-            );
-            cx >= mx && cx < mx + mw && cy >= my && cy < my + mh
-        });
-        if let Some(m) = rect {
-            let (w, h) = (
-                (width * scale).round() as i32,
-                (PILL_HEIGHT * scale).round() as i32,
-            );
-            let (mx, my, mw, mh) = (
-                m.position().x,
-                m.position().y,
-                m.size().width as i32,
-                m.size().height as i32,
-            );
-            x = x.clamp(mx, mx + mw - w);
-            y = y.clamp(my, my + mh - h);
-        }
-    }
-    if let Err(e) = window.set_position(PhysicalPosition::new(x, y)) {
-        log::warn!("pill resize place failed: {e}");
     }
 }
 
@@ -643,14 +591,22 @@ mod tests {
         let (x, y) = anchor_for("top-center", &m, PILL.0, PILL.1);
         assert_eq!(x, (1920 - 280) / 2);
         assert_eq!(y, 24);
+        // bottom-center (the default): centered x, off the bottom edge
+        let (x, y) = anchor_for("bottom-center", &m, PILL.0, PILL.1);
+        assert_eq!(x, (1920 - 280) / 2);
+        assert_eq!(y, 1080 - 72 - 24);
+        // bottom-left: the left corner dock, off the edges
+        let (x, y) = anchor_for("bottom-left", &m, PILL.0, PILL.1);
+        assert_eq!(x, 24);
+        assert_eq!(y, 1080 - 72 - 24);
         // bottom-right: the classic corner dock, off the edges
         let (x, y) = anchor_for("bottom-right", &m, PILL.0, PILL.1);
         assert_eq!(x, 1920 - 280 - 24);
         assert_eq!(y, 1080 - 72 - 24);
-        // unknown values fall to the center
+        // unknown values fall to the bottom-center
         assert_eq!(
             anchor_for("banana", &m, PILL.0, PILL.1),
-            anchor_center(&m, PILL.0, PILL.1)
+            anchor_bottom_center(&m, PILL.0, PILL.1)
         );
     }
 

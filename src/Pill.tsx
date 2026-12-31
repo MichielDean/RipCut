@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -8,8 +8,9 @@ import { commands, events } from "./commands";
  * The Dictation Pill (ticket #197): a dedicated pill window view, driven
  * entirely by the backend's "dictation-state" events (the same stages the
  * executor emits) and the throttled "dictation-level" RMS samples for the
- * waveform. State color language (spec #193): gray idle mic, blue pulsing
- * recording, orange processing, done/failed finals with self-dismiss
+ * waveform. State language (spec #193): one dark glass pill with a gray
+ * idle mic, an accent border + glow per state (blue recording, amber
+ * processing, green delivered, red error), finals with self-dismiss
  * managed Rust-side. The pill window exists only while a take is live.
  *
  * Every rendered stage reports a `report_pill` receipt — the e2e
@@ -40,13 +41,22 @@ interface DictationStatePayload {
   token?: number | null;
 }
 
-/** Waveform bars live in the pill: one level sample per bar. */
-const WAVE_BARS = 20;
+/** Waveform bars live in the pill: one level sample per bar. The lane is
+ * the donor shape: 19 thin 2px bars with 2px gaps in a narrow lane, tape
+ * gliding left at 30px/s. */
+const WAVE_BARS = 19;
+const WAVE_TRACK_BARS = WAVE_BARS + 1; // one right-edge buffer bar
+const WAVE_PITCH_PX = 4; // 2px bar + 2px gap
+const WAVE_SPEED_PX_PER_SEC = 30;
+const WAVE_BAR_MIN_PX = 2;
+const WAVE_BAR_MAX_PX = 22;
 /** The running-peak floor: donor auto-gain lifts quiet mics so speech is
  * visible, with the peak decaying back down between phrases (~3%/s at the
  * ~30 sample/s pace). */
 const PEAK_FLOOR = 0.25;
 const PEAK_DECAY = 0.999;
+/** Perceptual carve: quiet mics read as motion, hot bursts do not pin. */
+const LEVEL_EXPONENT = 0.68;
 
 export default function Pill() {
   const [stage, setStage] = useState<PillStage>("idle");
@@ -87,8 +97,6 @@ export default function Pill() {
             // stale loud peak from the last take must not flatten it
             levels.current = [];
             peak.current = PEAK_FLOOR;
-            grewRef.current = false;
-            setGrew(false);
           }
         }),
       );
@@ -101,10 +109,6 @@ export default function Pill() {
             level,
           );
           levels.current = [...levels.current.slice(-(WAVE_BARS - 1)), level];
-          if (!grewRef.current) {
-            grewRef.current = true;
-            setGrew(true);
-          }
           // one render per sample (~30/s of a tiny tree — cheap to paint,
           // and the bars stay in lockstep with the audio)
           setWaveTick((t) => t + 1);
@@ -202,35 +206,32 @@ export default function Pill() {
     drag.current = null;
   };
 
-  // Compact start: a take begins as a small pulsing bar; the first
-  // audible level sample tells the backend to grow the pill (the Rust
-  // resize keeps the center fixed), and this flag swaps the waveform in.
-  const [grew, setGrew] = useState(false);
-  const grewRef = useRef(false);
+  // Fixed footprint (the window never resizes): the waveform bar is the
+  // pill's body from the first frame; before the first audible sample the
+  // bars render at their floor so the pill reads as armed, not frozen.
 
   const wave = (): number[] => {
     void waveTick;
-    if (stage === "recording") {
-      // bars normalize against the decaying running peak (auto-gain)
-      return levels.current.map(
-        (l) => Math.max(0.08, Math.min(1, l / peak.current)),
-      );
-    }
-    // processing bars: static heights (no level events arrive while the
-    // upload runs; the orange state itself is the feedback)
-    return Array.from({ length: WAVE_BARS }, (_, i) => 0.2 + 0.18 * (1 + Math.sin(i / 2)));
+    // bars normalize against the decaying running peak (auto-gain), each
+    // carved by the perceptual exponent; oldest sits at the lane's left
+    // edge and the newest enters at the right — zero reads as a resting
+    // placeholder dot
+    const live = levels.current
+      .slice(-WAVE_BARS)
+      .map((l) => Math.pow(Math.max(0, Math.min(1, l / peak.current)), LEVEL_EXPONENT));
+    while (live.length < WAVE_BARS) live.unshift(0);
+    return live;
   };
 
-  if (stage === "recording" || stage === "stopping" || stage === "transcribing") {
-    const processing = stage !== "recording";
+  if (stage === "recording") {
     return (
       <div
-        className={`pill-body pill-live pill-${stage}`}
+        className="pill-body pill-live"
         onClick={bodyClick}
         onPointerDown={armDrag}
         onPointerMove={moveDrag}
         onPointerUp={endDrag}
-        title={processing ? "Click to dismiss — the transcribe continues" : "Click to stop and transcribe"}
+        title="Click to stop and transcribe"
         data-testid="pill-live"
       >
         <button
@@ -242,11 +243,29 @@ export default function Pill() {
         >
           ✕
         </button>
-        {stage === "recording" && !grew ? (
-          <span className="pill-idle-mic" data-testid="pill-compact-mic">🎙</span>
-        ) : (
-          <Waveform processing={processing} bars={wave()} active={stage === "recording"} />
-        )}
+        <span className="pill-mic" data-testid="pill-mic">🎙</span>
+        <span className="pill-divider" />
+        <Waveform values={wave()} active />
+      </div>
+    );
+  }
+
+  if (stage === "stopping" || stage === "transcribing") {
+    // the busy beat: the pill shrinks to a small circle with a spinner —
+    // the upload is in flight and the take cannot be cancelled by the
+    // pill; a click dismisses the window early
+    return (
+      <div
+        className="pill-body pill-busy"
+        onClick={bodyClick}
+        onPointerDown={armDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        title="Click to dismiss — the transcribe continues"
+        data-testid="pill-busy"
+      >
+        <span className="pill-spinner" aria-hidden="true" />
+        <span className="pill-mic pill-mic-busy">🎙</span>
       </div>
     );
   }
@@ -299,24 +318,65 @@ export default function Pill() {
   );
 }
 
-export function Waveform({
-  processing,
-  bars,
-  active,
-}: {
-  processing: boolean;
-  bars: number[];
-  active: boolean;
-}) {
+/** The tape-glide waveform: each level commit lights the incoming bar at
+ * the lane's right edge while the whole strip glides left, so the wave
+ * reads as one continuous conveyor rather than a row of blinking bars.
+ * Commits ride the ~30/s level events (deterministic, testable); the
+ * rAF loop only adds the sub-pixel glide between commits. */
+export function Waveform({ values, active }: { values: number[]; active: boolean }) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const barRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  const shiftAt = useRef(0);
+
+  useLayoutEffect(() => {
+    for (let i = 0; i < WAVE_TRACK_BARS; i += 1) {
+      const bar = barRefs.current[i];
+      if (!bar) continue;
+      const v = i < values.length ? values[i] : 0;
+      const h = WAVE_BAR_MIN_PX + v * (WAVE_BAR_MAX_PX - WAVE_BAR_MIN_PX);
+      bar.style.height = `${Math.round(h)}px`;
+      // level-driven opacity: a quiet mic reads as motion, not a dead
+      // lane; unrecorded placeholders sit dimmer still
+      bar.style.opacity = String(
+        v <= 0.01 ? 0.24 : 0.42 + Math.min(1, v * 1.5) * 0.48,
+      );
+    }
+    shiftAt.current = performance.now();
+    if (trackRef.current) trackRef.current.style.transform = "translate3d(0, 0, 0)";
+  });
+
+  useEffect(() => {
+    if (!active) return;
+    // reduced motion: the per-commit step carries the feedback alone
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
+    let raf = 0;
+    const loop = (now: number) => {
+      const f = Math.min(
+        WAVE_PITCH_PX,
+        ((now - shiftAt.current) / 1000) * WAVE_SPEED_PX_PER_SEC,
+      );
+      const track = trackRef.current;
+      if (track) track.style.transform = `translate3d(${-f}px, 0, 0)`;
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [active]);
+
   return (
-    <div className={`pill-wave ${processing ? "pill-wave-processing" : "pill-wave-recording"}`}>
-      {bars.map((level, i) => (
-        <span
-          key={i}
-          className={active ? "pill-bar pill-bar-live" : "pill-bar"}
-          style={{ height: `${Math.round(level * 100)}%` }}
-        />
-      ))}
+    <div className="pill-wave">
+      <div className="pill-wave-track" ref={trackRef}>
+        {Array.from({ length: WAVE_TRACK_BARS }, (_, i) => (
+          <span
+            key={i}
+            className={active ? "pill-bar pill-bar-live" : "pill-bar"}
+            ref={(el) => {
+              barRefs.current[i] = el;
+            }}
+            style={{ height: `${WAVE_BAR_MIN_PX}px`, opacity: String(0.24) }}
+          />
+        ))}
+      </div>
     </div>
   );
 }
