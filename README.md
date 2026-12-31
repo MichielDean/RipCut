@@ -97,16 +97,16 @@ the update button in Settings.
   reveals the takes that did not deliver (silence-gated, capture
   errors, the discard gesture), with the reason shown as the note.
 
-- While a take is live a small **dictation pill** floats centered on
-  your cursor's monitor: it starts compact — a pulsing mic — and grows
-  into a live waveform the moment the mic produces audio, pulses blue
-  while you speak, turns orange the instant you release
-  (microseconds-to-tens-of-milliseconds after the keyup), flashes on
-  delivery, turns red with a dismiss ✕ if the mic or server failed, and
-  turns red longer when the server is not responding (the retry backoff
+- While a take is live a dark **dictation pill** floats on your cursor's
+  monitor: a mic, a divider, and a live waveform of thin bars that grow
+  and brighten with your voice, with a dismiss ✕ at the left. Releasing
+  the key (microseconds-to-tens-of-milliseconds after keyup) shrinks the
+  pill to a small circle: a spinner while the transcript lands, a green
+  ✓ on delivery, gone after a beat. Errors turn red with the reason,
+  and a not-responding server keeps a spinner longer (the retry backoff
   runs first; the pill is the cooldown you see — failing again later
   never loops automatically).
-  You can click the pill to stop and send, hit the hover ✕ to discard the
+  You can click the pill to stop and send, hit the ✕ to discard the
   take (the same cancel path the hotkey uses), or drag it anywhere — the
   position is remembered, and it reappears where you left it on that
   monitor. Everything outside the pill body is click-through, so it never
@@ -159,9 +159,10 @@ Dictation tab settings:
   server's health (ready state, model) and its model list. Nothing fires
   while the URL is empty.
 - **Pill placement** — where a never-dragged dictation pill lands on
-  your cursor's monitor: Center (default), Bottom right, or Top center.
-  Drag the pill anywhere and the position is remembered per monitor —
-  the remembered position always wins over this default.
+  your cursor's monitor: Bottom center (default), Bottom left, Bottom
+  right, Top center, or Center. Drag the pill anywhere and the position
+  is remembered per monitor — the remembered position always wins over
+  this default.
 - **Microphone** — the input device picker (your system's devices).
   System default preselected; picking a device pre-warms its route so
   the next take skips the cold-start stall; the choice persists. A
