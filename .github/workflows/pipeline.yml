@@ -70,7 +70,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.rc.outputs.new_tag || steps.existing.outputs.tag }}
-      week: ${{ steps.week.outputs.week }}
       # named predicates (should_build: everything but a non-tagged main
       # push, so PR, dispatch, and the weekly warm-up keep building);
       # predicates hold 'true' or nothing — never a 'false' string, which
@@ -87,9 +86,6 @@ jobs:
         with:
           fetch-depth: 0
           fetch-tags: true
-      - name: shared week stamp (the apt cache key all downstream stages use)
-        id: week
-        run: echo "week=$(date -u +'%g-w%V')" >> "$GITHUB_OUTPUT"
       - name: pipeline facts
         # predicates emit only when true (a 'false' string is truthy),
         # so gates check bare; bundles are values and always emit
@@ -196,7 +192,6 @@ jobs:
     uses: ./.github/workflows/test.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
-      week: ${{ needs.version.outputs.week }}
     secrets: inherit
 
   build-linux:
@@ -210,7 +205,6 @@ jobs:
     with:
       tag: ${{ needs.version.outputs.tag }}
       heavy: ${{ needs.classify.outputs.heavy }}
-      week: ${{ needs.version.outputs.week }}
       os: ubuntu-latest
       name: linux
       bundles: ${{ needs.version.outputs.bundles_linux }}
@@ -224,7 +218,6 @@ jobs:
     with:
       tag: ${{ needs.version.outputs.tag }}
       heavy: ${{ needs.classify.outputs.heavy }}
-      week: ${{ needs.version.outputs.week }}
       os: macos-latest
       name: macos
       bundles: ${{ needs.version.outputs.bundles_macos }}
@@ -238,43 +231,38 @@ jobs:
     with:
       tag: ${{ needs.version.outputs.tag }}
       heavy: ${{ needs.classify.outputs.heavy }}
-      week: ${{ needs.version.outputs.week }}
       os: windows-latest
       name: windows
       bundles: ${{ needs.version.outputs.bundles_windows }}
     secrets: inherit
 
   e2e-linux:
-    # starts when the linux build lands; version is a direct need because
-    # its week output is read here (needs exposes direct deps only)
+    # starts when the linux build lands
     name: e2e
-    needs: [version, build-linux, classify]
+    needs: [build-linux, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
-      week: ${{ needs.version.outputs.week }}
       os: ubuntu-latest
       name: linux
     secrets: inherit
 
   e2e-macos:
     name: e2e
-    needs: [version, build-macos, classify]
+    needs: [build-macos, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
-      week: ${{ needs.version.outputs.week }}
       os: macos-latest
       name: macos
     secrets: inherit
 
   e2e-windows:
     name: e2e
-    needs: [version, build-windows, classify]
+    needs: [build-windows, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
-      week: ${{ needs.version.outputs.week }}
       os: windows-latest
       name: windows
     secrets: inherit
