@@ -162,10 +162,15 @@ describe("the pill view", () => {
   it("the recording wave renders level samples normalized by the running peak", async () => {
     await renderPill();
     emitState("recording");
+    // compact start: the waveform stays hidden until audio arrives
+    expect(screen.getByTestId("pill-compact-mic")).toBeTruthy();
+    expect(document.querySelector(".pill-wave")).toBeNull();
     // a quiet mic first: the peak floor keeps bars visible; then a loud
     // burst: the same raw level climbs the bars against the new peak
     emitLevel(0.02);
     emitLevel(0.5);
+    expect(screen.queryByTestId("pill-compact-mic")).toBeNull();
+    expect(document.querySelector(".pill-wave")).not.toBeNull();
     const bars = emittedLevels();
     expect(bars.length).toBe(2);
     const second = Number(bars[1].style.height.replace("%", ""));

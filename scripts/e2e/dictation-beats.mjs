@@ -268,26 +268,25 @@ export async function dictationBeats(ctx) {
       ? `the settings URL wins over the env override: the take uploaded to the settings endpoint and delivered '${SETTINGS_TRANSCRIPT.slice(0, 32)}…'`
       : `the settings-sourced transcript never reached the mirror target ('${os.readTarget().slice(-120)}')`);
 
-    // leg 6a — the sub-second floor (#193/#199): a 0.4 s dev wav rides the
-    // whole chain (upload, delivery) but the store refuses to persist it —
-    // the refusal receipt is the log line, and the store file stays gone
+    // leg 6a — every take is stored (#199, the sub-second floor is gone):
+    // a 0.4 s dev wav rides the whole chain (upload, delivery) and lands
+    // in the store like any other take, however short
     fs.rmSync(path.join(os.appDataDir(), 'dictations.json'), { force: true });
     const shortWav = path.join(ctx.workDir, 'dictation-short-fixture.wav');
     writeWav(shortWav, 0.4);
-    const refusedBase = countOf(os, 'never persisted');
     await os.killApp();
     await (os.requireTarget ?? os.focusTarget)?.();
     await os.startApp(['--dictate-dev', shortWav, '--dictate-delay', '4000']);
-    const refused = await pollUntil(
-      () => countOf(os, 'never persisted') > refusedBase && slotHead(os.appDataDir()) === null,
-      { timeoutMs: 30_000, intervalMs: 300 },
-    );
-    record('dictation-sub-second-refused', verdict(refused), refused
-      ? 'the 0.4 s take transcribed and delivered but was never persisted (sub-second floor receipt)'
-      : `the sub-second refusal never landed (receipts ${countOf(os, 'never persisted')} vs base ${refusedBase}; slot head: ${JSON.stringify(slotHead(os.appDataDir())?.text ?? null)}`);
+    const stored = await pollUntil(() => slotHead(os.appDataDir()) !== null, {
+      timeoutMs: 30_000,
+      intervalMs: 300,
+    });
+    record('dictation-sub-second-stored', verdict(stored), stored
+      ? `the 0.4 s take transcribed and delivered and persisted: the store keeps every take ('${slotHead(os.appDataDir())?.text.slice(0, 32) ?? ''}')`
+      : `the short take never landed in the store (slot head: ${JSON.stringify(slotHead(os.appDataDir())?.text ?? null)})`);
 
     // restore a persisted head for the resend leg: one more full-length
-    // dev take — the refusal leg deliberately left the store empty, and
+    // dev take — the short-take leg is rm'ed first, and
     // the resend beat reads the head it re-pastes
     const restoreWav = path.join(ctx.workDir, 'dictation-restore-fixture.wav');
     writeWav(restoreWav);
