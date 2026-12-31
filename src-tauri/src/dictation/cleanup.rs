@@ -93,7 +93,7 @@ fn vocabulary_block(names_raw: &str, dictionary_raw: &str) -> Option<String> {
         block.push_str(
             "Names — when a spoken word or phrase sounds like one of \
             these names (a phonetic near-miss), correct it to the exact listed \
-            spelling, e.g. \"cron thee\" -> Kranthi:\n",
+            spelling, correct it to the exact listed spelling:\n",
         );
         block.push_str(&names.join(", "));
         block.push('\n');
@@ -528,7 +528,7 @@ mod tests {
             &format!("http://{}/v1", server.addr),
             "",
             "my own rules",
-            "Kranthi, michiel",
+            "Kristin, alex",
             "olama -> Ollama",
         )
         .expect("some");
@@ -543,9 +543,9 @@ mod tests {
             .find("\"content\":\"my own rules")
             .expect("the user's prompt leads the system content");
         assert!(body.contains("\"content\":\"my own rules\\n\\nCustom vocabulary (high priority)"));
-        assert!(body.contains("Kranthi, michiel"));
+        assert!(body.contains("Kristin, alex"));
         assert!(body.contains("olama -> Ollama"));
-        let names_at = body.find("Kranthi, michiel").expect("names present");
+        let names_at = body.find("Kristin, alex").expect("names present");
         assert!(
             names_at > sys_at,
             "the vocabulary rides after the base prompt"
@@ -576,11 +576,11 @@ mod tests {
     #[test]
     fn names_parse_leniently_and_dedupe() {
         assert_eq!(
-            parse_names("Kranthi, michiel\n Nazifa;  ;\nkranthi,Michiel"),
+            parse_names("Kristin, alex\n Fatima;  ;\nkristin,Alex"),
             vec![
-                "Kranthi".to_string(),
-                "michiel".to_string(),
-                "Nazifa".to_string()
+                "Kristin".to_string(),
+                "alex".to_string(),
+                "Fatima".to_string()
             ],
             "commas, semicolons and newlines all separate; case-insensitive dedupe"
         );
@@ -604,10 +604,10 @@ mod tests {
     #[test]
     fn the_block_contains_only_nonempty_sections() {
         let config =
-            CleanupConfig::from_settings("http://h:1/v1", "", "base", "Kranthi", "").expect("some");
+            CleanupConfig::from_settings("http://h:1/v1", "", "base", "Kristin", "").expect("some");
         let full = config.full_system_prompt();
         assert!(full.starts_with("base"));
-        assert!(full.contains("Kranthi"));
+        assert!(full.contains("Kristin"));
         assert!(!full.contains("Corrections"));
     }
 

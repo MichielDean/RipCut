@@ -121,6 +121,120 @@ export function textToExclusions(text: string): ExclusionRuleInput[] {
     });
 }
 
+// One correction per editor row: the left field holds the error exactly as
+// the dictation hears it, the right field holds the correction. The persisted
+// field keeps its line format (`error -> correction`) so the cleanup pass and
+// older installs read it unchanged.
+export interface DictionaryInputRow {
+  error: string;
+  correction: string;
+}
+
+export function textToDictionary(text: string): DictionaryInputRow[] {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((line) => {
+      // Both arrows parse (pinned by the cleanup tests); a line without one
+      // stays as an error-only row so in-progress work is never lost.
+      const at = [line.indexOf("->"), line.indexOf("→")]
+        .filter((at) => at >= 0)
+        .sort((a, b) => a - b)[0];
+      if (at === undefined) return { error: line, correction: "" };
+      return {
+        error: line.slice(0, at).trim(),
+        correction: line.slice(at + 1).replace(/^>?/, "").trim(),
+      };
+    });
+}
+
+export function dictionaryToText(rows: DictionaryInputRow[]): string {
+  return rows
+    .filter((row) => row.error.trim() || row.correction.trim())
+    .map((row) =>
+      row.correction.trim()
+        ? `${row.error.trim()} -> ${row.correction.trim()}`
+        : row.error.trim(),
+    )
+    .join("\n");
+}
+
+export function DictionaryField({
+  value,
+  onCommit,
+}: {
+  value: string;
+  onCommit: (text: string) => void;
+}) {
+  const [rows, setRows] = useState<DictionaryInputRow[]>(() =>
+    textToDictionary(value),
+  );
+  const seen = useRef(value);
+  useEffect(() => {
+    if (value !== seen.current) {
+      setRows(textToDictionary(value));
+      seen.current = value;
+    }
+  }, [value]);
+
+  const commit = (next: DictionaryInputRow[]) => {
+    setRows(next);
+    const text = dictionaryToText(next);
+    seen.current = text;
+    onCommit(text);
+  };
+  const update = (index: number, next: DictionaryInputRow) => {
+    setRows((rows) => rows.map((row, i) => (i === index ? next : row)));
+  };
+
+  return (
+    <div className="dictionary-field">
+      {rows.map((row, i) => (
+        <div className="dictionary-row" key={i}>
+          <input
+            spellCheck={false}
+            aria-label={`Custom dictionary entry ${i + 1} error`}
+            placeholder="error, as it sounds"
+            value={row.error}
+            onChange={(e) => update(i, { ...row, error: e.target.value })}
+            onBlur={() => commit(rows)}
+          />
+          <span className="dictionary-arrow">→</span>
+          <input
+            spellCheck={false}
+            aria-label={`Custom dictionary entry ${i + 1} correction`}
+            placeholder="correction"
+            value={row.correction}
+            onChange={(e) => update(i, { ...row, correction: e.target.value })}
+            onBlur={() => commit(rows)}
+          />
+          <button
+            type="button"
+            className="dictionary-remove"
+            aria-label={`Custom dictionary entry ${i + 1} remove`}
+            title="Remove this correction"
+            onClick={() => {
+              commit(rows.filter((_, j) => j !== i));
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ))}
+      <div className="dictionary-row">
+        <button
+          type="button"
+          className="dictionary-add"
+          onClick={() => commit([...rows, { error: "", correction: "" }])}
+        >
+          Add correction
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const [draft, setDraft] = useState<Draft>({
     hotkey: "Ctrl+Shift+V",
@@ -806,7 +920,8 @@ export default function SettingsPage() {
         Custom names{" "}
         <span className="hint">
           (names the cleanup corrects to their exact spelling when it
-          hears a phonetic near-miss, e.g. "cron thee" → Kranthi; one
+          hears a phonetic near-miss, correct it to its exact listed
+          spelling; one
           per line, commas/semicolons also separate; empty = none sent)
         </span>
         <textarea
@@ -819,32 +934,23 @@ export default function SettingsPage() {
           onBlur={(e) =>
             void applyField("dictation_custom_names", e.target.value)
           }
-          placeholder={"Kranthi\nMichiel"}
+          placeholder={"one name per line"}
         />
       </label>
 
-      <label>
-        Custom dictionary{" "}
+      <div>
+        <span>Custom dictionary</span>{" "}
         <span className="hint">
-          (corrections the cleanup applies anywhere it sees them; one
-          per line: wrong → right; empty = none sent)
+          (the cleanup replaces the left value with the right value wherever
+          it hears or reads it; empty = none sent)
         </span>
-        <textarea
-          rows={2}
-          spellCheck={false}
+        <DictionaryField
           value={draft.dictation_custom_dictionary}
-          onChange={(e) =>
-            setDraft((d) => ({
-              ...d,
-              dictation_custom_dictionary: e.target.value,
-            }))
+          onCommit={(text) =>
+            void applyField("dictation_custom_dictionary", text)
           }
-          onBlur={(e) =>
-            void applyField("dictation_custom_dictionary", e.target.value)
-          }
-          placeholder="olama -> Ollama"
         />
-      </label>
+      </div>
 
       <label>
         Microphone{" "}
