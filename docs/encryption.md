@@ -74,7 +74,11 @@ usable key the migration save no-ops and the legacy file sits untouched.
 - **Encrypted store + unavailable key** — the data is very likely fine,
   so it is parked as `<name>.locked`, the bezel says so, and the next
   launch where the key is reachable restores it automatically (no history
-  loss).
+  loss). The same rule covers the audio: a keyless read of an audio
+  envelope refuses as *locked* and keeps the entry's audio reference (a
+  keyful read decrypts it later), and a failed in-place plaintext-audio
+  wrap never drops the reference either — only a truly vanished or proven
+  unreadable artifact drops it.
 
 ## RIPCUT_STORE_KEY (harness and test escape hatch)
 

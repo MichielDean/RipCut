@@ -100,7 +100,13 @@ pub(crate) fn encrypt_bytes(keys: &dyn KeySource, payload: &[u8]) -> Option<Stri
         enc: ENC_LABEL.to_string(),
         data: B64.encode(sealed),
     };
-    Some(serde_json::to_string(&envelope).unwrap_or_default())
+    Some(
+        serde_json::to_string(&envelope)
+            // the fields are a u64, a fixed string and the base64 above:
+            // trivially serializable, a failure is a broken build not a
+            // runtime shape
+            .expect("envelope fields are trivially serializable"),
+    )
 }
 
 pub(crate) fn encrypt_text(keys: &dyn KeySource, payload: &str) -> Option<String> {
@@ -200,6 +206,10 @@ fn extern_store_key() -> Option<KeyResult> {
 /// reads it back. A keychain miss resolves (and stays, per-process) to
 /// persistence paused: the store is encrypted or never written.
 fn keychain_key() -> KeyResult {
+    // the shared key contract: every keyed store — the clipboard stores
+    // in storefile.rs and the dictation store — resolves through this one
+    // entry; a new store reaching for its own account would silently
+    // double the keys and break the shared-key reuse
     const SERVICE: &str = "ripcut";
     const ACCOUNT: &str = "stores-key";
     let resolved = (|| {
