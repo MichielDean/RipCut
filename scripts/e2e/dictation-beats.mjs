@@ -16,6 +16,7 @@
 //   os.clipboardConcealMarkers?.() — pasteboard marker names present on
 //     the concealed write (windows/mac carry pasteboard privacy
 //     formats; linux has none, so the leg skips there)
+import { decodeStoreText, readStoreBytes } from './store_read.js';
 import { pollUntil, sleep } from './harness/lib/poll.mjs';
 import { startDictationServer } from './harness/lib/dictation-server.mjs';
 import dns from 'node:process';
@@ -70,10 +71,11 @@ function writeWav(file, seconds = 1.2) {
 }
 
 // the last-dictation slot: dictations.json is `[[entries], nextId]`,
-// append-ordered, head = newest take
+// append-ordered, head = newest take; the file lives behind the shared
+// crypt envelope, decrypted through the run key (scripts/e2e/store_read.js)
 function slotHeadPath(file) {
   try {
-    const [entries] = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const [entries] = decodeStoreText(fs.readFileSync(file, 'utf8'), 'dictations store');
     return entries[entries.length - 1] ?? null;
   } catch {
     return null;
@@ -218,7 +220,7 @@ export async function dictationBeats(ctx) {
       if (!head || typeof head.audio !== 'string') return null;
       let bytes;
       try {
-        bytes = fs.readFileSync(
+        bytes = readStoreBytes(
           path.join(os.appDataDir(), 'dictations.json.audio', head.audio),
         );
       } catch {

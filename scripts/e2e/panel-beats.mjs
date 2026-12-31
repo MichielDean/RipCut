@@ -15,6 +15,7 @@ import { pollUntil } from './harness/lib/poll.mjs';
 import { startDictationServer } from './harness/lib/dictation-server.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
+import { decodeStoreText } from './store_read.js';
 
 const verdict = (ok) => (ok ? 'pass' : 'fail');
 
@@ -96,7 +97,10 @@ const pressUntil = async (
 
 const storeEntries = (os) => {
   try {
-    const [entries] = JSON.parse(fs.readFileSync(os.dictationsPath(), 'utf8'));
+    // the shared crypt envelope decrypts through the run key; a legacy
+    // plaintext store passes through (scripts/e2e/store_read.js)
+    const text = fs.readFileSync(os.dictationsPath(), 'utf8');
+    const [entries] = decodeStoreText(text, 'dictations store');
     return Array.isArray(entries) ? entries : [];
   } catch {
     return [];
