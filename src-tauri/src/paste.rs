@@ -215,8 +215,7 @@ impl pasteplan::PlanEffects for TauriPlanEffects<'_> {
         // self-paste marks that suppress this app's own writes suppress
         // the restore's write
         state.mark_self_paste(snapshot);
-        use tauri_plugin_clipboard_manager::ClipboardExt;
-        let outcome = self.app.clipboard().write_text(snapshot.to_owned());
+        let outcome = write_text_retrying(self.app, snapshot);
         log::info!(
             "dictation delivery: pre-paste clipboard restored: {}",
             outcome

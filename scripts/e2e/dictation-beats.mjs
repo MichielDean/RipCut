@@ -239,7 +239,9 @@ export async function dictationBeats(ctx) {
       l.includes('concealed write shape')).pop()?.trim() || '') || 'no receipt';
     const wantedShape = dns.platform === 'linux'
       ? 'plain write (concealment unavailable on this platform)'
-      : 'markers set';
+      : dns.platform === 'darwin'
+        ? 'ConcealedType marker set'
+        : 'markers set';
     const hideReceipt = concealReceipt.includes(wantedShape);
     record('dictation-conceal', verdict(hideReceipt), hideReceipt
       ? `the app's write receipt names the concealed shape: ${concealReceipt}`
