@@ -295,15 +295,37 @@ const isAppRunning = () => {
 
 export async function killApp() {
   if (appPid !== null) {
+    const pid = appPid;
     try {
-      process.kill(appPid);
+      process.kill(pid);
     } catch {}
     appPid = null;
-    await pollUntil(() => !isAppRunning(), { timeoutMs: 5000, intervalMs: 200 });
+    const gone = await pollUntil(() => !isAppRunning(), { timeoutMs: 5000, intervalMs: 200 });
+    if (!gone) {
+      // a TERM the app didn't take leaves a zombie holding the single-
+      // instance guard: the next startApp would record a silent
+      // duplicate-launch exit instead of a fresh instance
+      console.error('e2e: app survived TERM; escalating to SIGKILL');
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {}
+      const killed = await pollUntil(() => !isAppRunning(), { timeoutMs: 4500, intervalMs: 200 });
+      if (!killed) {
+        throw new Error('app survived SIGKILL; the next startApp would dup-guard — aborting before the state races');
+      }
+    }
   }
 }
 
 export async function startApp() {
+  // pre-flight: a live instance here dup-guards the spawn and the fresh
+  // app dies silently (settings.json already exists from the old one) —
+  // reclaim before launching
+  if (isAppRunning()) {
+    console.error('e2e: app already running before launch; killing the holder');
+    spawn('/usr/bin/pkill', ['-f', APP]);
+    await pollUntil(() => !isAppRunning(), { timeoutMs: 4500, intervalMs: 200 });
+  }
   if (fs.existsSync(VIEW_LOG)) {
     fs.cpSync(VIEW_LOG, path.join(OUT, 'logs', `debug-${Date.now()}`), { force: true });
   }

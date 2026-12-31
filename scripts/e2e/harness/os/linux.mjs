@@ -607,9 +607,10 @@ const pillClick = async (frac) => {
   if (!rect) return false;
   const x = rect.x + Math.round(rect.w * frac);
   const y = rect.y + Math.round(rect.h / 2);
-  xdotool(['mousemove', `${x}`, `${y}`]);
-  // the click-through poll needs one tick to flip the pill interactive
-  await sleep(150);
+  // --sync pins the move before the click: a raced move would click at
+  // the pill's old position and the leg would read a miss as slow
+  // interactivity (the fixed sleep this replaces was that race's guard)
+  xdotool(['mousemove', '--sync', `${x}`, `${y}`]);
   xdotool(['click', '1']);
   return true;
 };
@@ -619,12 +620,10 @@ const pillDrag = async (dx) => {
   if (!rect) return 0;
   const startX = rect.x + Math.round(rect.w * 0.4);
   const y = rect.y + Math.round(rect.h / 2);
-  xdotool(['mousemove', `${startX}`, `${y}`]);
-  await sleep(150);
+  xdotool(['mousemove', '--sync', `${startX}`, `${y}`]);
   xdotool(['mousedown', '1']);
-  await sleep(80);
   for (let step = 1; step <= 8; step++) {
-    xdotool(['mousemove', `${startX + Math.round((dx / 8) * step)}`, `${y}`]);
+    xdotool(['mousemove', '--sync', `${startX + Math.round((dx / 8) * step)}`, `${y}`]);
     await sleep(40);
   }
   xdotool(['mouseup', '1']);
