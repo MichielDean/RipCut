@@ -161,11 +161,13 @@ pub fn create(app: &AppHandle<Wry>) {
     }
     // Windows-only rounding: DWM draws the corner preference over the
     // opaque window's square corners, so the pill reads as its capsule.
+    // tauri's HWND comes from its own windows-crate version, so the
+    // pointer crosses to ours by construction.
     #[cfg(target_os = "windows")]
-    if let Ok(hwnd) = window.hwnd() {
+    if let Ok(raw) = window.hwnd() {
         if let Err(e) = unsafe {
             windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                hwnd,
+                windows::Win32::Foundation::HWND(raw.0 as *mut core::ffi::c_void),
                 windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE,
                 &windows::Win32::Graphics::Dwm::DWMWCP_ROUND as *const _
                     as *const core::ffi::c_void,
