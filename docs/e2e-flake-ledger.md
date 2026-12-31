@@ -6,6 +6,16 @@ run never closes an entry; the class closes when a consecutive streak of
 release runs passes with the fix in place. When a new failure shape
 appears, record it before diagnosing so the evidence survives the session.
 
+## Gauge protocol (how evidence is measured)
+
+Local stability evidence rides a bounded script: a full tauri build
+(custom-protocol — a plain cargo build serves `Directory(../dist)` and
+produces webview-less binaries), N consecutive full suites on distinct
+display numbers, and a verdict that parses the result file: scenario
+count ≥ 20, zero failing scenarios, and a loud failure on a missing
+result payload. A green without a verified result payload is not
+evidence.
+
 ## 1. Release-run version skew (closed)
 
 - **Shape:** `ui-renders` / `pill-idle-receipt` / `panel-*` fail with
@@ -51,6 +61,12 @@ appears, record it before diagnosing so the evidence survives the session.
   recurrence arrives with evidence.
 - **Proven:** linux/windows e2e green with the kick live (run
   53040108029); local runs green with the kick forced on every attempt.
+  **Stability gauge 2026-12-31:** honest 3-consecutive-run local sweep
+  (43/43 scenarios each, run-checked result files, non-vacuous greens)
+  on main's v1.27.2 tree — panel legs green every run. The gauge script
+  itself initially produced three vacuous greens (missing binary, empty
+  result file counted as zero fails) — the lesson stands: a green
+  without a verified result payload is not evidence.
 
 ## 4. Fixture-text match ambiguity (any CI) (closed, watch)
 
@@ -64,7 +80,10 @@ appears, record it before diagnosing so the evidence survives the session.
 - **Fix (#281):** the scenario uid charset excludes `a`/`b`; uniqueness
   unchanged, single-match always holds.
 - **Proven:** 200k-sample uid check + lint/tests; awaiting the
-  consecutive-green confirmation in CI.
+  consecutive-green confirmation in CI. The local stability gauge (3×
+  full linux suite on the v1.27.2 tree, pre-#281) passed all runs, so
+  the ~3%/run dice roll simply didn't trip — which is exactly why the
+  fixture contract is now deterministic instead of probable.
 
 ## 5. Merge bypass vs required e2e checks (process)
 
