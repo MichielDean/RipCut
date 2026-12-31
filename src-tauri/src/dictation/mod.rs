@@ -173,7 +173,7 @@ impl DictationState {
             .map_err(|e| e.to_string());
         match upload {
             Ok(text) => {
-                let (text, _) = apply_cleanup(cleanup.clone(), text).await;
+                let (text, _) = apply_cleanup(cleanup.clone(), text, &flow).await;
                 self.after_retranscribe(id, text, ctx, flow)
             }
             Err(e) => Err(e),
@@ -596,7 +596,7 @@ async fn transcribe_taken(
                 );
                 e
             })?;
-            let (text, raw) = apply_cleanup(cleanup.clone(), text).await;
+            let (text, raw) = apply_cleanup(cleanup.clone(), text, &flow).await;
             // the chain receipt names the cleanup leg so the panel's
             // audit trail says what polished the text (a pass that never
             // ran appends nothing — the pre-cleanup receipt stands)
@@ -726,9 +726,10 @@ pub fn prepare_cleanup(app: &tauri::AppHandle<tauri::Wry>) -> Option<cleanup::Cl
 async fn apply_cleanup(
     config: Option<cleanup::CleanupConfig>,
     transcript: String,
+    flow: &str,
 ) -> (String, Option<String>) {
     match config {
-        Some(config) => match cleanup::cleanup_transcript(&config, &transcript).await {
+        Some(config) => match cleanup::cleanup_transcript(&config, &transcript, flow).await {
             Some(cleaned) => (cleaned, Some(transcript)),
             None => (transcript, None),
         },
