@@ -193,19 +193,26 @@ describe("dictation settings (slice #201)", () => {
     await renderLoaded();
     await openDictation();
     const names = screen.getByLabelText(/Custom names/i);
-    await userEvent.type(names, "Kranthi");
+    await userEvent.type(names, "Kristin");
     fireEvent.blur(names);
     await waitFor(() => {
       expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
         patch: {
           field: "dictation_custom_names",
-          value: "Kranthi",
+          value: "Kristin",
         },
       });
     });
-    const dictionary = screen.getByLabelText(/Custom dictionary/i);
-    await userEvent.type(dictionary, "olama -> Ollama");
-    fireEvent.blur(dictionary);
+    await userEvent.click(screen.getByText(/Add correction/i));
+    await userEvent.type(
+      screen.getByLabelText(/Custom dictionary entry 1 error/i),
+      "olama",
+    );
+    const dictionaryCorrection = screen.getByLabelText(
+      /Custom dictionary entry 1 correction/i,
+    );
+    await userEvent.type(dictionaryCorrection, "Ollama");
+    fireEvent.blur(dictionaryCorrection);
     await waitFor(() => {
       expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
         patch: {
@@ -214,6 +221,52 @@ describe("dictation settings (slice #201)", () => {
         },
       });
     });
+  });
+
+  it("the dictionary add button appends an empty row and remove commits the shorter list", async () => {
+    await renderLoaded();
+    await openDictation();
+    await userEvent.click(screen.getByText(/Add correction/i));
+    const dictionaryError = screen.getByLabelText(
+      /Custom dictionary entry 1 error/i,
+    );
+    await userEvent.type(dictionaryError, "olama");
+    fireEvent.blur(dictionaryError);
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: {
+          field: "dictation_custom_dictionary",
+          value: "olama",
+        },
+      });
+    });
+    await userEvent.type(
+      screen.getByLabelText(/Custom dictionary entry 1 correction/i),
+      "Ollama",
+    );
+    fireEvent.blur(
+      screen.getByLabelText(/Custom dictionary entry 1 correction/i),
+    );
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: {
+          field: "dictation_custom_dictionary",
+          value: "olama -> Ollama",
+        },
+      });
+    });
+    await userEvent.click(screen.getByLabelText(/entry 1 remove/i));
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: {
+          field: "dictation_custom_dictionary",
+          value: "",
+        },
+      });
+    });
+    // the row is gone and no stale entry inputs remain
+    expect(screen.queryByLabelText(/Custom dictionary entry/i)).toBeNull();
+    expect(screen.getByText(/Add correction/i)).toBeTruthy();
   });
 
   it("the test-connection probe reports health, model and proxy models", async () => {    await renderLoaded();

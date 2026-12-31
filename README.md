@@ -205,13 +205,14 @@ Dictation tab settings:
   vocabulary below is appended after either prompt — it never
   overwrites it.
 - **Custom names** — names the cleanup corrects to their exact
-  spelling when it hears a phonetic near-miss (say "cron thee", get
-  Kranthi). One per line; commas and semicolons also separate; case
+  spelling when it hears a phonetic near-miss. One per line; commas
+  and semicolons also separate; case
   duplicates are dropped. Empty = nothing sent.
 - **Custom dictionary** — corrections the cleanup applies anywhere it
-  sees them. One per line: `wrong -> right` (the unicode arrow works
-  too). A line without an arrow contributes nothing, so a half-edited
-  file never breaks one. Empty = nothing sent.
+  sees them. Each row is two fields: the left value is the error
+  exactly as it sounds, the right value is the correction. The two
+  fields store behind the scenes as one line per row (`wrong -> right`),
+  so the stored format is unchanged. Empty rows are not sent.
 
   Both lists ride the cleanup pass — the same call that cleans the
   transcript — so they engage when the cleanup URL is set and need no
