@@ -27,6 +27,8 @@ export interface SettingsSnapshot {
   dictation_cleanup_endpoint: string;
   dictation_cleanup_model: string;
   dictation_cleanup_prompt: string;
+  dictation_custom_names: string;
+  dictation_custom_dictionary: string;
   dictation_keep_in_history: boolean;
   exclusions: ExclusionRuleInput[];
   window_size?: { width: number; height: number };
@@ -50,6 +52,8 @@ export interface Draft {
   dictation_cleanup_endpoint: string;
   dictation_cleanup_model: string;
   dictation_cleanup_prompt: string;
+  dictation_custom_names: string;
+  dictation_custom_dictionary: string;
   dictation_keep_in_history: boolean;
   exclusionsText: string;
 }
@@ -83,6 +87,8 @@ export const FIELD_PATCH_TAGS = [
   "dictation_cleanup_endpoint",
   "dictation_cleanup_model",
   "dictation_cleanup_prompt",
+  "dictation_custom_names",
+  "dictation_custom_dictionary",
   "dictation_keep_in_history",
   "exclusions",
   "window_size",

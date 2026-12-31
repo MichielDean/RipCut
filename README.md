@@ -189,7 +189,21 @@ Dictation tab settings:
 - **Cleanup prompt** — the cleanup's system prompt. Empty = the
   built-in polish default (punctuation and capitalization repaired,
   filler words and spoken self-corrections removed, meaning preserved,
-  nothing rewritten). Your own prompt replaces it.
+  nothing rewritten). Your own prompt replaces it. The custom
+  vocabulary below is appended after either prompt — it never
+  overwrites it.
+- **Custom names** — names the cleanup corrects to their exact
+  spelling when it hears a phonetic near-miss (say "cron thee", get
+  Kranthi). One per line; commas and semicolons also separate; case
+  duplicates are dropped. Empty = nothing sent.
+- **Custom dictionary** — corrections the cleanup applies anywhere it
+  sees them. One per line: `wrong -> right` (the unicode arrow works
+  too). A line without an arrow contributes nothing, so a half-edited
+  file never breaks one. Empty = nothing sent.
+
+  Both lists ride the cleanup pass — the same call that cleans the
+  transcript — so they engage when the cleanup URL is set and need no
+  own connection. The lists apply to redo-cleaned takes as well.
 - **Keep dictation takes in clipboard history** — off by default (a take
   is a concealed write the capture poller skips); on, takes land in
   history like any paste.
