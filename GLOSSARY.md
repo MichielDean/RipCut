@@ -2,6 +2,10 @@
 
 <!-- Implementation-free domain definitions only. No mechanics, no file names. -->
 
+- **Take session** — the lifecycle of one dictation take, from its start to exactly one terminal stage. A newer take session always outlives an older one's visible effects: no older session's stage, dismissal, or error may appear after a newer one has begun.
+
+- **Stage** — a point in the take session, of a closed set spanning the live and terminal phases. Exactly one stage is current for the session, and every stage change is observed by every consumer in order.
+
 - **Bezel** — the popup overlay used to preview and pick one clipboard entry (walk/search view). Opening it on the main chord arms a pending paste; the single entry chosen in it is the only thing that pastes. Whether it holds keyboard focus is a per-platform input fact.
 
 - **Chord** — a modifier combination (e.g. Ctrl+Shift) that, when released, triggers walk/search without opening the bezel. Every chord release must cause exactly one action; a press followed by another opening is not two actions. One carve-out: while a live dictation take is recording (the dictate role), a chord release consumes the pending paste silently instead of pasting, so a paste never interleaves with a take.
