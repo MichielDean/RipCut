@@ -993,7 +993,6 @@ pub fn run() {
             executor::report_pill,
             pill::dismiss_pill,
             pill::pill_log,
-            pill::pill_log,
             updates::check_update,
             updates::install_update,
         ])

@@ -8,10 +8,11 @@ import { commands, events } from "./commands";
  * The Dictation Pill (ticket #197): a dedicated pill window view, driven
  * entirely by the backend's "dictation-state" events (the same stages the
  * executor emits) and the throttled "dictation-level" RMS samples for the
- * waveform. State language (spec #193): one dark glass pill whose accent
- * carries the state — recording is deliberately glow-free (the waveform is
- * the feedback), transcribing shows a spinner orb (amber), delivered a
- * green orb, error/unavailable their own accents — with self-dismiss
+ * waveform. State language (spec #193): one coffee capsule whose accent
+ * carries the state — recording is deliberately chrome-quiet (the
+ * parchment waveform is the feedback), transcribing shows the walnut
+ * spinner orb, delivered the parchment check orb, error/unavailable
+ * their own warm accents (unavailable goes dashed) — with self-dismiss
  * managed Rust-side. The pill window exists only while a take is live.
  *
  * Every rendered stage reports a `report_pill` receipt — the e2e
@@ -296,7 +297,7 @@ export default function Pill() {
             (stage === "unavailable"
               ? "dictation server not responding"
               : "dictation error")
-          ).slice(0, 60)}
+          ).slice(0, 40)}
         </span>
       </div>
     );

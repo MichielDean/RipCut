@@ -261,7 +261,11 @@ describe("the pill view", () => {
       await vi.runOnlyPendingTimersAsync();
     });
     // the native drag moved; the position memory is gone by design
-    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "remember_position")).toBe(false);
+    // the position memory is gone by design: nothing follows the native
+    // drag — the only invoke is the render receipt
+    expect(
+      mockedInvoke.mock.calls.filter(([cmd]) => cmd !== "report_pill").length,
+    ).toBe(0);
   });
 
   it("a click right after a finished drag does not stop the take", async () => {

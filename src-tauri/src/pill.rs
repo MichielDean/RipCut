@@ -31,9 +31,12 @@ pub const PILL_HEIGHT: f64 = 64.0;
 /// validation fallback, and the settings-state fallback so the copies
 /// cannot drift.
 pub const PILL_PLACEMENT_DEFAULT: &str = "bottom-center";
-/// Interactive-body inset from the window frame, logical pixels. Keep both
-/// sides (Rust + `src/Pill.tsx`) on this one value.
-pub const PADDING_PX: i32 = 12;
+/// Interactive-body inset from the window frame, logical pixels. Keep
+/// both (Rust + `src/Pill.tsx`) on this one value: on macOS the body is
+/// invisible padding around the drawn pill; on Windows/Linux (opaque
+/// windows) it is the visible square ring, so it stays lean (6px) and
+/// Windows asks DWM for rounded corners over it.
+pub const PADDING_PX: i32 = 6;
 
 /// How often the click-through poll re-evaluates the cursor: fast enough
 /// that a hover on the pill feels instant. The pill lives only during
@@ -155,6 +158,40 @@ pub fn create(app: &AppHandle<Wry>) {
     };
     if let Err(e) = window.hide() {
         log::error!("pill initial hide failed: {e}");
+    }
+    // Windows-only rounding: DWM draws the corner preference over the
+    // opaque window's square corners, so the pill reads as its capsule.
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        if let Err(e) = unsafe {
+            windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                hwnd,
+                windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE,
+                &windows::Win32::Graphics::Dwm::DWMWCP_ROUND as *const _
+                    as *const core::ffi::c_void,
+                core::mem::size_of::<windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE>()
+                    as u32,
+            )
+        } {
+            log::warn!("pill dwm corner preference failed: {e}");
+        }
+    }
+    // The removed drag memory leaves stale geometry files on every
+    // install that ever dragged the pill: sweep it once here — idempotent,
+    // cheap, and gone for good after this build runs once.
+    let stale = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("pill-geometry.json"));
+    if let Some(stale) = stale {
+        match std::fs::remove_file(&stale) {
+            Ok(()) => log::info!("stale pill geometry removed: {}", stale.display()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                log::warn!("stale pill geometry sweep failed: {e}")
+            }
+            Err(_) => {}
+        }
     }
     // Click-through starts in the poll below — and only while the window
     // is mapped. Calling set_ignore_cursor_events on an unrealized

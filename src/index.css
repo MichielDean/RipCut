@@ -479,7 +479,7 @@ body.pill {
    every stage and the border + accent shift per state. */
 .pill-body {
   position: absolute;
-  inset: 12px;           /* must match src-tauri/src/pill.rs PADDING_PX */
+  inset: 6px;            /* must match src-tauri/src/pill.rs PADDING_PX */
   border-radius: 999px;
   border: 1px solid rgba(243, 233, 214, 0.16);
   background: linear-gradient(180deg, #3a2c1c, #2c2318);
@@ -533,7 +533,7 @@ body.pill {
   width: 1px;
   height: 16px;
   background: rgba(243, 233, 214, 0.25);
-  margin: 0 8px;
+  margin: 0 2px;
   flex: none;
 }
 
@@ -601,10 +601,13 @@ body.pill.mac .pill-done {
 }
 
 /* the server-unavailable cooldown face: the same shape as error, its own
-   hue, and it stays past the error window (DISMISS_UNAVAILABLE) */
+   hush (dashed, dimmed) so "will not deliver again" never reads as
+   "delivered", and it stays past the error window (DISMISS_UNAVAILABLE) */
 .pill-unavailable {
-  border-color: rgba(160, 95, 28, 0.7);
-  color: #f3dfc8;
+  border-color: rgba(160, 95, 28, 0.55);
+  border-style: dashed;
+  opacity: 0.9;
+  color: #e6d3b3;
 }
 
 .pill-error .pill-error-text {
