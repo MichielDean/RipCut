@@ -135,6 +135,11 @@ pub struct Settings {
     /// The remembered capture device for dictation: an input-device name
     /// from the cpal picker. Empty means the system default input.
     pub dictation_device: String,
+    /// The transcription model to request: a name from the server's
+    /// `/models` list. Empty means the server's own default/loaded model —
+    /// the same wire behavior as before this field existed, so an
+    /// unconfigured install uploads the identical form.
+    pub dictation_model: String,
     /// Password/exclusion rules: skip capture on a content-regex match
     /// (optionally process-scoped), an excluded source process, or a
     /// do-not-monitor marker convention. Default: the major password
@@ -231,6 +236,7 @@ impl Default for Settings {
             dictation_save_discarded: false,
             dictation_endpoint: String::new(),
             dictation_device: String::new(),
+            dictation_model: String::new(),
             exclusions: crate::exclusions::default_rules(),
             window_size: None,
         }
@@ -465,6 +471,11 @@ pub enum FieldPatch {
     /// disconnect); the capture side resolves and errors honestly at
     /// trigger time.
     DictationDevice(String),
+    /// The transcription model to request; empty = the server's default.
+    /// Any value is storable (a model can vanish from the server's list —
+    /// a mid-run swap); the transport sends it as the multipart `model`
+    /// field and the server errors honestly at take time when unknown.
+    DictationModel(String),
     /// Whether dictation takes enter this app's clipboard history.
     DictationKeepInHistory(bool),
     /// Whether discarded dictation takes (cancel gesture, failed or empty
@@ -689,6 +700,9 @@ fn commit(updated: &mut Settings, patch: FieldPatch) -> Result<Option<EffectKind
         }
         FieldPatch::DictationDevice(device) => {
             updated.dictation_device = device.trim().to_string();
+        }
+        FieldPatch::DictationModel(model) => {
+            updated.dictation_model = model.trim().to_string();
         }
         FieldPatch::DictationKeepInHistory(value) => {
             updated.dictation_keep_in_history = value;
@@ -1595,6 +1609,7 @@ mod tests {
             dictation_save_discarded: true,
             dictation_endpoint: "http://192.168.1.20:11435".into(),
             dictation_device: "Blue Yeti".into(),
+            dictation_model: "parakeet".into(),
             exclusions: vec![ExclusionRule::scoped("secret-[0-9]+", Some("Vault"))],
             window_size: Some(WindowSize {
                 width: 700,
@@ -1616,6 +1631,7 @@ mod tests {
             "http://192.168.1.20:11435"
         );
         assert_eq!(loaded.dictation_device.as_str(), "Blue Yeti");
+        assert_eq!(loaded.dictation_model.as_str(), "parakeet");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

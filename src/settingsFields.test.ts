@@ -18,6 +18,7 @@ const updated = {
   move_pasted_to_top: false,
   dictation_endpoint: "http://127.0.0.1:11435",
   dictation_device: "",
+  dictation_model: "",
   dictation_keep_in_history: false,
   dictation_save_discarded: false,
   exclusions: [],

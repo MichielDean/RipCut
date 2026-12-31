@@ -604,10 +604,14 @@ async fn finish_take_and_deliver(
 
 /// The transport is built per take from the live settings (settings URL
 /// first, env fallback): a settings change applies on the very next take
-/// without a restart.
+/// without a restart. The remembered model rides along the same way.
 pub fn prepare_transport(app: &tauri::AppHandle<tauri::Wry>) -> Result<HttpTransport, String> {
     let endpoint = resolve_endpoint(app)?;
-    HttpTransport::new(&endpoint).map_err(|e| e.to_string())
+    let model = {
+        let settings: tauri::State<crate::settings::SettingsCell> = app.state();
+        settings.with(|s| s.dictation_model.clone())
+    };
+    HttpTransport::with_model(&endpoint, &model).map_err(|e| e.to_string())
 }
 
 /// The take-ending paths, distinguished by who may end the live take:
@@ -717,7 +721,13 @@ pub fn run_dev_wav(
     if delay_ms > 0 {
         std::thread::sleep(std::time::Duration::from_millis(delay_ms));
     }
-    let transport = HttpTransport::new(&endpoint).map_err(|e| e.to_string())?;
+    let transport = {
+        let model = {
+            let settings: State<'_, crate::settings::SettingsCell> = app.state();
+            settings.with(|s| s.dictation_model.clone())
+        };
+        HttpTransport::with_model(&endpoint, &model).map_err(|e| e.to_string())?
+    };
     let ctx = context::transcription_context();
     let text = tauri::async_runtime::block_on(transport.transcribe(wav.clone(), ctx.clone()))
         .map_err(|e| e.to_string())?;
