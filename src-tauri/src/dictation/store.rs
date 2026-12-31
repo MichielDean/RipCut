@@ -60,6 +60,14 @@ pub struct DictationEntry {
     pub raw: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain: Option<String>,
+    /// The trace id this entry's text was produced under: the client-side
+    /// half of the `X-Flow-Id` contract — the transport sends it on every
+    /// transcribe request, the server chain stamps it through every stage
+    /// (stt -> proxy -> llama), so `ripcut-trace --flow <id>` joins one
+    /// dictation end to end. A redo replaces the id with its own run's.
+    /// None on entries predating the contract or text-only records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
     /// Audio reference: the WAV file name inside the audio dir
     /// (`<store-name>.audio/`), present for takes whose audio was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,6 +92,8 @@ pub struct TakeRecord {
     pub text: String,
     pub raw: Option<String>,
     pub chain: Option<String>,
+    /// The trace id the upload ran under (see `DictationEntry::flow`).
+    pub flow: Option<String>,
     pub created_ms: u64,
     /// Take duration in milliseconds. The sub-second floor applies here:
     /// a take under 1_000 ms is never stored (see SUB_SECOND_MS).
@@ -223,6 +233,7 @@ impl DictationStore {
             text: take.text,
             raw: take.raw,
             chain: take.chain,
+            flow: take.flow,
             audio: None,
             discarded: take.discarded,
             note: take.note,
@@ -395,7 +406,9 @@ impl DictationStore {
     /// the take that exists, it never re-dates it. The `chain` slot is
     /// replaced whenever `Some` arrives: the receipt must describe the
     /// text it sits on (a redo names itself, the re-transcribe surface
-    /// passes its own receipt; `None` keeps the old receipt). Returns the
+    /// passes its own receipt; `None` keeps the old receipt). Same for
+    /// `flow`: a redo always carries the run id that produced the new
+    /// text, so the entry's trace id names its latest run. Returns the
     /// updated entry, or `None` when the id is gone (the same
     /// stale-list posture as `delete_entry`). Write-through save keeps
     /// the file honest for the next load.
@@ -404,12 +417,16 @@ impl DictationStore {
         id: u64,
         text: String,
         chain: Option<String>,
+        flow: Option<String>,
     ) -> Option<DictationEntry> {
         self.ensure_loaded();
         let entry = self.entries.iter_mut().find(|e| e.id == id).map(|e| {
             e.text = text;
             if chain.is_some() {
                 e.chain = chain;
+            }
+            if flow.is_some() {
+                e.flow = flow;
             }
             e.clone()
         })?;
@@ -1211,6 +1228,7 @@ mod tests {
                 entry.id,
                 "after polish".into(),
                 Some("pipeline:redone".into()),
+                Some("rc-test999999".into()),
             )
             .expect("updated");
         assert_eq!(updated.id, entry.id, "the id stays");
@@ -1231,7 +1249,7 @@ mod tests {
     fn update_of_an_unknown_id_is_a_no_op() {
         let (_dir, mut s) = fresh();
         s.record_take(take("only", 1));
-        assert!(s.update_transcript(999, "x".into(), None).is_none());
+        assert!(s.update_transcript(999, "x".into(), None, None).is_none());
         assert_eq!(s.history()[0].text, "only");
     }
 
