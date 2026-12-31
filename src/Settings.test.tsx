@@ -193,13 +193,13 @@ describe("dictation settings (slice #201)", () => {
     await renderLoaded();
     await openDictation();
     const names = screen.getByLabelText(/Custom names/i);
-    await userEvent.type(names, "Kranthi");
+    await userEvent.type(names, "Kristin");
     fireEvent.blur(names);
     await waitFor(() => {
       expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
         patch: {
           field: "dictation_custom_names",
-          value: "Kranthi",
+          value: "Kristin",
         },
       });
     });
