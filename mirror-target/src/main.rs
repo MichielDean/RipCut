@@ -231,7 +231,25 @@ fn pump(shared: &Arc<Mutex<Shared>>, out_path: &str, ctrl_path: Option<String>) 
                 && !shared.paste_baseline.is_empty()
                 && cur == shared.paste_clip_at_arm
                 && cur != shared.paste_baseline;
-            if cur_changed_since_arm || pre_window_write || expired {
+            if pre_window_write {
+                shared.insert(&cur);
+                shared.paste_armed_at = None;
+            } else if cur_changed_since_arm {
+                if cur == shared.paste_baseline {
+                    // the board came back to its pre-window content while
+                    // the paste window was still open (a slow inject armed
+                    // after the delivery's restore): the target's read at
+                    // the keystroke saw the arm-time content, so that is
+                    // what the paste inserts — never the restore's echo
+                    let seen_at_arm = shared.paste_clip_at_arm.clone();
+                    shared.insert(&seen_at_arm);
+                } else {
+                    // a late write landed between arm and now: the read
+                    // sees it
+                    shared.insert(&cur);
+                }
+                shared.paste_armed_at = None;
+            } else if expired {
                 shared.insert(&cur);
                 shared.paste_armed_at = None;
             }
