@@ -55,7 +55,7 @@ jobs:
         # one fresh entry per week; keyed separately from the dev set:
         # e2e installs runtime debs only
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           # archives only: /var/lib/apt/lists breaks the cache save (tar
           # exit 2 on mutating state); apt-get update re-populates it cheaply
