@@ -135,18 +135,19 @@ globally (bezel open or closed).
 
 ### Settings
 
-Tray icon → preferences. Set hotkeys (main, prev, next, dictation,
-resend-last — empty means disabled), the
-dictation trigger mode (hold: press to talk, release to send — default;
-toggle: each press flips), cancel key, move-pasted-to-top, launch-at-login,
-exclusion rules. The dictation hotkey registers globally on every platform;
+Tray icon → preferences. The window has two tabs — **Clipboard** (paste,
+walk-back, walk-forward and resend-last hotkeys — empty means disabled, history depth, cancel key, start-minimized, move-pasted-to-top, launch-at-login,
+exclusion rules) and **Dictation** (dictation hotkey, trigger mode (hold:
+press to talk, release to send — default; toggle: each press flips),
+server URL, connection test, microphone, dictation history toggles).
+The dictation hotkey registers globally on every platform;
 macOS asks for microphone access the first time a take starts (denial
 degrades to a logged dictation error, not a crash). Changes apply instantly
 — no Save button, no restart. Invalid values snap back and show the error.
 Window size is remembered live. Hotkeys also live in the settings JSON in the
 app config dir (`hotkey` field, e.g. `"Ctrl+Alt+B"`).
 
-Dictation settings:
+Dictation tab settings:
 
 - **Dictation server URL** — the dictation server's root, e.g.
   `http://192.168.1.20:11435`. Empty by default; while it is empty a

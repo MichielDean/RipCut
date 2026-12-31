@@ -51,6 +51,10 @@ async function renderLoaded() {
   await waitFor(() => expect(screen.getByDisplayValue("250")).toBeInTheDocument());
 }
 
+const openDictation = async () => {
+  await userEvent.click(screen.getByRole("tab", { name: /dictation/i }));
+};
+
 beforeEach(loadDefaults);
 
 describe("dictation settings (slice #201)", () => {
@@ -67,6 +71,7 @@ describe("dictation settings (slice #201)", () => {
       return Promise.resolve(undefined);
     });
     render(<SettingsPage />);
+    await openDictation();
     const select = screen.getByLabelText(/Microphone/i) as HTMLSelectElement;
     await waitFor(() => expect(select.value).toBe("Blue Yeti"));
     expect(screen.getByRole("option", { name: /System default/ })).toBeInTheDocument();
@@ -75,6 +80,7 @@ describe("dictation settings (slice #201)", () => {
 
   it("selecting a device commits the field and pre-warms the route", async () => {
     await renderLoaded();
+    await openDictation();
     await userEvent.selectOptions(
       screen.getByLabelText(/Microphone/i),
       screen.getByRole("option", { name: /Laptop Mic/ }),
@@ -91,6 +97,7 @@ describe("dictation settings (slice #201)", () => {
 
   it("selecting System default pre-warms with a null device", async () => {
     await renderLoaded();
+    await openDictation();
     await userEvent.selectOptions(
       screen.getByLabelText(/Microphone/i),
       screen.getByRole("option", { name: /System default/ }),
@@ -112,6 +119,7 @@ describe("dictation settings (slice #201)", () => {
         : Promise.resolve(undefined);
     });
     render(<SettingsPage />);
+    await openDictation();
     await waitFor(() =>
       expect(screen.getByText(/microphone list unavailable/)).toBeInTheDocument(),
     );
@@ -130,6 +138,7 @@ describe("dictation settings (slice #201)", () => {
       return Promise.resolve(undefined);
     });
     render(<SettingsPage />);
+    await openDictation();
     const button = (await screen.findByRole("button", {
       name: /Test dictation connection/i,
     })) as HTMLButtonElement;
@@ -142,6 +151,7 @@ describe("dictation settings (slice #201)", () => {
 
   it("the test-connection probe reports health, model and proxy models", async () => {
     await renderLoaded();
+    await openDictation();
     await userEvent.click(
       screen.getByRole("button", { name: /Test dictation connection/i }),
     );
@@ -171,6 +181,7 @@ describe("dictation settings (slice #201)", () => {
       return Promise.resolve(undefined);
     });
     render(<SettingsPage />);
+    await openDictation();
     const button = await screen.findByRole("button", {
       name: /Test dictation connection/i,
     });
@@ -183,6 +194,7 @@ describe("dictation settings (slice #201)", () => {
 
   it("committing a new endpoint URL applies the trimmed value on blur", async () => {
     await renderLoaded();
+    await openDictation();
     const input = screen.getByLabelText(/Dictation server URL/i);
     fireEvent.change(input, { target: { value: " http://new:11435 " } });
     fireEvent.blur(input);
@@ -203,6 +215,7 @@ describe("dictation settings (slice #201)", () => {
       return Promise.resolve(undefined);
     });
     render(<SettingsPage />);
+    await openDictation();
     const select = (await screen.findByLabelText(/Microphone/i)) as HTMLSelectElement;
     await waitFor(() =>
       expect(screen.getByRole("option", { name: /Unplugged BT \(unavailable\)/ })).toBeInTheDocument(),
@@ -230,6 +243,7 @@ describe("dictation settings (slice #201)", () => {
       return Promise.resolve(undefined);
     });
     render(<SettingsPage />);
+    await openDictation();
     await waitFor(() =>
       expect(
         (screen.getByLabelText(/Microphone/i) as HTMLSelectElement).disabled,
@@ -240,6 +254,7 @@ describe("dictation settings (slice #201)", () => {
 
   it("keep-in-history commits as one field like the other toggles", async () => {
     await renderLoaded();
+    await openDictation();
     await userEvent.click(
       screen.getByLabelText(/Keep dictation takes in clipboard history/i),
     );
@@ -252,6 +267,27 @@ describe("dictation settings (slice #201)", () => {
 });
 
 describe("Settings page", () => {
+  it("splits the page into clipboard and dictation tabs with clipboard first", async () => {
+    render(<SettingsPage />);
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Clipboard", "Dictation"]);
+    expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+    await openDictation();
+    expect(screen.getAllByRole("tab")[1].getAttribute("aria-selected")).toBe("true");
+    // dictation fields mount only on the dictation tab
+    expect(screen.getByLabelText(/Dictation server URL/i)).toBeInTheDocument();
+  });
+
+  it("keeps dictation edits in the draft when switching tabs", async () => {
+    await renderLoaded();
+    await openDictation();
+    const endpoint = screen.getByLabelText(/Dictation server URL/i);
+    fireEvent.change(endpoint, { target: { value: " http://draft:11435 " } });
+    fireEvent.blur(endpoint);
+    await userEvent.click(screen.getByRole("tab", { name: /clipboard/i }));
+    expect(screen.queryByLabelText(/Dictation server URL/i)).toBeNull();
+  });
+
   it("loads saved settings into the controls", async () => {
     await renderLoaded();
     expect(screen.getByText("Ctrl+Shift+V")).toBeInTheDocument();
@@ -390,6 +426,7 @@ describe("Settings page", () => {
 
   it("commits the dictation trigger mode as one field", async () => {
     await renderLoaded();
+    await openDictation();
     await userEvent.selectOptions(
       screen.getByLabelText(/Dictation trigger/i),
       screen.getByRole("option", { name: /^Toggle/ }),

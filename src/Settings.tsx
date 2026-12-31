@@ -24,36 +24,26 @@ export { FIELD_PATCH_TAGS } from "./settingsFields";
 
 
 const HOTKEY_ROWS: Array<
-  [string, "hotkey" | "hotkey_prev" | "hotkey_next" | "hotkey_dictate" | "hotkey_resend"]
+  [string, "hotkey" | "hotkey_prev" | "hotkey_next" | "hotkey_resend"]
 > = [
   ["Paste hotkey", "hotkey"],
   ["Walk-back hotkey", "hotkey_prev"],
   ["Walk-forward hotkey", "hotkey_next"],
-  ["Dictation hotkey", "hotkey_dictate"],
   // Empty = disabled (#198): the trailing hint names it, HotkeyInput
   // commits the raw string ("" clears the binding).
   ["Resend-last hotkey", "hotkey_resend"],
 ];
 
+const DICTATION_HOTKEY_FIELD = "hotkey_dictate" as const;
+
+// The settings page's two tabs; every field renders in exactly one.
+type Tab = "clipboard" | "dictation";
+
 const CHECK_ROWS: Array<
-  [
-    | "start_minimized"
-    | "move_pasted_to_top"
-    | "dictation_keep_in_history"
-    | "dictation_save_discarded",
-    string,
-  ]
+  ["start_minimized" | "move_pasted_to_top", string]
 > = [
   ["start_minimized", "Start minimized (bezel hidden; tray icon only)"],
   ["move_pasted_to_top", "Move pasted item to top of history"],
-  [
-    "dictation_keep_in_history",
-    "Keep dictation takes in clipboard history",
-  ],
-  [
-    "dictation_save_discarded",
-    "Save discarded dictation takes (applies from the next launch; takes under 1 second are never saved; audio is kept 30 days)",
-  ],
 ];
 
 // How the dictation hotkey nests: hold-to-talk (press to talk, release to
@@ -158,6 +148,7 @@ export default function SettingsPage() {
   // The dictation trigger note (#202): one honest line when this session's
   // platform status says the dictation key is tray/button-only.
   const [dictationNote, setDictationNote] = useState("");
+  const [tab, setTab] = useState<Tab>("clipboard");
   useEffect(() => {
     // The listen() promise can resolve after unmount, so its off-handle
     // would land in a disposed array; a cancelled flag invokes it the
@@ -383,11 +374,32 @@ export default function SettingsPage() {
     draft.dictation_device === "" ||
     devices.some((device) => device.name === draft.dictation_device);
 
+  const TABS: Array<[Tab, string]> = [
+    ["clipboard", "Clipboard"],
+    ["dictation", "Dictation"],
+  ];
+
   return (
     <div className="settings">
       <div className="settings-header"><h2>RipCut Settings</h2></div>
+      <div className="settings-tabs" role="tablist">
+        {TABS.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            className={`settings-tab${tab === id ? " active" : ""}`}
+            onClick={() => setTab(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="fields">
 
+      {tab === "clipboard" && (
+      <>
       {HOTKEY_ROWS.map(([label, field]) => (
         <label key={field}>
           {label}{" "}
@@ -446,12 +458,28 @@ export default function SettingsPage() {
           <option value="space">Space</option>
         </select>
       </label>
+      </>
+      )}
 
+      {tab === "dictation" && (
+      <>
       {dictationNote ? (
         <div className="hint" role="note">
           {dictationNote}
         </div>
       ) : null}
+      <label>
+        Dictation hotkey{" "}
+        <span className="hint">(applies immediately)</span>
+        <HotkeyInput
+          label="Dictation hotkey"
+          value={draft[DICTATION_HOTKEY_FIELD]}
+          onCommit={(v) => {
+            setDraft((d) => ({ ...d, [DICTATION_HOTKEY_FIELD]: v }));
+            void applyField(DICTATION_HOTKEY_FIELD, v);
+          }}
+        />
+      </label>
       <label>
         Dictation trigger{" "}
         <span className="hint">(how the dictation key nests)</span>
@@ -544,6 +572,37 @@ export default function SettingsPage() {
         {devicesError && <span className="hint">{devicesError}</span>}
       </label>
 
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={Boolean(draft.dictation_keep_in_history)}
+          onChange={(e) => {
+            const v = e.target.checked;
+            setDraft((d) => ({ ...d, dictation_keep_in_history: v }));
+            void applyField("dictation_keep_in_history", v);
+          }}
+        />
+        Keep dictation takes in clipboard history
+      </label>
+
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={Boolean(draft.dictation_save_discarded)}
+          onChange={(e) => {
+            const v = e.target.checked;
+            setDraft((d) => ({ ...d, dictation_save_discarded: v }));
+            void applyField("dictation_save_discarded", v);
+          }}
+        />
+        Save discarded dictation takes (applies from the next launch; takes
+        under 1 second are never saved; audio is kept 30 days)
+      </label>
+      </>
+      )}
+
+      {tab === "clipboard" && (
+      <>
       {CHECK_ROWS.map(([field, label]) => (
         <label className="check" key={field}>
           <input
@@ -593,6 +652,8 @@ export default function SettingsPage() {
           }
         />
       </label>
+      </>
+      )}
 
       </div>
       <div className="actions">
