@@ -314,7 +314,9 @@ export async function searchPaste(ctx) {
     .reverse()
     .find((item) => typeof item === 'string' && item.toLowerCase().split('ab').length - 1 === 1 && item.toLowerCase().includes('aabb'));
   if (!expected) {
-    ctx.record('search-paste', 'fail', 'no unambiguous "ab"-seeded item in the store');
+    // name the store so an ambiguous-fixture failure reads its own facts
+    const head = [...store.history()].slice(-4).join(' | ');
+    ctx.record('search-paste', 'fail', `no unambiguous "ab"-seeded item in the store; candidates: ${head}`);
     await fast(['tap', 'esc']);
     return false;
   }
@@ -700,7 +702,9 @@ async function searchBeats(ctx, beats) {
     .reverse()
     .find((item) => typeof item === 'string' && item.toLowerCase().split('ab').length - 1 === 1 && item.toLowerCase().includes('aabb'));
   if (!expected) {
-    ctx.record('search-paste', 'fail', 'no unambiguous "ab"-seeded item in the store');
+    // name the store so an ambiguous-fixture failure reads its own facts
+    const head = [...store.history()].slice(-4).join(' | ');
+    ctx.record('search-paste', 'fail', `no unambiguous "ab"-seeded item in the store; candidates: ${head}`);
     return false;
   }
   await ctx.os.chordWarmup?.();
