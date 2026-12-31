@@ -38,7 +38,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          fetch-tags: true
       - name: docs-only PR classification (PR runs only)
         id: docs
         if: github.event_name == 'pull_request'
