@@ -97,17 +97,24 @@ async function exerciseAllInvokes() {
   }
 
   render(<SettingsPage />);
+  // general is the landing tab: hotkeys and clipboard fields live on the
+  // clipboard tab — switch before exercising them
+  await userEvent.click(screen.getByRole("tab", { name: /clipboard/i }));
   // start hotkey recording (suspends global hotkeys) and leave it (resumes)
   await userEvent.click(screen.getByText(sampleSettings().hotkey));
   // commit one field of every commit-point type so each FieldPatch tag
   // round-trips the backend contract at least once
   await userEvent.click(screen.getByLabelText(/Move pasted item to top/i));
-  // the dictation fields live on the dictation tab: switch to exercise
-  // the trigger, endpoint and mic, then back to clipboard for the rest
   await userEvent.selectOptions(
     screen.getByLabelText(/Cancel key/i),
     screen.getByRole("option", { name: "Space" }),
   );
+  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "300" } });
+  fireEvent.blur(screen.getByRole("spinbutton"));
+  // the exclusions textarea commits on blur (its field tag round-trips)
+  fireEvent.blur(screen.getByLabelText(/Exclusion rules/i));
+  // the dictation fields live on the dictation tab: trigger, endpoint,
+  // model and mic commit through the same pipeline
   await userEvent.click(screen.getByRole("tab", { name: /dictation/i }));
   await userEvent.selectOptions(
     screen.getByLabelText(/Dictation trigger/i),
@@ -123,11 +130,8 @@ async function exerciseAllInvokes() {
     screen.getByLabelText(/Microphone/i),
     screen.getByRole("option", { name: "Mic" }),
   );
-  await userEvent.click(screen.getByRole("tab", { name: /clipboard/i }));
-  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "300" } });
-  fireEvent.blur(screen.getByRole("spinbutton"));
-  // the exclusions textarea commits on blur (its field tag round-trips)
-  fireEvent.blur(screen.getByLabelText(/Exclusion rules/i));
+  // the update control lives on the general tab
+  await userEvent.click(screen.getByRole("tab", { name: /general/i }));
   await userEvent.click(screen.getByText("Check for updates"));
 
   cleanup();

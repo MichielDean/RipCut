@@ -49,11 +49,22 @@ const loadDefaults = () => {
 
 async function renderLoaded() {
   render(<SettingsPage />);
+  // general is the page's landing tab; clipboard fields (history depth,
+  // hotkeys, cancel key, exclusions) need the Clipboard tab
+  await openClipboard();
   await waitFor(() => expect(screen.getByDisplayValue("250")).toBeInTheDocument());
 }
 
 const openDictation = async () => {
   await userEvent.click(screen.getByRole("tab", { name: /dictation/i }));
+};
+
+const openClipboard = async () => {
+  await userEvent.click(screen.getByRole("tab", { name: /clipboard/i }));
+};
+
+const openGeneral = async () => {
+  await userEvent.click(screen.getByRole("tab", { name: /general/i }));
 };
 
 beforeEach(loadDefaults);
@@ -348,13 +359,24 @@ describe("dictation settings (slice #201)", () => {
 });
 
 describe("Settings page", () => {
-  it("splits the page into clipboard and dictation tabs with clipboard first", async () => {
+  it("splits the page into general, clipboard and dictation tabs, landing on general", async () => {
     render(<SettingsPage />);
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Clipboard", "Dictation"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "General",
+      "Clipboard",
+      "Dictation",
+    ]);
+    // general lands first and owns the app-wide controls: launch-at-login
+    // and the update control render right away
     expect(tabs[0].getAttribute("aria-selected")).toBe("true");
-    await openDictation();
+    expect(screen.getByLabelText(/Launch at system login/i)).toBeInTheDocument();
+    expect(screen.getByText("Check for updates")).toBeInTheDocument();
+    await openClipboard();
     expect(screen.getAllByRole("tab")[1].getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByLabelText(/Cancel key/i)).toBeInTheDocument();
+    await openDictation();
+    expect(screen.getAllByRole("tab")[2].getAttribute("aria-selected")).toBe("true");
     // dictation fields mount only on the dictation tab
     expect(screen.getByLabelText(/Dictation server URL/i)).toBeInTheDocument();
   });
@@ -376,6 +398,7 @@ describe("Settings page", () => {
 
   it("shows the running app version beside the update control", async () => {
     await renderLoaded();
+    await openGeneral();
     expect(screen.getByText("RipCut v1.10.2")).toBeInTheDocument();
   });
 
@@ -387,10 +410,10 @@ describe("Settings page", () => {
       return Promise.resolve(undefined);
     });
     render(<SettingsPage />);
+    await openClipboard();
     await waitFor(() => expect(screen.getByText("Ctrl+Shift+V")).toBeInTheDocument());
     expect(screen.queryByText(/RipCut v/)).not.toBeInTheDocument();
   });
-
   it("shows a failure message when settings cannot load", async () => {
     mockedInvoke.mockReset().mockRejectedValue(new Error("nope"));
     render(<SettingsPage />);
@@ -435,6 +458,7 @@ describe("Settings page", () => {
 
   it("applies launch-at-login immediately on toggle, without Save", async () => {
     await renderLoaded();
+    await openGeneral();
     const box = screen.getByLabelText(/Launch at system login/i) as HTMLInputElement;
     expect(box.checked).toBe(false);
     await userEvent.click(box);
@@ -474,6 +498,7 @@ describe("Settings page", () => {
 
   it("reverts the autostart checkbox and reports a failure when the OS registration fails", async () => {
     await renderLoaded();
+    await openGeneral();
     mockedInvoke.mockRejectedValueOnce(new Error("denied"));
     const box = screen.getByLabelText(/Launch at system login/i) as HTMLInputElement;
     await userEvent.click(box);
@@ -600,6 +625,7 @@ describe("Settings page", () => {
         cmd === "get_settings" ? Promise.resolve(savedSettings) : Promise.resolve(null),
       );
       await renderLoaded();
+      await openGeneral();
       await userEvent.click(screen.getByText("Check for updates"));
 
       expect(mockedInvoke).toHaveBeenCalledWith("check_update");
@@ -620,7 +646,9 @@ describe("Settings page", () => {
         return Promise.resolve(undefined);
       });
       await renderLoaded();
+      await openGeneral();
       await userEvent.click(screen.getByText("Check for updates"));
+      await openGeneral();
       await userEvent.click(screen.getByText("Check for updates"));
       expect(
         mockedInvoke.mock.calls.filter(([cmd]) => cmd === "check_update"),
@@ -639,6 +667,7 @@ describe("Settings page", () => {
         return Promise.resolve(undefined);
       });
       await renderLoaded();
+      await openGeneral();
       await userEvent.click(screen.getByText("Check for updates"));
 
       expect(mockedInvoke).toHaveBeenCalledWith("install_update");
@@ -655,6 +684,7 @@ describe("Settings page", () => {
           : Promise.reject(new Error("offline")),
       );
       await renderLoaded();
+      await openGeneral();
       await userEvent.click(screen.getByText("Check for updates"));
 
       await waitFor(() =>
@@ -669,6 +699,7 @@ describe("Settings page", () => {
     const updateStatusHandler = async () => {
       const listen = await listenMock();
       await renderLoaded();
+      await openGeneral();
       const call = listen.mock.calls.find(([ev]) => ev === "update-status");
       expect(call).toBeDefined();
       return call![1] as (e: { payload: { text: string; active: boolean } }) => void;
@@ -712,7 +743,7 @@ describe("Settings page", () => {
 
   it("marks the body as settings-open for the whole session and cleans up", async () => {
     render(<SettingsPage />);
-    await waitFor(() => expect(screen.getByDisplayValue("250")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Check for updates")).toBeInTheDocument());
     expect(document.body.classList.contains("settings-open")).toBe(true);
 
     cleanup();
