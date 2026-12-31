@@ -1701,7 +1701,7 @@ mod tests {
             dictation_cleanup_endpoint: "http://192.168.1.20:11434/v1".into(),
             dictation_cleanup_model: "llama3.2:3b".into(),
             dictation_cleanup_prompt: "keep it verbatim".into(),
-            dictation_custom_names: "Kranthi\nMichiel".into(),
+            dictation_custom_names: "Kristin\nAlex".into(),
             dictation_custom_dictionary: "olama -> Ollama".into(),
             exclusions: vec![ExclusionRule::scoped("secret-[0-9]+", Some("Vault"))],
             window_size: Some(WindowSize {

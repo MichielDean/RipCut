@@ -328,6 +328,54 @@ body.win {
   outline: none;
 }
 
+/* two-field correction editor: each row is error → correction */
+.dictionary-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dictionary-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dictionary-row input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.dictionary-arrow {
+  color: var(--ink-muted);
+  flex: none;
+}
+
+.dictionary-remove,
+.dictionary-add {
+  background: var(--panel);
+  color: var(--ink-muted);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+  cursor: pointer;
+  flex: none;
+}
+
+.dictionary-remove {
+  width: 28px;
+  padding: 6px 0;
+  text-align: center;
+}
+
+.dictionary-remove:hover,
+.dictionary-add:hover {
+  color: var(--ink-strong);
+}
+
 /* press-to-record hotkey rows (Discord/VS Code style pill) */
 .hotkey-row {
   display: flex;
