@@ -26,6 +26,12 @@
 // guarantee on CI's Xvfb/tao stack, so the pump compares the clipboard
 // against its arm-time snapshot (temporal: repeated identical pastes
 // still insert) or inserts whatever is current at the deadline.
+// When the write has already landed by arm time (dictation's restore
+// overwrites the pasted content within RESTORE_SETTLE_MS of the
+// keystroke, so a pure diff sees only the restore), the pre-window
+// baseline decides: content equal to the arm snapshot but different
+// from the clipboard as seen before the paste window is the pasted
+// content and inserts on the next tick, ahead of any later overwrite.
 //
 // Editing model matches what the drivers type:
 //   - ReceivedImeText inserts at the end (caret is always the end)
@@ -47,6 +53,12 @@ use tao::window::WindowBuilder;
 
 const PUMP_PERIOD: Duration = Duration::from_millis(100);
 const PASTE_DEADLINE: Duration = Duration::from_millis(2500);
+// a clipboard sample older than this baseline grace is the pre-window
+// content: a delivery's write lands, at most, within this window before
+// the keystroke arms the paste (matching RipCut's RESTORE_SETTLE_MS
+// settle margin), so a sample older than it holds what was on the board
+// before the paste
+const BASELINE_GRACE: Duration = Duration::from_millis(300);
 
 // ── macOS frontmost keeper ────────────────────────────────────────────
 // (runner images re-activate Terminal every few hundred ms; NSApp-level
@@ -108,6 +120,7 @@ struct Shared {
     paste_arm_pending: bool,
     paste_armed_at: Option<Instant>,
     paste_clip_at_arm: String,
+    paste_baseline: String,
     mirror_error_logged: bool,
 }
 
@@ -147,6 +160,17 @@ fn pump(shared: &Arc<Mutex<Shared>>, out_path: &str, ctrl_path: Option<String>) 
     // ownership lives with the last object that set text
     let mut clipboard = Clipboard::new().ok();
     let mut mirrored: Option<String> = None;
+    // delayed clipboard sample: committed to `baseline` only once it is
+    // older than BASELINE_GRACE, so `baseline` is the board's content
+    // from before the current paste window (a delivery's write can land
+    // inside the grace window before the keystroke arms the paste, and
+    // pre-window is the side of the write the paste content must differ
+    // from)
+    let mut aging_sample: Option<(Instant, String)> = None;
+    let mut baseline = clipboard
+        .as_mut()
+        .and_then(|cb| cb.get_text().ok())
+        .unwrap_or_default();
     loop {
         std::thread::sleep(PUMP_PERIOD);
         let Ok(mut shared) = shared.lock() else { continue };
@@ -163,15 +187,29 @@ fn pump(shared: &Arc<Mutex<Shared>>, out_path: &str, ctrl_path: Option<String>) 
                 }
             }
         }
+        // commit the aged sample and sample the current clipboard: the
+        // single read per tick drives the baseline, the arm snapshot, and
+        // paste resolution alike
+        if let Some((at, clip)) = &aging_sample {
+            if at.elapsed() >= BASELINE_GRACE {
+                baseline = clip.clone();
+                aging_sample = None;
+            }
+        }
+        let cur = clipboard
+            .as_mut()
+            .and_then(|cb| cb.get_text().ok())
+            .unwrap_or_default();
+        if aging_sample.is_none() {
+            aging_sample = Some((Instant::now(), cur.clone()));
+        }
         // arm a requested paste from this thread so the arm-time snapshot
         // and the tick reads use the same clipboard instance
         if shared.paste_arm_pending {
             shared.paste_arm_pending = false;
-            shared.paste_clip_at_arm = clipboard
-                .as_mut()
-                .and_then(|cb| cb.get_text().ok())
-                .unwrap_or_default();
+            shared.paste_clip_at_arm = cur.clone();
             shared.paste_armed_at = Some(Instant::now());
+            shared.paste_baseline = baseline.clone();
         }
         // copy: the round-trip beat reads the buffer back off the board
         if shared.copy_requested {
@@ -181,17 +219,19 @@ fn pump(shared: &Arc<Mutex<Shared>>, out_path: &str, ctrl_path: Option<String>) 
             }
         }
         // paste resolution: insert when the clipboard has moved off its
-        // arm-time snapshot, or whatever is current at the deadline
+        // arm-time snapshot (the app's write landed late), when the board
+        // differs from the pre-window baseline while matching the arm
+        // snapshot (the write landed before the keystroke — dictation's
+        // restore otherwise becomes the only diff and is pasted
+        // instead), or whatever is current at the deadline
         if let Some(armed) = shared.paste_armed_at {
             let expired = armed.elapsed() > PASTE_DEADLINE;
-            let cur = clipboard
-                .as_mut()
-                .and_then(|cb| cb.get_text().ok())
-                .unwrap_or_default();
-            if !cur.is_empty() && cur != shared.paste_clip_at_arm {
-                shared.insert(&cur);
-                shared.paste_armed_at = None;
-            } else if expired {
+            let cur_changed_since_arm = !cur.is_empty() && cur != shared.paste_clip_at_arm;
+            let pre_window_write = !cur.is_empty()
+                && !shared.paste_baseline.is_empty()
+                && cur == shared.paste_clip_at_arm
+                && cur != shared.paste_baseline;
+            if cur_changed_since_arm || pre_window_write || expired {
                 shared.insert(&cur);
                 shared.paste_armed_at = None;
             }
