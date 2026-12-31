@@ -179,8 +179,9 @@ pub async fn retranscribe_through(
     id: u64,
 ) -> Result<PanelRetranscribe, String> {
     let transport = crate::dictation::prepare_transport(app)?;
+    let cleanup = crate::dictation::prepare_cleanup(app);
     crate::diag::app_log(app, &format!("panel re-transcribe: entry={id} started"));
-    match state.retranscribe(&transport, id).await {
+    match state.retranscribe(&transport, &cleanup, id).await {
         Ok(text) => {
             crate::tray_resend_available(app);
             crate::diag::app_log(app, &format!("panel re-transcribe: entry={id} ok"));
