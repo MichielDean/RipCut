@@ -162,19 +162,23 @@ describe("the pill view", () => {
   it("the recording wave renders level samples normalized by the running peak", async () => {
     await renderPill();
     emitState("recording");
-    // compact start: the waveform stays hidden until audio arrives
-    expect(screen.getByTestId("pill-compact-mic")).toBeTruthy();
-    expect(document.querySelector(".pill-wave")).toBeNull();
+    // tape-glide track: 20 bars (19 visible + 1 right-edge buffer), all
+    // at their resting dots before audio arrives
+    expect(screen.getByTestId("pill-live")).toBeTruthy();
+    expect(document.querySelector(".pill-wave")).not.toBeNull();
+    const barH = (el: HTMLElement) => Number(el.style.height.replace("px", ""));
+    expect(emittedLevels().length).toBe(20);
+    expect(emittedLevels().every((el) => barH(el) <= 2)).toBe(true);
     // a quiet mic first: the peak floor keeps bars visible; then a loud
     // burst: the same raw level climbs the bars against the new peak
     emitLevel(0.02);
     emitLevel(0.5);
-    expect(screen.queryByTestId("pill-compact-mic")).toBeNull();
-    expect(document.querySelector(".pill-wave")).not.toBeNull();
     const bars = emittedLevels();
-    expect(bars.length).toBe(2);
-    const second = Number(bars[1].style.height.replace("%", ""));
-    expect(second).toBeGreaterThan(20);
+    // the newest sample enters at the right edge (index 18; 19 is the
+    // clipped buffer) at full normalized height
+    expect(barH(bars[18])).toBeGreaterThan(20);
+    // the older sample stays smaller against the risen peak
+    expect(barH(bars[17])).toBeLessThan(barH(bars[18]));
   });
 
   it("a fresh recording take clears the previous waveform", async () => {
@@ -184,11 +188,11 @@ describe("the pill view", () => {
     emitLevel(0.8);
     emitState("delivered");
     emitState("recording");
-    // the new take starts with no samples: every bar stays near the floor
+    // the new take starts with no samples: every bar is a resting dot
     const bars = emittedLevels();
     expect(
       bars.every(
-        (el) => Number(el.style.height.replace("%", "")) <= 25,
+        (el) => Number(el.style.height.replace("px", "")) <= 2,
       ),
     ).toBe(true);
   });
@@ -202,10 +206,10 @@ describe("the pill view", () => {
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_pill_stop")).toBe(true);
   });
 
-  it("the processing pill's body click dismisses (its take is gone; cancel would be a no-op)", async () => {
+  it("the processing circle's body click dismisses (its take is gone; cancel would be a no-op)", async () => {
     await renderPill();
     emitState("stopping");
-    fireEvent.click(screen.getByTestId("pill-live"));
+    fireEvent.click(screen.getByTestId("pill-busy"));
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dismiss_pill")).toBe(true);
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_pill_stop")).toBe(false);
   });
