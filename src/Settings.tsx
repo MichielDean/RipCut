@@ -36,15 +36,22 @@ const HOTKEY_ROWS: Array<
 
 const DICTATION_HOTKEY_FIELD = "hotkey_dictate" as const;
 
-// The settings page's two tabs; every field renders in exactly one.
-type Tab = "clipboard" | "dictation";
+// The settings page's three tabs; every field renders in exactly one.
+// App-wide settings (startup, launch-at-login, updates) own the General
+// tab; the Clipboard and Dictation tabs carry each surface's settings.
+type Tab = "general" | "clipboard" | "dictation";
 
 const CHECK_ROWS: Array<
-  ["start_minimized" | "move_pasted_to_top", string]
+  ["start_minimized" | "move_pasted_to_top", "general" | "clipboard"]
 > = [
-  ["start_minimized", "Start minimized (bezel hidden; tray icon only)"],
-  ["move_pasted_to_top", "Move pasted item to top of history"],
+  ["start_minimized", "general"],
+  ["move_pasted_to_top", "clipboard"],
 ];
+
+const CHECK_LABELS: Record<"start_minimized" | "move_pasted_to_top", string> = {
+  start_minimized: "Start minimized (bezel hidden; tray icon only)",
+  move_pasted_to_top: "Move pasted item to top of history",
+};
 
 // How the dictation hotkey nests: hold-to-talk (press to talk, release to
 // send) or tap-toggle (each press flips). See DICTATION_TRIGGER_MODES in
@@ -152,7 +159,7 @@ export default function SettingsPage() {
   // The dictation trigger note (#202): one honest line when this session's
   // platform status says the dictation key is tray/button-only.
   const [dictationNote, setDictationNote] = useState("");
-  const [tab, setTab] = useState<Tab>("clipboard");
+  const [tab, setTab] = useState<Tab>("general");
   useEffect(() => {
     // The listen() promise can resolve after unmount, so its off-handle
     // would land in a disposed array; a cancelled flag invokes it the
@@ -390,6 +397,7 @@ export default function SettingsPage() {
     devices.some((device) => device.name === draft.dictation_device);
 
   const TABS: Array<[Tab, string]> = [
+    ["general", "General"],
     ["clipboard", "Clipboard"],
     ["dictation", "Dictation"],
   ];
@@ -412,6 +420,47 @@ export default function SettingsPage() {
         ))}
       </div>
       <div className="fields">
+
+      {tab === "general" && (
+      <>
+      {CHECK_ROWS.filter(([, owner]) => owner === "general").map(
+        ([field]) => (
+          <label className="check" key={field}>
+            <input
+              type="checkbox"
+              checked={Boolean(draft[field])}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setDraft((d) => ({ ...d, [field]: v }));
+                void applyField(field, v);
+              }}
+            />
+            {CHECK_LABELS[field]}
+          </label>
+        ),
+      )}
+
+      <label className="check">
+        <input
+          type="checkbox"
+          disabled={autostart === null || autostartInFlight}
+          checked={autostart === true}
+          onChange={(e) => toggleAutostart(e.target.checked)}
+        />
+        Launch at system login{" "}
+        {autostart === null ? (
+          <span className="hint">(state unavailable)</span>
+        ) : (
+          <span className="hint">(applies immediately)</span>
+        )}
+      </label>
+
+      <div className="actions-row">
+        {appVersion && <span className="version">RipCut v{appVersion}</span>}
+        <button disabled={updateInFlight || trayUpdateRunning} onClick={checkUpdate}>Check for updates</button>
+      </div>
+      </>
+      )}
 
       {tab === "clipboard" && (
       <>
@@ -649,35 +698,22 @@ export default function SettingsPage() {
 
       {tab === "clipboard" && (
       <>
-      {CHECK_ROWS.map(([field, label]) => (
-        <label className="check" key={field}>
-          <input
-            type="checkbox"
-            checked={Boolean(draft[field])}
-            onChange={(e) => {
-              const v = e.target.checked;
-              setDraft((d) => ({ ...d, [field]: v }));
-              void applyField(field, v);
-            }}
-          />
-          {label}
-        </label>
-      ))}
-
-      <label className="check">
-        <input
-          type="checkbox"
-          disabled={autostart === null || autostartInFlight}
-          checked={autostart === true}
-          onChange={(e) => toggleAutostart(e.target.checked)}
-        />
-        Launch at system login{" "}
-        {autostart === null ? (
-          <span className="hint">(state unavailable)</span>
-        ) : (
-          <span className="hint">(applies immediately)</span>
-        )}
-      </label>
+      {CHECK_ROWS.filter(([, owner]) => owner === "clipboard").map(
+        ([field]) => (
+          <label className="check" key={field}>
+            <input
+              type="checkbox"
+              checked={Boolean(draft[field])}
+              onChange={(e) => {
+                const v = e.target.checked;
+                setDraft((d) => ({ ...d, [field]: v }));
+                void applyField(field, v);
+              }}
+            />
+            {CHECK_LABELS[field]}
+          </label>
+        ),
+      )}
 
       <label>
         Exclusion rules
@@ -703,10 +739,6 @@ export default function SettingsPage() {
 
       </div>
       <div className="actions">
-        <div className="actions-row">
-          {appVersion && <span className="version">RipCut v{appVersion}</span>}
-          <button disabled={updateInFlight || trayUpdateRunning} onClick={checkUpdate}>Check for updates</button>
-        </div>
         {updateStatus && <div className="status">{updateStatus}</div>}
         {status && <div className="status">{status}</div>}
       </div>
