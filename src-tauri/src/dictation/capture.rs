@@ -284,8 +284,8 @@ impl Recording {
 
     /// Stops capture and hands back the raw PCM16 recording. Err means the
     /// take is discarded (stream error, or the silence gate never opened)
-    /// but the taken audio still comes back: the store's save-discarded
-    /// path persists the taken take audio with a discarded flag (#199).
+    /// but the taken audio still comes back: the store persists the taken
+    /// take audio with a discarded flag (#199).
     pub fn finalize(mut self) -> Result<FinalizedTake, Discard> {
         self.generations.cancel(); // stale callbacks stop feeding
         let stream = self.stream.take();
@@ -301,19 +301,25 @@ impl Recording {
         };
         let duration_ms = self.started.elapsed().as_millis() as u64;
         let (failed, gate_opened, samples, first_buffer) = feed_state;
-        let discard = |reason: String, samples: Vec<i16>| Discard {
+        let discard = |reason: String, samples: Vec<i16>, capture_failure: bool| Discard {
             reason,
             samples,
             device_sample_rate: self.device_sample_rate,
             duration_ms,
+            capture_failure,
         };
         if let Some(failed) = failed {
-            return Err(discard(format!("capture stream error: {failed}"), samples));
+            return Err(discard(
+                format!("capture stream error: {failed}"),
+                samples,
+                true,
+            ));
         }
         if !gate_opened {
             return Err(discard(
                 "silent take: no audible audio above the gate".to_string(),
                 samples,
+                false,
             ));
         }
         Ok(FinalizedTake {
@@ -466,10 +472,15 @@ fn warm_stream<T: SizedSample + Copy + 'static>(
 #[derive(Debug)]
 pub struct Discard {
     pub reason: String,
-    /// The taken audio (possibly empty): save-discarded persists it (#199).
+    /// The taken audio (possibly empty): storage is unconditional now, so
+    /// the store persists it (#199).
     pub samples: Vec<i16>,
     pub device_sample_rate: u32,
     pub duration_ms: u64,
+    /// The recording route itself broke mid-take (stream error), distinct
+    /// from a gate-closed silent take: a capture failure is a visible
+    /// error at the pill, silence stays the quiet discard it is.
+    pub capture_failure: bool,
 }
 
 #[cfg(test)]

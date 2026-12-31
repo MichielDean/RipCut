@@ -128,7 +128,6 @@ export default function SettingsPage() {
     dictation_model: "",
     dictation_endpoint: "",
     dictation_keep_in_history: false,
-    dictation_save_discarded: false,
     exclusionsText: "",
   });
   const [status, setStatus] = useState("");
@@ -212,7 +211,6 @@ export default function SettingsPage() {
         dictation_device: loaded.dictation_device ?? "",
         dictation_model: loaded.dictation_model ?? "",
         dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
-        dictation_save_discarded: loaded.dictation_save_discarded ?? false,
         exclusionsText: exclusionsToText(exclusions ?? []),
       });
     } catch {
@@ -379,7 +377,6 @@ export default function SettingsPage() {
             dictation_device: loaded.dictation_device ?? "",
             dictation_model: loaded.dictation_model ?? "",
             dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
-            dictation_save_discarded: loaded.dictation_save_discarded ?? false,
             exclusionsText: d.exclusionsText,
             exclusions,
           })),
@@ -678,20 +675,6 @@ export default function SettingsPage() {
           }}
         />
         Keep dictation takes in clipboard history
-      </label>
-
-      <label className="check">
-        <input
-          type="checkbox"
-          checked={Boolean(draft.dictation_save_discarded)}
-          onChange={(e) => {
-            const v = e.target.checked;
-            setDraft((d) => ({ ...d, dictation_save_discarded: v }));
-            void applyField("dictation_save_discarded", v);
-          }}
-        />
-        Save discarded dictation takes (applies from the next launch; takes
-        under 1 second are never saved; audio is kept 30 days)
       </label>
       </>
       )}

@@ -20,7 +20,6 @@ const updated = {
   dictation_device: "",
   dictation_model: "",
   dictation_keep_in_history: false,
-  dictation_save_discarded: false,
   exclusions: [],
   window_size: { width: 700, height: 600 },
 };

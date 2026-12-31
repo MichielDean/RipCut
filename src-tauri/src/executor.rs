@@ -424,7 +424,7 @@ fn perform_dictate_stop(app: &AppHandle<tauri::Wry>) {
         let token = state.live_token();
         emit_dictation(&handle, "stopping", None, token);
         match crate::dictation::release_take_and_deliver(&handle, &state).await {
-            Ok(Some(_)) => {
+            Ok(crate::dictation::TakeOutcome::Delivered(_)) => {
                 if let Err(live) = stale_result(&state, token) {
                     log::info!(
                         "dictation: delivered emit from take {token:?} suppressed (take {live} is live)"
@@ -434,13 +434,26 @@ fn perform_dictate_stop(app: &AppHandle<tauri::Wry>) {
                     crate::pill::dismiss_on_stage(&handle, "delivered");
                 }
             }
-            Ok(None) => {
-                log::info!("dictation take discarded silently (no speech)");
+            Ok(crate::dictation::TakeOutcome::Discarded {
+                reason,
+                capture_failure,
+            }) => {
+                // a broken capture route (stream error) is an error the
+                // user must see — especially when the default device is
+                // the route that broke; a silent take stays the quiet
+                // discard it is
                 if let Err(live) = stale_result(&state, token) {
                     log::info!(
-                        "dictation: discarded emit from take {token:?} suppressed (take {live} is live)"
+                        "dictation: discard emit from take {token:?} suppressed (take {live} is live)"
                     );
+                    return;
+                }
+                if capture_failure {
+                    log::error!("dictation capture failed: {reason}");
+                    emit_dictation(&handle, "error", Some(&reason), token);
+                    crate::pill::dismiss_on_stage(&handle, "error");
                 } else {
+                    log::info!("dictation take discarded ({reason})");
                     emit_dictation(&handle, "discarded", None, token);
                     crate::pill::dismiss_on_stage(&handle, "discarded");
                 }

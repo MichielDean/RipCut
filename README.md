@@ -91,8 +91,8 @@ the update button in Settings.
   go together). **Clear all** in the header drains everything — the
   first click arms it (“Really clear?”), the second executes. The
   **Show discarded** toggle (off by default; also the <kbd>S</kbd> key)
-  reveals entries saved from discarded takes, with the reason shown as
-  the note.
+  reveals the takes that did not deliver (silence-gated, capture
+  errors, the discard gesture), with the reason shown as the note.
 
 - While a take is live a small **dictation pill** floats in the
   bottom-right of your cursor's monitor: it pulses blue with a live
@@ -136,10 +136,11 @@ globally (bezel open or closed).
 ### Settings
 
 Tray icon → preferences. The window has three tabs — **General** (start-minimized, launch-at-login, check-for-updates with the app version), **Clipboard** (paste,
-walk-back, walk-forward and resend-last hotkeys — empty means disabled, history depth, cancel key,
+walk-back, walk-forward and resend-last hotkeys — empty means disabled;
+single keys without modifiers are valid binds, e.g. plain <kbd>F5</kbd> — history depth, cancel key,
 move-pasted-to-top, exclusion rules) and **Dictation** (dictation hotkey, trigger mode (hold:
 press to talk, release to send — default; toggle: each press flips),
-server URL, connection test, model, microphone, dictation history toggles).
+server URL, connection test, model, microphone, dictation history toggle).
 The dictation hotkey registers globally on every platform;
 macOS asks for microphone access the first time a take starts (denial
 degrades to a logged dictation error, not a crash). Changes apply instantly
@@ -170,11 +171,12 @@ Dictation tab settings:
 - **Keep dictation takes in clipboard history** — off by default (a take
   is a concealed write the capture poller skips); on, takes land in
   history like any paste.
-- **Save discarded dictation takes** — off by default: a cancelled or
-  failed take leaves no trace. On, those takes appear as flagged entries
-  in dictation history (Show Discarded), with their own audio kept 30
-  days for re-transcribe. Takes under one second are never saved,
-  either way; text is kept indefinitely and audio pruned after 30 days.
+
+Every dictation take of one second or longer lands in dictation history
+— delivered takes with their transcript, non-delivered takes as flagged
+entries only Show Discarded reveals (with the reason as the note). Takes
+under one second are never saved. Text is kept indefinitely and audio is
+pruned after 30 days.
 
 ### Dictation history panel keys
 
