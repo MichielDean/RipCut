@@ -34,11 +34,6 @@ use serde::{Deserialize, Serialize};
 /// (the next pass handles it).
 pub const AUDIO_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
-/// The absolute sub-second floor (#193): a take shorter than one second
-/// is never persisted — a normal take or a saved-discarded one. Exactly
-/// 1_000 ms is kept.
-pub const SUB_SECOND_MS: u64 = 1_000;
-
 /// One dictation take. `id` is a store-local counter (advisory only:
 /// when a corrupt file parks to `.corrupt` and the store restarts empty,
 /// later ids can repeat ids in the parked history — nothing assumes
@@ -85,8 +80,8 @@ pub struct TakeRecord {
     pub raw: Option<String>,
     pub chain: Option<String>,
     pub created_ms: u64,
-    /// Take duration in milliseconds. The sub-second floor applies here:
-    /// a take under 1_000 ms is never stored (see SUB_SECOND_MS).
+    /// Take duration in milliseconds, kept as recorded — every take
+    /// lands, however short.
     pub duration_ms: u64,
     /// The take's own WAV (16 kHz mono PCM16), stored in the audio dir
     /// and referenced by `entry.audio`.
@@ -205,18 +200,9 @@ impl DictationStore {
     /// Appends a take as the head: the new entry becomes the
     /// last-dictation slot. Persisted atomically before returning; an
     /// unpersisted head would make a resend hotkey re-paste a stale take
-    /// after an app restart. Returns `None` for a take the store refuses:
-    /// the sub-second floor (#193) — a take under one second is never
-    /// persisted, ordinary or discarded.
+    /// after an app restart. Every take is stored, however short.
     pub fn record_take(&mut self, take: TakeRecord) -> Option<DictationEntry> {
         self.ensure_loaded();
-        if take.duration_ms < SUB_SECOND_MS {
-            log::info!(
-                "dictation take under {} ms: never persisted (sub-second floor)",
-                SUB_SECOND_MS
-            );
-            return None;
-        }
         let mut entry = DictationEntry {
             id: self.next_id,
             created_ms: take.created_ms,
@@ -740,20 +726,29 @@ mod tests {
         assert!(!dir.path().join("dictations.json.audio").exists());
     }
 
-    // ——— the sub-second floor (#193) ———
+    // ——— every take is stored ———
 
     #[test]
-    fn sub_second_takes_are_never_stored() {
+    fn sub_second_takes_are_stored_too() {
         let (_dir, mut s) = fresh();
+        let entry = s
+            .record_take(TakeRecord {
+                duration_ms: 400,
+                discarded: true,
+                note: Some("discard gesture".into()),
+                ..take("", 1)
+            })
+            .expect("an accidental tap is still a recording");
+        assert!(entry.discarded);
+        let (_dir2, mut s2) = fresh();
         assert!(
-            s.record_take(TakeRecord {
+            s2.record_take(TakeRecord {
                 duration_ms: 999,
                 ..take("too short", 1)
             })
-            .is_none()
+            .is_some(),
+            "a sub-second take lands in history"
         );
-        assert!(s.is_empty(), "no entry, no slot");
-        assert!(s.last().is_none());
     }
 
     #[test]
@@ -761,28 +756,11 @@ mod tests {
         let (_dir, mut s) = fresh();
         let entry = s
             .record_take(TakeRecord {
-                duration_ms: SUB_SECOND_MS,
+                duration_ms: 1_000,
                 ..take("boundary", 1)
             })
-            .expect("the floor is inclusive");
+            .expect("every take is stored");
         assert_eq!(entry.text, "boundary");
-    }
-
-    #[test]
-    fn sub_second_applies_even_to_discarded_takes() {
-        // the sub-second floor covers discards too: a sub-1s discard stores
-        // nothing either
-        let (_dir, mut s) = fresh();
-        assert!(
-            s.record_take(TakeRecord {
-                duration_ms: 400,
-                discarded: true,
-                note: Some("discard gesture".into()),
-                ..take("", 1)
-            })
-            .is_none()
-        );
-        assert!(s.is_empty());
     }
 
     // ——— discarded entries ———

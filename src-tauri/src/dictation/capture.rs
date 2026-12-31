@@ -153,7 +153,7 @@ pub struct Recording {
     pub device_sample_rate: u32,
     pub device_channels: u16,
     /// When capture started (recording's own clock, not the feed's): the
-    /// take-duration source for the store (#199 sub-second floor).
+    /// take-duration source for the store.
     started: Instant,
 }
 
@@ -385,8 +385,7 @@ pub struct FinalizedTake {
     pub device_sample_rate: u32,
     /// start-to-first-buffer latency, surfaced for the latency budget
     pub first_buffer: Option<Duration>,
-    /// start-to-stop total, in ms: the store's sub-second floor reads it
-    /// (#193: takes under one second are never persisted).
+    /// start-to-stop total, in ms, kept as recorded.
     pub duration_ms: u64,
 }
 

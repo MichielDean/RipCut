@@ -66,8 +66,7 @@ impl DictationState {
     }
 
     /// The store-level record: the entry comes back so the caller can log
-    /// or react; `None` means the store (or the lack of one) kept the take
-    /// out — the sub-second floor, or shots mode (memory-only).
+    /// or react; `None` means shots mode kept the take memory-only.
     fn record_take(&self, take: TakeRecord) -> Option<DictationEntry> {
         let mut store = self.store.lock().expect("dictation state poisoned");
         if let Some(store) = store.as_mut() {
@@ -79,9 +78,9 @@ impl DictationState {
     }
 
     /// A discarded take (the cancel gesture, a failed or empty capture):
-    /// every take at or over the sub-second floor lands in the store as a
-    /// flagged entry — one storage path, no toggle. `note` carries the
-    /// reason the Show-Discarded read (#200) can display.
+    /// every take lands in the store as a flagged entry — one storage
+    /// path, no toggle, no floor. `note` carries the reason the
+    /// Show-Discarded read (#200) can display.
     fn record_discarded(&self, duration_ms: u64, samples: &[i16], rate: u32, note: String) {
         self.record_take(TakeRecord {
             text: String::new(),
@@ -312,7 +311,7 @@ impl DictationState {
     ) -> Result<u64, String> {
         let mut live = self.recording.lock().expect("dictation state poisoned");
         // dropping the previous Recording stops its stream; the superseded
-        // take's audio lands in the store flagged (floor-gated), never
+        // take's audio lands in the store flagged, never
         // vanishing
         if let Some(recording) = live.take() {
             log::info!("dictation: superseding an in-progress take");
@@ -437,8 +436,7 @@ impl DictationState {
 
     /// Discards the live take without uploading: the generation increment
     /// starves any in-flight capture callback. The taken audio is stored
-    /// as a flagged entry — subject to the sub-second floor — so the
-    /// panel's Show Discarded surfaces it.
+    /// as a flagged entry, so the panel's Show Discarded surfaces it.
     pub fn cancel_take(&self) {
         let mut live = self.recording.lock().expect("dictation state poisoned");
         self.generations.cancel();
@@ -450,7 +448,7 @@ impl DictationState {
 
     /// The store leg every discarded-but-taken take shares (cancel
     /// gesture, supersede, failed or empty capture): the taken audio goes
-    /// through `record_discarded`, floor-gated. The note is the reason the
+    /// through `record_discarded`. The note is the reason the
     /// Show-Discarded row can display.
     fn store_discard_leg(&self, recording: Recording, note: &str) {
         let (duration_ms, samples, rate) = match recording.finalize() {
@@ -1125,18 +1123,14 @@ mod tests {
     }
 
     #[test]
-    fn the_sub_second_floor_holds_at_the_state_level() {
-        use crate::dictation::store::SUB_SECOND_MS;
+    fn even_sub_second_discards_land_at_the_state_level() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = DictationState::default();
         state.init_store(Some(dir.path().join("dictations.json")));
-        // the floor still holds (absolute rule #193)
-        state.record_discarded(SUB_SECOND_MS - 1, &[100], 16_000, "discard".into());
-        assert!(
-            DictationStore::new(dir.path().join("dictations.json"))
-                .history()
-                .is_empty()
-        );
+        state.record_discarded(400, &[100], 16_000, "discard".into());
+        let entries = DictationStore::new(dir.path().join("dictations.json")).history();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].discarded);
     }
 
     #[test]
@@ -1157,7 +1151,8 @@ mod tests {
         assert!(entries[0].discarded);
         assert_eq!(entries[0].note.as_deref(), Some("superseded by a new take"));
         assert!(entries[0].audio.is_some());
-        // the floor holds here too: a sub-second supersede stores nothing
+        // the second supersede is sub-second: it still stores, as its
+        // own entry
         state.record_superseded(capture::Recording::detached(
             vec![100; 20],
             16_000,
@@ -1167,7 +1162,7 @@ mod tests {
             DictationStore::new(dir.path().join("dictations.json"))
                 .history()
                 .len(),
-            1
+            2
         );
         // and the same one-path shape holds in a fresh store: another
         // supersede lands its own flagged entry

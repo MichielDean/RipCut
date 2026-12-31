@@ -177,11 +177,11 @@ Dictation tab settings:
   is a concealed write the capture poller skips); on, takes land in
   history like any paste.
 
-Every dictation take of one second or longer lands in dictation history
-— delivered takes with their transcript, non-delivered takes as flagged
-entries only Show Discarded reveals (with the reason as the note). Takes
-under one second are never saved. Text is kept indefinitely and audio is
-pruned after 30 days.
+Every dictation take lands in dictation history — delivered takes with
+their transcript, non-delivered takes (a bumped trigger, silence, a
+capture error) as flagged entries only Show Discarded reveals (with the
+reason as the note). Text is kept indefinitely and audio is pruned
+after 30 days.
 
 ### Dictation history panel keys
 
