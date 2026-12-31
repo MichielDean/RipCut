@@ -191,8 +191,9 @@ jobs:
       - name: tag the version-bumped tree
         # annotated tag on the synced HEAD (a no-op sync leaves HEAD on the
         # already-bumped commit, so retry runs re-tag the same tree); the
-        # tag push also triggers this pipeline on the refs/tags/v* path,
-        # which releases the pushed tag as-is
+        # tag is pipeline output only — with no tags trigger (v1.22-era
+        # change #254) the main-push run itself continues to build, e2e,
+        # and stage-draft from the tag ref
         if: >-
           steps.facts.outputs.is_main_push &&
           ! steps.taggate.outputs.skip &&
