@@ -36,12 +36,10 @@ export const commands = {
   // server's model probe, its own button.
   dictationCleanupTest: "dictation_cleanup_test_connection",
   // Dictation pill (ticket #197): stop/cancel route the same paths the
-  // hotkey uses (executor.rs); report_pill is the pill's render receipt,
-  // remember_position persists the drag destination.
+  // hotkey uses (executor.rs); report_pill is the pill's render receipt.
   dictateStop: "dictate_pill_stop",
   dictateCancel: "dictate_cancel",
   reportPill: "report_pill",
-  rememberPillPosition: "remember_position",
   // the terminal states' dismiss gesture: their take is gone, only the
   // pill hides (pill.rs dismiss_pill)
   dismissPill: "dismiss_pill",

@@ -237,7 +237,6 @@ describe("the pill view", () => {
     });
     fireEvent.click(button, { bubbles: true });
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_pill_stop")).toBe(false);
-    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "remember_position")).toBe(false);
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_cancel")).toBe(true);
   });
 
@@ -252,7 +251,7 @@ describe("the pill view", () => {
     expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "dictate_cancel")).toBe(true);
   });
 
-  it("arm + threshold move starts the drag and remembers the settled position", async () => {
+  it("arm + threshold move starts the drag without persisting anything", async () => {
     await renderPill();
     emitState("recording");
     const body = screen.getByTestId("pill-live");
@@ -261,10 +260,8 @@ describe("the pill view", () => {
     await act(async () => {
       await vi.runOnlyPendingTimersAsync();
     });
-    expect(mockedInvoke.mock.calls).toContainEqual([
-      "remember_position",
-      { x: 100, y: 200 },
-    ]);
+    // the native drag moved; the position memory is gone by design
+    expect(mockedInvoke.mock.calls.some(([cmd]) => cmd === "remember_position")).toBe(false);
   });
 
   it("a click right after a finished drag does not stop the take", async () => {

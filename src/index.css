@@ -474,19 +474,18 @@ body.pill {
   background: transparent;
 }
 
-/* State is an accent on one dark pill, never a repaint: the same
-   near-black glass body carries every stage, and the border + glow
-   shift per state. A take's stages flow into each other without the
-   body flashing between bright fills. */
+/* State is an accent on one warm dark pill — RipCut's own palette
+   (parchment ink on deep coffee), never a repaint: the same body carries
+   every stage and the border + accent shift per state. */
 .pill-body {
   position: absolute;
   inset: 12px;           /* must match src-tauri/src/pill.rs PADDING_PX */
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: linear-gradient(180deg, #171a23, #101219);
+  border: 1px solid rgba(243, 233, 214, 0.16);
+  background: linear-gradient(180deg, #3a2c1c, #2c2318);
   box-shadow:
-    0 8px 28px rgba(0, 0, 0, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    0 8px 28px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(243, 233, 214, 0.06);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -506,19 +505,21 @@ body.pill {
 
 /* idle: neutral until the mic is live */
 .pill-idle {
-  color: #9ca3af;
+  color: #f3e9d6;
 }
 
 .pill-idle .pill-idle-mic {
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1;
 }
 
-/* recording: a quiet dark capsule — donor-style, no glow while
-   listening; the waveform is the feedback */
+/* recording: the mic anchors left; the waveform lane pops out to the
+   right of it — the donor rhythm of a growing right side */
 .pill-live {
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #eff6ff;
+  border-color: rgba(243, 233, 214, 0.22);
+  color: #f3e9d6;
+  justify-content: flex-start;
+  padding-left: 14px;
 }
 
 /* the identity slot inside the live/bodies */
@@ -531,8 +532,8 @@ body.pill {
 .pill-divider {
   width: 1px;
   height: 16px;
-  background: rgba(255, 255, 255, 0.16);
-  margin: 0 2px;
+  background: rgba(243, 233, 214, 0.25);
+  margin: 0 8px;
   flex: none;
 }
 
@@ -540,14 +541,14 @@ body.pill {
    itself stays the honest hit region; macOS keeps a transparent window so
    the orb floats alone there */
 .pill-busy {
-  border-color: rgba(251, 191, 36, 0.4);
-  color: #fde68a;
+  border-color: rgba(160, 95, 28, 0.6);
+  color: #f3e9d6;
 }
 
 .pill-orb {
   position: relative;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   flex: none;
   display: flex;
   align-items: center;
@@ -556,10 +557,10 @@ body.pill {
 
 .pill-spinner {
   position: absolute;
-  inset: 3px;
+  inset: 2px;
   border-radius: 50%;
-  border: 2px solid rgba(251, 191, 36, 0.2);
-  border-top-color: #fbbf24;
+  border: 2px solid rgba(160, 95, 28, 0.3);
+  border-top-color: #a05f1c;
   animation: pill-spin 0.9s linear infinite;
   pointer-events: none;
 }
@@ -570,12 +571,13 @@ body.pill {
 
 .pill-mic-busy {
   animation: pill-mic 1.4s ease-in-out infinite;
+  font-size: 16px;
 }
 
-/* delivered: a green check in the same small orb */
+/* delivered: the parchment check in the same small orb */
 .pill-done {
-  border-color: rgba(52, 211, 153, 0.55);
-  color: #a7f3d0;
+  border-color: rgba(160, 95, 28, 0.7);
+  color: #f3e9d6;
   cursor: default;
 }
 
@@ -588,51 +590,47 @@ body.pill.mac .pill-done {
 }
 
 .pill-done .pill-done-check {
-  font-size: 20px;
+  font-size: 18px;
   line-height: 1;
 }
 
-/* error: red accent, the reason still readable */
+/* error: brick red accent, the reason still readable */
 .pill-error {
-  border-color: rgba(248, 113, 113, 0.5);
-  box-shadow:
-    0 8px 28px rgba(0, 0, 0, 0.5),
-    0 0 18px rgba(220, 38, 38, 0.2),
-    inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  color: #fecaca;
+  border-color: rgba(196, 74, 53, 0.6);
+  color: #f3dfc8;
 }
 
 /* the server-unavailable cooldown face: the same shape as error, its own
    hue, and it stays past the error window (DISMISS_UNAVAILABLE) */
 .pill-unavailable {
-  border-color: rgba(251, 146, 60, 0.55);
-  color: #fed7aa;
+  border-color: rgba(160, 95, 28, 0.7);
+  color: #f3dfc8;
 }
 
 .pill-error .pill-error-text {
-  font-size: 12px;
+  font-size: 11px;
   text-align: center;
-  padding: 0 16px;
+  padding: 0 12px;
   overflow-wrap: anywhere;
 }
 
 .pill-cancel {
   border: none;
-  background: rgba(255, 255, 255, 0.12);
-  color: inherit;
+  background: rgba(243, 233, 214, 0.14);
+  color: #f3e9d6;
   border-radius: 50%;
-  width: 22px;
-  height: 22px;
-  line-height: 20px;
-  font-size: 12px;
+  width: 20px;
+  height: 20px;
+  line-height: 18px;
+  font-size: 11px;
   cursor: pointer;
   padding: 0;
   flex: none;
-  margin-left: 4px;
+  margin-right: 2px;
 }
 
 .pill-cancel:hover {
-  background: rgba(255, 255, 255, 0.3);
+  background: rgba(243, 233, 214, 0.32);
 }
 
 .pill-wave {
@@ -658,7 +656,7 @@ body.pill.mac .pill-done {
   width: 2px;
   flex: none;
   border-radius: 999px;
-  background: linear-gradient(180deg, #ffffff, #dbeafe);
+  background: linear-gradient(180deg, #f3e9d6, #d9c39a);
   min-height: 2px;
   /* bars follow the ~30/s level samples: a short height fade reads as
      sound, a hard jump reads as redraw */
@@ -690,7 +688,7 @@ body.pill.mac .pill-done {
    only the pill itself and the frame edge stays invisible. The `mac`
    class is set in main.tsx from the user agent. */
 body.pill {
-  background: #111827;
+  background: #2c2318;
 }
 
 body.pill.mac {

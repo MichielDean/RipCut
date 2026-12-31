@@ -107,12 +107,12 @@ the update button in Settings.
   runs first; the pill is the cooldown you see — failing again later
   never loops automatically).
   You can click the pill to stop and send, hit the ✕ to discard the
-  take (the same cancel path the hotkey uses), or drag it anywhere — the
-  position is remembered, and it reappears where you left it on that
-  monitor. Everything outside the pill body is click-through, so it never
-  blocks the app you are talking into; on Wayland, where compositors
-  restrict input regions, the on-pill stop button is the dependable
-  cancel.
+  take (the same cancel path the hotkey uses), or drag it — the drag
+  moves it for that take; the next take re-anchors at your Pill
+  placement. Everything outside the pill body is click-through, so it
+  never blocks the app you are talking into; on Wayland, where
+  compositors restrict input regions, the on-pill stop button is the
+  dependable cancel.
 
 ### Bezel keys
 
@@ -158,11 +158,10 @@ Dictation tab settings:
 - **Test dictation connection** — one probe per click: it reads the
   server's health (ready state, model) and its model list. Nothing fires
   while the URL is empty.
-- **Pill placement** — where a never-dragged dictation pill lands on
-  your cursor's monitor: Bottom center (default), Bottom left, Bottom
-  right, Top center, or Center. Drag the pill anywhere and the position
-  is remembered per monitor — the remembered position always wins over
-  this default.
+- **Pill placement** — where the dictation pill lands on your cursor's
+  monitor: Bottom center (default), Bottom left, Bottom right,
+  Top center, or Center. Dragging moves the pill for that take only;
+  every take re-anchors at this placement.
 - **Microphone** — the input device picker (your system's devices).
   System default preselected; picking a device pre-warms its route so
   the next take skips the cold-start stall; the choice persists. A
