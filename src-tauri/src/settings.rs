@@ -240,7 +240,7 @@ impl Default for Settings {
             // is the disabled state, never an error.
             hotkey_resend: String::new(),
             dictation_trigger_mode: "hold".to_string(),
-            pill_placement: "bottom-center".to_string(),
+            pill_placement: crate::pill::PILL_PLACEMENT_DEFAULT.to_string(),
             start_minimized: true,
             move_pasted_to_top: true,
             dictation_keep_in_history: false,

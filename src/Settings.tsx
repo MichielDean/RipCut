@@ -623,7 +623,6 @@ export default function SettingsPage() {
             void applyField("pill_placement", v);
           }}
         >
-          <option value="center">Center</option>
           <option value="bottom-center">Bottom center</option>
           <option value="bottom-left">Bottom left</option>
           <option value="bottom-right">Bottom right</option>

@@ -494,6 +494,14 @@ body.pill {
   user-select: none;
   cursor: pointer;
   transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  /* the donor entrance: a 200ms scale-in so the take opens settled */
+  animation: pill-entrance 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pill-body {
+    animation: none;
+  }
 }
 
 /* idle: neutral until the mic is live */
@@ -528,22 +536,27 @@ body.pill {
   flex: none;
 }
 
-/* the busy beat: the pill shrinks to a small circle — spinner + pulsing
-   mic — instead of any wide bar */
+/* the busy beat: a small spinner orb centered inside the body — the body
+   itself stays the honest hit region; macOS keeps a transparent window so
+   the orb floats alone there */
 .pill-busy {
-  inset: auto;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 48px;
-  height: 48px;
   border-color: rgba(251, 191, 36, 0.4);
+  color: #fde68a;
+}
+
+.pill-orb {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .pill-spinner {
   position: absolute;
-  width: 38px;
-  height: 38px;
+  inset: 3px;
   border-radius: 50%;
   border: 2px solid rgba(251, 191, 36, 0.2);
   border-top-color: #fbbf24;
@@ -559,17 +572,19 @@ body.pill {
   animation: pill-mic 1.4s ease-in-out infinite;
 }
 
-/* delivered: a green check in the same small circle */
+/* delivered: a green check in the same small orb */
 .pill-done {
-  inset: auto;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 48px;
-  height: 48px;
   border-color: rgba(52, 211, 153, 0.55);
   color: #a7f3d0;
   cursor: default;
+}
+
+/* macOS has a transparent window: the orb is the whole surface */
+body.pill.mac .pill-busy,
+body.pill.mac .pill-done {
+  background: transparent;
+  border: none;
+  box-shadow: none;
 }
 
 .pill-done .pill-done-check {
@@ -662,6 +677,11 @@ body.pill {
 @keyframes pill-mic {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
+}
+
+@keyframes pill-entrance {
+  from { opacity: 0; transform: scale(0.82); }
+  to   { opacity: 1; transform: scale(1); }
 }
 
 /* The pill's window is opaque everywhere except macOS (see the first

@@ -8,9 +8,10 @@ import { commands, events } from "./commands";
  * The Dictation Pill (ticket #197): a dedicated pill window view, driven
  * entirely by the backend's "dictation-state" events (the same stages the
  * executor emits) and the throttled "dictation-level" RMS samples for the
- * waveform. State language (spec #193): one dark glass pill with a gray
- * idle mic, an accent border + glow per state (blue recording, amber
- * processing, green delivered, red error), finals with self-dismiss
+ * waveform. State language (spec #193): one dark glass pill whose accent
+ * carries the state — recording is deliberately glow-free (the waveform is
+ * the feedback), transcribing shows a spinner orb (amber), delivered a
+ * green orb, error/unavailable their own accents — with self-dismiss
  * managed Rust-side. The pill window exists only while a take is live.
  *
  * Every rendered stage reports a `report_pill` receipt — the e2e
@@ -108,7 +109,7 @@ export default function Pill() {
             peak.current * PEAK_DECAY,
             level,
           );
-          levels.current = [...levels.current.slice(-(WAVE_BARS - 1)), level];
+          levels.current = [...levels.current.slice(-WAVE_BARS), level];
           // one render per sample (~30/s of a tiny tree — cheap to paint,
           // and the bars stay in lockstep with the audio)
           setWaveTick((t) => t + 1);
@@ -251,9 +252,10 @@ export default function Pill() {
   }
 
   if (stage === "stopping" || stage === "transcribing") {
-    // the busy beat: the pill shrinks to a small circle with a spinner —
-    // the upload is in flight and the take cannot be cancelled by the
-    // pill; a click dismisses the window early
+    // the busy beat: a small orb with a spinner — the upload is in flight
+    // and the take cannot be cancelled by the pill; a click dismisses the
+    // window early. macOS floats the orb alone; elsewhere the dark window
+    // frame is the honest hit region, so the orb sits inside it.
     return (
       <div
         className="pill-body pill-busy"
@@ -264,8 +266,10 @@ export default function Pill() {
         title="Click to dismiss — the transcribe continues"
         data-testid="pill-busy"
       >
-        <span className="pill-spinner" aria-hidden="true" />
-        <span className="pill-mic pill-mic-busy">🎙</span>
+        <span className="pill-orb">
+          <span className="pill-spinner" aria-hidden="true" />
+          <span className="pill-mic pill-mic-busy">🎙</span>
+        </span>
       </div>
     );
   }
@@ -304,7 +308,9 @@ export default function Pill() {
   if (stage === "delivered") {
     return (
       <div className="pill-body pill-done" data-testid="pill-done" title="Dictated text delivered">
-        <span className="pill-done-check">✓</span>
+        <span className="pill-orb">
+          <span className="pill-done-check">✓</span>
+        </span>
       </div>
     );
   }

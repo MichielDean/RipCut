@@ -28,6 +28,10 @@ pub const PILL_LABEL: &str = "pill";
 /// edges stay click-through; the frontend draws with the same constant.
 pub const PILL_FULL_WIDTH: f64 = 320.0;
 pub const PILL_HEIGHT: f64 = 72.0;
+/// The default pill_placement value, shared by settings defaults, the
+/// validation fallback, and the settings-state fallback so the copies
+/// cannot drift.
+pub const PILL_PLACEMENT_DEFAULT: &str = "bottom-center";
 /// Interactive-body inset from the window frame, logical pixels. Keep both
 /// sides (Rust + `src/Pill.tsx`) on this one value.
 pub const PADDING_PX: i32 = 12;
@@ -82,7 +86,7 @@ fn monitor_for(monitors: &[MonitorRect], cx: i32, cy: i32) -> Option<usize> {
 /// The pill's configurable spots (pill_placement): bottom-center is the
 /// default — the take's HUD sits where the eyes already are; the middle
 /// and corners are the classic HUD docks. A remembered drag position
-/// overrides all four until the pill comes back somewhere else.
+/// overrides all five until the pill comes back somewhere else.
 fn anchor_center(m: &MonitorRect, pill_w: i32, pill_h: i32) -> (i32, i32) {
     (m.x + (m.width - pill_w) / 2, m.y + (m.height - pill_h) / 2)
 }
@@ -238,6 +242,22 @@ pub fn show_for_take(app: &AppHandle<Wry>) {
     let pill_size = window.outer_size().unwrap_or_default();
     let pill_w = (pill_size.width as i32).max(1);
     let pill_h = (pill_size.height as i32).max(1);
+    // Size self-heal is gone with the mid-take resizes: a WWM/DPI change
+    // that resized the pill desyncs the PADDING_PX-based click-through
+    // regions for the whole process. Log loudly so the drift is
+    // observable instead of silent.
+    {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let expect_w = (PILL_FULL_WIDTH * scale).round() as u32;
+        let expect_h = (PILL_HEIGHT * scale).round() as u32;
+        if pill_size.width != expect_w || pill_size.height != expect_h {
+            log::warn!(
+                "pill window size drifted: {}x{}, expected {expect_w}x{expect_h} — click-through regions may be off",
+                pill_size.width,
+                pill_size.height
+            );
+        }
+    }
     let monitors: Vec<MonitorRect> = app
         .available_monitors()
         .unwrap_or_default()
@@ -262,7 +282,7 @@ pub fn show_for_take(app: &AppHandle<Wry>) {
             _ => anchor_for(
                 &app.try_state::<crate::settings::SettingsCell>()
                     .map(|cell| cell.with(|s| s.pill_placement.clone()))
-                    .unwrap_or_else(|| "center".to_string()),
+                    .unwrap_or_else(|| PILL_PLACEMENT_DEFAULT.to_string()),
                 &monitor,
                 pill_w,
                 pill_h,
