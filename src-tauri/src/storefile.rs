@@ -22,32 +22,15 @@
 //! `PersistedStores`) — this module never duplicates it.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD as B64;
-
+use crate::crypt;
+use crate::crypt::{KeySource, OpenEnvelope, open_envelope};
 use crate::store::{HistoryItem, PersistedItem, PersistedStores};
 
-const KEY_BYTES: usize = 32;
-const NONCE_BYTES: usize = 12;
-const ENC_LABEL: &str = "aes-256-gcm";
-const VERSION: u64 = 1;
-
-/// How the key source resolved on its one resolution.
-#[derive(Clone)]
-pub(crate) enum KeyResult {
-    Key([u8; KEY_BYTES]),
-    Unavailable,
-}
-
-/// Where the store key comes from. Resolves at most once per process (the
-/// adapter memoizes); a miss is never retried mid-run.
-pub(crate) trait KeySource: Send + Sync {
-    fn get_or_create(&self) -> KeyResult;
-}
+// the key adapters and fakes stay reachable under the storefile namespace
+// for the state-suite and selftest construction sites
+pub(crate) use crate::crypt::{FakeKey, KeyringKeySource};
 
 /// The two stores as an in-memory snapshot: the input to `save`, the output
 /// of `load`. Items keep their runtime form (`HistoryItem`); the on-disk
@@ -180,30 +163,10 @@ impl StoreFile {
         // the self-executing migration) — threaded from the match arms so
         // the classification never needs a second parse of the file
         let mut was_encrypted = false;
-        let snapshot = match serde_json::from_str::<Envelope>(&text) {
-            Ok(envelope) => {
+        let snapshot = match open_envelope(keys.as_ref(), &text) {
+            OpenEnvelope::Plain(bytes) => {
                 was_encrypted = true;
-                if envelope.v != VERSION || envelope.enc != ENC_LABEL {
-                    return park_corrupt(path);
-                }
-                let key = match keys.get_or_create() {
-                    KeyResult::Key(key) => key,
-                    // the data is likely fine, only the key is unavailable:
-                    // park it and start fresh; a later run restores it
-                    KeyResult::Unavailable => {
-                        let _ = std::fs::rename(path, &locked);
-                        return Verdict::ParkedLocked;
-                    }
-                };
-                let sealed = match B64.decode(&envelope.data) {
-                    Ok(sealed) => sealed,
-                    Err(_) => return park_corrupt(path),
-                };
-                let plaintext = match open(&key, &sealed) {
-                    Ok(plaintext) => plaintext,
-                    Err(_) => return park_corrupt(path),
-                };
-                let payload = match String::from_utf8(plaintext) {
+                let payload = match String::from_utf8(bytes) {
                     Ok(payload) => payload,
                     Err(_) => return park_corrupt(path),
                 };
@@ -215,8 +178,15 @@ impl StoreFile {
                     Err(_) => return park_corrupt(path),
                 }
             }
+            // the data is likely fine, only the key is unavailable:
+            // park it and start fresh; a later run restores it
+            OpenEnvelope::Locked => {
+                let _ = std::fs::rename(path, parked_path(path, "locked"));
+                return Verdict::ParkedLocked;
+            }
+            OpenEnvelope::Corrupt => return park_corrupt(path),
             // anything not shaped like the envelope is legacy plaintext
-            Err(_) => {
+            OpenEnvelope::NotEnvelope => {
                 let data = match serde_json::from_str::<PersistedStores>(&text) {
                     Ok(data) => data,
                     Err(_) => return park_corrupt(path),
@@ -250,7 +220,7 @@ impl StoreFile {
         };
         let data = snapshot.to_persisted();
         let payload = serde_json::to_string(&data).unwrap_or_default();
-        let Some(encrypted) = encrypt_text(keys.as_ref(), &payload) else {
+        let Some(encrypted) = crypt::encrypt_text(keys.as_ref(), &payload) else {
             return;
         };
         if let Some(parent) = path.parent() {
@@ -272,6 +242,22 @@ impl StoreFile {
 
 /// The parked sibling of the store file: `stores.json` keeps its full name
 /// and gains a suffix (`stores.json.corrupt`, `stores.json.locked`).
+impl Snapshot {
+    fn from_persisted(data: PersistedStores) -> Self {
+        Self {
+            history: data.history.into_iter().map(HistoryItem::from).collect(),
+            favorites: data.favorites.into_iter().map(HistoryItem::from).collect(),
+        }
+    }
+
+    fn to_persisted(&self) -> PersistedStores {
+        PersistedStores {
+            history: self.history.iter().map(PersistedItem::from).collect(),
+            favorites: self.favorites.iter().map(PersistedItem::from).collect(),
+        }
+    }
+}
+
 fn parked_path(path: &Path, suffix: &str) -> PathBuf {
     match path.file_name().map(|n| n.to_owned()) {
         Some(name) => {
@@ -305,228 +291,6 @@ fn restrict_access(path: &Path) {
 #[cfg(not(unix))]
 fn restrict_access(_path: &Path) {}
 
-/// The on-disk envelope.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Envelope {
-    v: u64,
-    enc: String,
-    data: String,
-}
-
-/// AES-256-GCM seal: fresh random nonce per write, output = nonce||ciphertext.
-fn seal(key: &[u8; KEY_BYTES], plaintext: &[u8]) -> Result<Vec<u8>, String> {
-    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| e.to_string())?;
-    let mut nonce = [0u8; NONCE_BYTES];
-    getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
-    let ct = cipher
-        .encrypt(&Nonce::try_from(&nonce[..]).expect("nonce size"), plaintext)
-        .map_err(|e| e.to_string())?;
-    let mut out = Vec::with_capacity(NONCE_BYTES + ct.len());
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&ct);
-    Ok(out)
-}
-
-fn open(key: &[u8; KEY_BYTES], sealed: &[u8]) -> Result<Vec<u8>, String> {
-    if sealed.len() <= NONCE_BYTES {
-        return Err("sealed payload too short".to_string());
-    }
-    let (nonce, ct) = sealed.split_at(NONCE_BYTES);
-    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| e.to_string())?;
-    cipher
-        .decrypt(&Nonce::try_from(nonce).expect("nonce size"), ct)
-        .map_err(|_| "decryption failed (wrong key or corrupted data)".to_string())
-}
-
-/// Encrypt a store payload, or `None` when no usable key is available:
-/// the store is encrypted or never written — persistence pauses (the
-/// caller skips the file write entirely), in-memory capture continues,
-/// and durability resumes on a later save once the key is usable again.
-fn encrypt_text(keys: &dyn KeySource, payload: &str) -> Option<String> {
-    let key: [u8; KEY_BYTES] = match keys.get_or_create() {
-        KeyResult::Key(key) => key,
-        KeyResult::Unavailable => {
-            log::warn!(
-                "no usable store key, persistence paused: the store is encrypted or never written"
-            );
-            return None;
-        }
-    };
-    let sealed = match seal(&key, payload.as_bytes()) {
-        Ok(sealed) => sealed,
-        Err(e) => {
-            log::warn!(
-                "store encryption failed ({e}); persistence paused: the store is encrypted or never written"
-            );
-            return None;
-        }
-    };
-    let envelope = Envelope {
-        v: VERSION,
-        enc: ENC_LABEL.to_string(),
-        data: B64.encode(sealed),
-    };
-    Some(serde_json::to_string(&envelope).unwrap_or_default())
-}
-
-/// Decode a user-supplied (base64) key into the expected 32 bytes.
-fn decode_stored_key(b64: &str) -> Result<[u8; KEY_BYTES], String> {
-    let raw = B64
-        .decode(b64.trim())
-        .map_err(|e| format!("stored key not base64: {e}"))?;
-    let key: [u8; KEY_BYTES] = raw
-        .as_slice()
-        .try_into()
-        .map_err(|_| format!("stored key is {} bytes, expected {KEY_BYTES}", raw.len()))?;
-    Ok(key)
-}
-
-// ── key adapters ────────────────────────────────────────────────────────
-
-/// Production key source: the OS keychain (service `ripcut`, account
-/// `stores-key` via the `keyring` crate), generating a key on first miss.
-/// Resolution is memoized once per process — a transiently-down keychain
-/// is not retried mid-run.
-pub(crate) struct KeyringKeySource {
-    resolved: OnceLock<KeyResult>,
-}
-
-impl KeyringKeySource {
-    pub(crate) fn new() -> Self {
-        Self {
-            resolved: OnceLock::new(),
-        }
-    }
-}
-
-impl KeySource for KeyringKeySource {
-    fn get_or_create(&self) -> KeyResult {
-        self.resolved.get_or_init(resolve_once).clone()
-    }
-}
-
-/// Resolve the store key once: an external `RIPCUT_STORE_KEY` wins (see
-/// its doc), otherwise the OS keychain.
-fn resolve_once() -> KeyResult {
-    extern_store_key().unwrap_or_else(keychain_key)
-}
-
-/// External key for harnesses and tests: set `RIPCUT_STORE_KEY` to the
-/// base64 of exactly 32 bytes and the process encrypts the store fully
-/// with it (the store stays encrypted at rest; the harness decrypts with
-/// the same run key — see scripts/e2e/store_read.js). Set but invalidly
-/// encoded resolves to unavailable: the reader then fails loudly at the
-/// decryption step instead of silently reading stale plaintext.
-fn extern_store_key() -> Option<KeyResult> {
-    let value = std::env::var_os("RIPCUT_STORE_KEY").map(|v| v.to_string_lossy().into_owned())?;
-    match decode_stored_key(&value) {
-        Ok(key) => Some(KeyResult::Key(key)),
-        Err(e) => {
-            log::error!(
-                "RIPCUT_STORE_KEY unusable for this run ({e}); persistence paused until the variable is fixed"
-            );
-            Some(KeyResult::Unavailable)
-        }
-    }
-}
-
-/// Get or lazily resolve the keychain-stored key. First run generates a
-/// random key and stores it (base64) in the keychain; every later run
-/// reads it back. A keychain miss resolves (and stays, per-process) to
-/// persistence paused: the store is encrypted or never written.
-fn keychain_key() -> KeyResult {
-    const SERVICE: &str = "ripcut";
-    const ACCOUNT: &str = "stores-key";
-    let resolved = (|| {
-        let entry = keyring::Entry::new(SERVICE, ACCOUNT).map_err(|e| e.to_string())?;
-        match entry.get_password() {
-            Ok(b64) => decode_stored_key(&b64),
-            Err(keyring::Error::NoEntry) => create_stored_key(&entry),
-            Err(e) => Err(e.to_string()),
-        }
-    })();
-    match resolved {
-        Ok(key) => KeyResult::Key(key),
-        Err(_) => KeyResult::Unavailable,
-    }
-}
-
-fn create_stored_key(entry: &keyring::Entry) -> Result<[u8; KEY_BYTES], String> {
-    let mut key = [0u8; KEY_BYTES];
-    getrandom::fill(&mut key).map_err(|e| e.to_string())?;
-    entry
-        .set_password(&B64.encode(key))
-        .map_err(|e| e.to_string())?;
-    Ok(key)
-}
-
-impl Snapshot {
-    fn from_persisted(data: PersistedStores) -> Self {
-        Self {
-            history: data.history.into_iter().map(HistoryItem::from).collect(),
-            favorites: data.favorites.into_iter().map(HistoryItem::from).collect(),
-        }
-    }
-
-    fn to_persisted(&self) -> PersistedStores {
-        PersistedStores {
-            history: self.history.iter().map(PersistedItem::from).collect(),
-            favorites: self.favorites.iter().map(PersistedItem::from).collect(),
-        }
-    }
-}
-
-/// Test and selftest fake key source: always resolves to one fixed key, or
-/// to `Unavailable` ([`FakeKey::gone`]). Ships outside `#[cfg(test)]` so
-/// the `--selftest` build chain uses the same deterministic path as the
-/// unit tests; production wiring never constructs it.
-pub(crate) struct FakeKey(Option<[u8; KEY_BYTES]>);
-
-impl FakeKey {
-    /// Always resolves to `key`.
-    pub(crate) fn with(key: [u8; KEY_BYTES]) -> Self {
-        Self(Some(key))
-    }
-
-    /// Always resolves `Unavailable`: exercises the persistence-pause and
-    /// the locked-store paths deterministically. Only the test builds
-    /// construct it; kept next to `with` so the fake stays whole.
-    #[allow(dead_code)]
-    pub(crate) fn gone() -> Self {
-        Self(None)
-    }
-
-    /// A deterministic 32-byte key derived from a path or label, so two
-    /// `StoreFile`s over the same file agree on the key by construction
-    /// (the state-suite test helper builds one fake key per temp path).
-    pub(crate) fn derived_from(seed: &str) -> [u8; KEY_BYTES] {
-        use std::hash::{Hash, Hasher};
-        let mut state = {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            seed.hash(&mut hasher);
-            hasher.finish()
-        };
-        // xorshift64 keyed by the seed hash: stable within one process
-        // (std's DefaultHasher keys are randomized per process), never
-        // used for anything sensitive (fakes only)
-        std::array::from_fn(move |_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 24) as u8
-        })
-    }
-}
-
-impl KeySource for FakeKey {
-    fn get_or_create(&self) -> KeyResult {
-        match self.0 {
-            Some(key) => KeyResult::Key(key),
-            None => KeyResult::Unavailable,
-        }
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod testutil {
     //! Shared store-file test scaffolding: the fakes re-exported for the
@@ -538,6 +302,7 @@ pub(crate) mod testutil {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::crypt::KEY_BYTES;
     use crate::store::{ItemKind, image_file};
 
     fn key() -> [u8; KEY_BYTES] {
@@ -568,31 +333,6 @@ mod tests {
             .iter()
             .map(|i| i.content.clone())
             .collect()
-    }
-
-    // ── crypto round trips (ported from crypt.rs) ──
-
-    #[test]
-    fn seal_open_round_trip() {
-        let k = key();
-        let sealed = seal(&k, b"hello stores").unwrap();
-        assert_eq!(open(&k, &sealed).unwrap(), b"hello stores");
-    }
-
-    #[test]
-    fn wrong_key_never_decrypts() {
-        let sealed = seal(&key(), b"secret history").unwrap();
-        assert!(open(&key(), &sealed).is_err());
-    }
-
-    #[test]
-    fn sealed_bytes_change_per_write() {
-        // fresh nonce per write: identical payloads diverge on disk
-        let k = key();
-        let a = seal(&k, b"same").unwrap();
-        let b = seal(&k, b"same").unwrap();
-        assert_ne!(a, b);
-        assert_eq!(open(&k, &a).unwrap(), open(&k, &b).unwrap());
     }
 
     // ── verdict machinery ──

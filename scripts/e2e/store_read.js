@@ -1,16 +1,20 @@
 #!/usr/bin/env node
 'use strict';
 
-// Reads a RipCut store file (stores.json) and prints the decrypted store
-// JSON to stdout, for the e2e harnesses. The run's store key comes from
-// the RIPCUT_STORE_KEY env var (base64 of exactly 32 bytes; the app was
-// launched with the same value and fully encrypts the store with it).
+// Reads a RipCut store file and prints the decrypted store JSON to stdout,
+// for the e2e harnesses. The run's store key comes from the RIPCUT_STORE_KEY
+// env var (base64 of exactly 32 bytes; the app was launched with the same
+// value and fully encrypts the store with it). One envelope serves every
+// persisted secret: the clipboard stores (stores.json —
+// src-tauri/src/storefile.rs) and the dictation store + per-take WAVs
+// (dictations.json + dictations.json.audio/ — src/crypt.rs shared
+// envelope, the same framing).
 //
 // Handles both on-disk forms:
 // - the encrypted envelope:
 //     {"v":1,"enc":"aes-256-gcm","data":"<base64(nonce||ciphertext||tag)>"}
 //   with a 12-byte nonce prefix and a 16-byte GCM auth tag — the exact
-//   framing of src-tauri/src/storefile.rs (formerly crypt.rs)
+//   framing of src-tauri/src/crypt.rs
 // - the legacy plaintext store (untagged store JSON), passed through
 //
 // On any failure: non-zero exit, one lowercase message on stderr.
@@ -27,7 +31,7 @@ function fail(msg) {
 // from RIPCUT_STORE_KEY (base64 of exactly 32 bytes; the app was launched
 // with the same value and fully encrypts the store with it). Handles both
 // on-disk forms — the {"v":1,"enc":"aes-256-gcm","data":...} envelope with
-// a 12-byte nonce prefix and 16-byte GCM tag (src-tauri/src/storefile.rs)
+// a 12-byte nonce prefix and 16-byte GCM tag (src-tauri/src/crypt.rs)
 // and the legacy plaintext store (passed through). Non-zero exit with one
 // lowercase stderr line on any failure. Exported for the node harness.
 const executedDirectly = process.argv[1] && import.meta.url === (await import('node:url')).pathToFileURL(process.argv[1]).href;
@@ -37,12 +41,18 @@ if (argPath !== undefined) {
 }
 
 export function readStoreJson(storePath) {
-  const text = readText(storePath);
+  return decodeStoreText(readText(storePath), `store file "${storePath}"`);
+}
+
+// The decryption decode, throwing (the harnesses poll and catch): the
+// same dual-form tolerance as the CLI — an envelope decrypts, legacy
+// plaintext passes through. `what` names the file in error messages.
+export function decodeStoreText(text, what = 'store file') {
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch (e) {
-    fail(`store is neither plaintext json nor the encrypted envelope: ${e.message}`);
+    throw new Error(`${what} is neither plaintext json nor the encrypted envelope: ${e.message}`);
   }
   if (!isEncrypted(parsed)) {
     // legacy plaintext store: parsed as-is (the caller's parser treats it
@@ -50,6 +60,26 @@ export function readStoreJson(storePath) {
     return parsed;
   }
   return JSON.parse(decrypt(parsed));
+}
+
+// The plaintext BYTES behind a store artifact — the dictation audio
+// reader's surface (an audio envelope decrypts to the take's WAV; a
+// legacy plain wav passes through unchanged).
+export function readStoreBytes(storePath) {
+  const bytes = (() => {
+    try {
+      return fs.readFileSync(storePath);
+    } catch (e) {
+      throw new Error(`unreadable store file "${storePath}": ${e.message}`);
+    }
+  })();
+  // a plain wav carries the RIFF magic; everything utf8 goes through the
+  // decode (an envelope is utf8 JSON, so is a legacy plain store)
+  if (bytes.subarray(0, 4).toString() === 'RIFF') {
+    return bytes;
+  }
+  const decoded = decodeStoreText(bytes.toString('utf8'), `store file "${storePath}"`);
+  return Buffer.isBuffer(decoded) ? decoded : Buffer.from(JSON.stringify(decoded));
 }
 
 function readText(storePath) {

@@ -68,6 +68,16 @@ impl DictationState {
         }
     }
 
+    /// Test wiring of the store: the deterministic-keyed constructor, so
+    /// state-level tests share the seeded file's key.
+    #[cfg(test)]
+    pub(crate) fn init_store_for_tests(&self, path: Option<std::path::PathBuf>) {
+        if let Some(path) = path {
+            *self.store.lock().expect("dictation state poisoned") =
+                Some(DictationStore::for_tests(path));
+        }
+    }
+
     /// The store-level record: the entry comes back so the caller can log
     /// or react; `None` means shots mode kept the take memory-only.
     fn record_take(&self, take: TakeRecord) -> Option<DictationEntry> {
@@ -949,7 +959,7 @@ mod tests {
         // second redo (replaying its own receipt) stays a single prefix
         let dir = tempfile::tempdir().expect("tempdir");
         let state = DictationState::default();
-        state.init_store(Some(dir.path().join("dictations.json")));
+        state.init_store_for_tests(Some(dir.path().join("dictations.json")));
         let id = state
             .store
             .lock()
@@ -1074,7 +1084,7 @@ mod tests {
     fn a_discarded_take_always_lands_in_the_store() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = DictationState::default();
-        state.init_store(Some(dir.path().join("dictations.json")));
+        state.init_store_for_tests(Some(dir.path().join("dictations.json")));
         // one storage path: a discard stores the flagged entry
         // (empty text, the note kept) with no toggle to flip
         state.record_discarded(
@@ -1084,7 +1094,7 @@ mod tests {
             "silent take: no audible audio above the gate".to_string(),
         );
         // store instances load lazily: a fresh reader sees the committed file
-        let entries = DictationStore::new(dir.path().join("dictations.json")).history();
+        let entries = DictationStore::for_tests(dir.path().join("dictations.json")).history();
         assert_eq!(entries.len(), 1);
         assert!(entries[0].discarded);
         assert!(entries[0].text.is_empty());
@@ -1107,7 +1117,7 @@ mod tests {
     fn panel_state() -> (tempfile::TempDir, DictationStore, DictationState) {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("dictations.json");
-        let mut seed = DictationStore::new(std::path::PathBuf::from(&path));
+        let mut seed = DictationStore::for_tests(std::path::PathBuf::from(&path));
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -1118,7 +1128,7 @@ mod tests {
         });
         let _ = seed.record_take(take_record("text only", now));
         let state = DictationState::default();
-        state.init_store(Some(path));
+        state.init_store_for_tests(Some(path));
         (dir, seed, state)
     }
 
@@ -1265,9 +1275,9 @@ mod tests {
     fn even_sub_second_discards_land_at_the_state_level() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = DictationState::default();
-        state.init_store(Some(dir.path().join("dictations.json")));
+        state.init_store_for_tests(Some(dir.path().join("dictations.json")));
         state.record_discarded(400, &[100], 16_000, "discard".into());
-        let entries = DictationStore::new(dir.path().join("dictations.json")).history();
+        let entries = DictationStore::for_tests(dir.path().join("dictations.json")).history();
         assert_eq!(entries.len(), 1);
         assert!(entries[0].discarded);
     }
@@ -1276,7 +1286,7 @@ mod tests {
     fn a_superseded_take_is_routed_through_the_discard_leg() {
         let dir = tempfile::tempdir().expect("tempdir");
         let state = DictationState::default();
-        state.init_store(Some(dir.path().join("dictations.json")));
+        state.init_store_for_tests(Some(dir.path().join("dictations.json")));
         // the supersede leg (start_take's take of the live recording)
         // lands the old take as a flagged entry with its audio —
         // storage is unconditional, so this needs no toggle
@@ -1285,7 +1295,7 @@ mod tests {
             16_000,
             std::time::Duration::from_millis(2_500),
         ));
-        let entries = DictationStore::new(dir.path().join("dictations.json")).history();
+        let entries = DictationStore::for_tests(dir.path().join("dictations.json")).history();
         assert_eq!(entries.len(), 1);
         assert!(entries[0].discarded);
         assert_eq!(entries[0].note.as_deref(), Some("superseded by a new take"));
@@ -1298,7 +1308,7 @@ mod tests {
             std::time::Duration::from_millis(300),
         ));
         assert_eq!(
-            DictationStore::new(dir.path().join("dictations.json"))
+            DictationStore::for_tests(dir.path().join("dictations.json"))
                 .history()
                 .len(),
             2
@@ -1307,13 +1317,13 @@ mod tests {
         // supersede lands its own flagged entry
         let dir2 = tempfile::tempdir().expect("tempdir");
         let fresh = DictationState::default();
-        fresh.init_store(Some(dir2.path().join("dictations.json")));
+        fresh.init_store_for_tests(Some(dir2.path().join("dictations.json")));
         fresh.record_superseded(capture::Recording::detached(
             vec![100; 2_000],
             16_000,
             std::time::Duration::from_millis(2_500),
         ));
-        let other = DictationStore::new(dir2.path().join("dictations.json")).history();
+        let other = DictationStore::for_tests(dir2.path().join("dictations.json")).history();
         assert_eq!(other.len(), 1);
         assert!(other[0].discarded);
         assert!(other[0].audio.is_some());
