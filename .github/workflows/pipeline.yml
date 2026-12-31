@@ -278,6 +278,7 @@ jobs:
       heavy: ${{ needs.classify.outputs.heavy }}
       os: ubuntu-latest
       name: linux
+      tag: ${{ needs.version.outputs.tag }}
     secrets: inherit
 
   e2e-macos:
@@ -288,6 +289,7 @@ jobs:
       heavy: ${{ needs.classify.outputs.heavy }}
       os: macos-latest
       name: macos
+      tag: ${{ needs.version.outputs.tag }}
     secrets: inherit
 
   e2e-windows:
@@ -298,6 +300,7 @@ jobs:
       heavy: ${{ needs.classify.outputs.heavy }}
       os: windows-latest
       name: windows
+      tag: ${{ needs.version.outputs.tag }}
     secrets: inherit
 
   stage-draft:
