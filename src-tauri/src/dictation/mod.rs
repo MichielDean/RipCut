@@ -776,17 +776,17 @@ pub async fn auto_stop_take_and_deliver(
 }
 
 /// The 5-minute auto-stop (spec #193): the release never arrived, so the
-/// take ends as if it had — stop, transcribe, deliver. Runs on the async
-/// runtime (a token check first, then the token-atomic stop inside).
+/// take ends as if it had — stop, transcribe, deliver, and paint the
+/// take's terminal stage across the same seam every other stop path uses
+/// (the pill dismisses, the panel reloads).
 pub async fn auto_stop(app: &tauri::AppHandle<tauri::Wry>, token: u64) -> Result<(), String> {
     let state = app.state::<DictationState>();
     if !state.live_take_is(token) {
         return Ok(());
     }
     log::info!("dictation auto-stop: 5 minutes elapsed without release");
-    auto_stop_take_and_deliver(app, &state, token)
-        .await
-        .map(|_| ())
+    let outcome = auto_stop_take_and_deliver(app, &state, token).await;
+    session::report_outcome(app, Some(token), outcome).await
 }
 
 fn now_ms() -> u64 {
