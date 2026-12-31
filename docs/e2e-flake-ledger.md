@@ -67,6 +67,11 @@ evidence.
   itself initially produced three vacuous greens (missing binary, empty
   result file counted as zero fails) — the lesson stands: a green
   without a verified result payload is not evidence.
+- **Empirical retirement:** the panel legs went green in four
+  consecutive release-shaped main runs after #279/#281 merged
+  (53040108029→, 53047756374, 53048076863, 53048081321 — the last four
+  e2e/linux+windows passes; drafts v1.27.3–v1.27.6 staged). Class
+  closed 2026-12-31.
 
 ## 4. Fixture-text match ambiguity (any CI) (closed, watch)
 
