@@ -85,11 +85,15 @@ fn join_path(base: &str, path: &str) -> Result<String, String> {
 /// the configured (or built-in) system prompt, the transcript as the
 /// user turn, the model named only when the user picked one. Single
 /// attempt — the caller's fallback already bought the take its text.
+/// `flow` rides every request as `X-Flow-Id` so the cleanup call joins
+/// its dictation's trace (one id across the pass: the proxy reads the
+/// header and the cleanup lands on the same trace the upload started).
 async fn chat_completion_once(
     url: &str,
     model: &str,
     system: &str,
     transcript: &str,
+    flow: &str,
 ) -> Result<String, String> {
     // the reqwest stack needs a rustls provider installed before any
     // client builds — the transport owns the once-per-process installer
@@ -110,6 +114,7 @@ async fn chat_completion_once(
     }
     let resp = client
         .post(url)
+        .header("X-Flow-Id", flow)
         .json(&body)
         .send()
         .await
@@ -138,11 +143,17 @@ async fn chat_completion_once(
     Ok(text.to_string())
 }
 
-/// The pass entry: runs a configured cleanup over `transcript`,
+/// The pass entry: runs a configured cleanup over `transcript` tagged
+/// with `flow` (the take's trace id — the header lands in the cleanup
+/// server's log under the same id the transcription upload used),
 /// returning the cleaned text on success or `None` on any failure
 /// (including "not configured"), with the failure logged — a logged
 /// fallback is an honest one.
-pub async fn cleanup_transcript(config: &CleanupConfig, transcript: &str) -> Option<String> {
+pub async fn cleanup_transcript(
+    config: &CleanupConfig,
+    transcript: &str,
+    flow: &str,
+) -> Option<String> {
     let url = match config.chat_url() {
         Ok(url) => url,
         Err(e) => {
@@ -151,7 +162,15 @@ pub async fn cleanup_transcript(config: &CleanupConfig, transcript: &str) -> Opt
         }
     };
     let started = std::time::Instant::now();
-    match chat_completion_once(&url, &config.model, config.system_prompt(), transcript).await {
+    match chat_completion_once(
+        &url,
+        &config.model,
+        config.system_prompt(),
+        transcript,
+        flow,
+    )
+    .await
+    {
         Ok(text) => {
             log::info!(
                 "dictation cleanup: {} ms, cleaned {} -> {} chars",
@@ -339,7 +358,7 @@ mod tests {
         let config =
             CleanupConfig::from_settings(&format!("http://{}/v1", server.addr), "llama3.2:3b", "")
                 .expect("some");
-        let cleaned = cleanup_transcript(&config, "um, raw text")
+        let cleaned = cleanup_transcript(&config, "um, raw text", "rc-test123456")
             .await
             .expect("cleaned");
         assert_eq!(cleaned, server.reply);
@@ -347,6 +366,10 @@ mod tests {
         assert!(body.contains("/v1/chat/completions"));
         assert!(body.contains("\"model\":\"llama3.2:3b\""));
         assert!(body.contains("\"content\":\"um, raw text\""));
+        assert!(
+            body.to_lowercase().contains("x-flow-id: rc-test123456"),
+            "the cleanup request must carry the take's X-Flow-Id trace header, got: {body:.300}"
+        );
         // an empty prompt rides the built-in default
         assert!(body.contains("\"content\":\"Clean up this dictated transcript"));
     }
@@ -359,14 +382,22 @@ mod tests {
         drop(listener);
         let config =
             CleanupConfig::from_settings(&format!("http://{addr}/v1"), "", "").expect("some");
-        assert!(cleanup_transcript(&config, "raw").await.is_none());
+        assert!(
+            cleanup_transcript(&config, "raw", "rc-test123456")
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]
     async fn an_invalid_endpoint_falls_back_with_no_panic() {
         let config = CleanupConfig::from_settings("not a url", "", "").expect("some");
         // the pass resolves None through the join error — logged fallback
-        assert!(cleanup_transcript(&config, "x").await.is_none());
+        assert!(
+            cleanup_transcript(&config, "x", "rc-test123456")
+                .await
+                .is_none()
+        );
     }
 
     // ——— the probe ———
