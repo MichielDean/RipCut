@@ -268,36 +268,6 @@ pub(crate) fn perform_dictate_resend(app: &AppHandle<tauri::Wry>) {
     }
 }
 
-/// The dictation state emit helper: one payload shape (events.rs), used
-/// by every dictation action so the frontend consumes one event. The
-/// `token` field (nullable) ties the stage to the take that owns it: the
-/// frontend drops token-bearing stages that are not the take it shows,
-/// so a late result from an ended take never overwrites a live one's
-/// pill. Each stage also logs a timestamped line
-/// (`dictation stage: <stage>` with the token when known) beside the
-/// pill's render receipt (`pill rendered: stage=<stage>`), so the e2e
-/// drivers can measure the event→render flip from one file.
-fn emit_dictation(
-    app: &AppHandle<tauri::Wry>,
-    stage: &str,
-    error: Option<&str>,
-    token: Option<u64>,
-) {
-    let payload = match token {
-        Some(token) => serde_json::json!({ "stage": stage, "error": error, "token": token }),
-        None => serde_json::json!({ "stage": stage, "error": error }),
-    };
-    if let Err(e) = app.emit(events::DICTATION_STATE_EVENT, payload) {
-        log::error!("dictation-state emit failed: {e}");
-    }
-    match token {
-        Some(token) => {
-            crate::diag::app_log(app, &format!("dictation stage: {stage} (token={token})"))
-        }
-        None => crate::diag::app_log(app, &format!("dictation stage: {stage}")),
-    }
-}
-
 /// The five-minute auto-stop: a release that never arrives must end the
 /// take (spec #193). The watchdog holds the starting generation token;
 /// by the time it fires the token may be superseded or the take done —
@@ -346,8 +316,12 @@ fn perform_dictate_start(app: &AppHandle<tauri::Wry>) {
         Err(unconfigured) => {
             log::error!("dictation start blocked: {unconfigured}");
             crate::pill::show_for_take(app);
-            emit_dictation(app, "error", Some(&unconfigured), None);
-            crate::pill::dismiss_on_stage(app, "error");
+            crate::dictation::session::paint(
+                app,
+                None,
+                crate::dictation::stage::TakeStage::Error,
+                Some(&unconfigured),
+            );
             return;
         }
     }
@@ -382,7 +356,12 @@ fn perform_dictate_start(app: &AppHandle<tauri::Wry>) {
         .with(|s| s.dictation_device());
     match state.start_take(Some(sink), device) {
         Ok(token) => {
-            emit_dictation(app, "recording", None, Some(token));
+            crate::dictation::session::paint(
+                app,
+                Some(token),
+                crate::dictation::stage::TakeStage::Recording,
+                None,
+            );
             // The watchdog: one lightweight runtime task per take, not a
             // parked OS thread. It only acts while its take is still the
             // live one; a stale watchdog no-ops.
@@ -400,107 +379,21 @@ fn perform_dictate_start(app: &AppHandle<tauri::Wry>) {
             // error and self-dismisses), never a crash. No take was
             // created, so no token rides the emit.
             log::error!("dictation start failed: {e}");
-            emit_dictation(app, "error", Some(&e), None);
-            crate::pill::dismiss_on_stage(app, "error");
+            crate::dictation::session::paint(
+                app,
+                None,
+                crate::dictation::stage::TakeStage::Error,
+                Some(&e),
+            );
         }
     }
 }
 
 fn perform_dictate_stop(app: &AppHandle<tauri::Wry>) {
-    let handle = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let state = handle.state::<crate::dictation::DictationState>();
-        // The latch can outrun reality (a failed start leaves no take);
-        // a release with nothing live stays silent instead of erroring
-        // twice for one failure.
-        if !state.is_recording() {
-            log::info!("dictation: release with no live take (nothing to stop)");
-            return;
-        }
-        // The token is the take identity the stage emit carries: a late
-        // result from THIS take must never paint over (or hide at) the
-        // pill a newer take owns, so every emit below is dropped when a
-        // different take is live by the time the result lands.
-        let token = state.live_token();
-        emit_dictation(&handle, "stopping", None, token);
-        match crate::dictation::release_take_and_deliver(&handle, &state).await {
-            Ok(crate::dictation::TakeOutcome::Delivered(_)) => {
-                if let Err(live) = stale_result(&state, token) {
-                    log::info!(
-                        "dictation: delivered emit from take {token:?} suppressed (take {live} is live)"
-                    );
-                } else {
-                    emit_dictation(&handle, "delivered", None, token);
-                    crate::pill::dismiss_on_stage(&handle, "delivered");
-                }
-            }
-            Ok(crate::dictation::TakeOutcome::Discarded {
-                reason,
-                capture_failure,
-            }) => {
-                // a broken capture route (stream error) is an error the
-                // user must see — especially when the default device is
-                // the route that broke; a silent take stays the quiet
-                // discard it is
-                if let Err(live) = stale_result(&state, token) {
-                    log::info!(
-                        "dictation: discard emit from take {token:?} suppressed (take {live} is live)"
-                    );
-                    return;
-                }
-                if capture_failure {
-                    log::error!("dictation capture failed: {reason}");
-                    emit_dictation(&handle, "error", Some(&reason), token);
-                    crate::pill::dismiss_on_stage(&handle, "error");
-                } else {
-                    log::info!("dictation take discarded ({reason})");
-                    emit_dictation(&handle, "discarded", None, token);
-                    crate::pill::dismiss_on_stage(&handle, "discarded");
-                }
-            }
-            Err(e) => {
-                log::error!("dictation stop/transcribe failed: {e}");
-                // The server-down state is its own visible stage: the
-                // bounded retry already ran its cooldown/backoff inside
-                // the transport, and the pill shows the server-not-
-                // responding state (no further auto-retries land behind
-                // the user's back).
-                let stage = if crate::dictation::transport::server_unavailable(&e) {
-                    "unavailable"
-                } else {
-                    "error"
-                };
-                if let Err(live) = stale_result(&state, token) {
-                    log::info!(
-                        "dictation: {stage} emit from take {token:?} suppressed (take {live} is live)"
-                    );
-                } else {
-                    emit_dictation(&handle, stage, Some(&e), token);
-                    crate::pill::dismiss_on_stage(&handle, stage);
-                }
-            }
-        }
-    });
-}
-
-/// Whether an ended take's result may still emit: it goes through when
-/// nothing is live (no one to paint over), and when the live take is the
-/// one that just ended (the supersede race lost, the release already
-/// landed). A different live take means the pill belongs to it — Err
-/// carries the live token for the log. Pure decision, unit-tested; the
-/// state access wraps `DictationState::live_token`.
-fn stale_emit(ended: Option<u64>, live: Option<u64>) -> Result<(), u64> {
-    match live {
-        None => Ok(()),
-        Some(live) => match ended {
-            Some(token) if token != live => Err(live),
-            _ => Ok(()),
-        },
-    }
-}
-
-fn stale_result(state: &crate::dictation::DictationState, ended: Option<u64>) -> Result<(), u64> {
-    stale_emit(ended, state.live_token())
+    // The release execution (stop, transcribe, stage emits, dismissal)
+    // is the take session's one seam — the hotkey, tray toggle, and pill
+    // click all cross it.
+    crate::dictation::session::release(app);
 }
 
 /// The dev invoke triggers and the pill's buttons share these commands, so
@@ -508,7 +401,9 @@ fn stale_result(state: &crate::dictation::DictationState, ended: Option<u64>) ->
 /// hotkey uses (ticket #197: no separate cancel path).
 #[tauri::command]
 pub fn dictate_cancel(app: AppHandle<tauri::Wry>) {
-    perform_dictate_cancel(&app);
+    // The discard execution is the take session's one seam (the hotkey
+    // cancel routes through the identical path — ticket #197).
+    crate::dictation::session::cancel(&app);
 }
 
 /// The pill's click-to-stop: the lenient stop path with stage emits — the
@@ -531,24 +426,6 @@ pub fn report_pill(app: AppHandle, stage: String) {
             env!("CARGO_PKG_VERSION")
         ),
     );
-}
-
-fn perform_dictate_cancel(app: &AppHandle<tauri::Wry>) {
-    // A cancel with nothing live (a release already in flight) is a
-    // no-op: emitting `cancelled` after `stopping` would flip the pill
-    // backwards through its stages.
-    let state = app.state::<crate::dictation::DictationState>();
-    if !state.is_recording() {
-        log::info!("dictation: cancel with no live take (nothing to cancel)");
-        return;
-    }
-    // the token read before cancel_take is the take's identity: cancel
-    // invalidates the generation, so the live token would read None after
-    let token = state.live_token();
-    state.cancel_take();
-    log::info!("dictation take cancelled (discard gesture)");
-    emit_dictation(app, "cancelled", None, token);
-    crate::pill::dismiss_on_stage(app, "cancelled");
 }
 
 pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[keyrouter::Action]) {
@@ -607,7 +484,7 @@ pub(crate) fn execute_actions(app: &tauri::AppHandle<tauri::Wry>, actions: &[key
             }
             keyrouter::Action::DictateStart => perform_dictate_start(app),
             keyrouter::Action::DictateStop => perform_dictate_stop(app),
-            keyrouter::Action::DictateCancel => perform_dictate_cancel(app),
+            keyrouter::Action::DictateCancel => crate::dictation::session::cancel(app),
             keyrouter::Action::ResendLast => perform_dictate_resend(app),
         }
     }
@@ -631,26 +508,6 @@ mod dictate_toggle_tests {
     #[test]
     fn an_idle_surface_starts_a_take() {
         assert_eq!(dictate_toggle_action(false), "start");
-    }
-}
-
-#[cfg(test)]
-mod stale_emit_tests {
-    use super::stale_emit;
-
-    #[test]
-    fn a_late_result_from_an_older_take_is_suppressed() {
-        // take B (token 2) superseded take A's release: A's result lands
-        // while B is live — the emit drops, so B's pill (and its
-        // dismissal window) is never painted over by A
-        assert_eq!(stale_emit(Some(1), Some(2)), Err(2));
-    }
-
-    #[test]
-    fn results_go_through_for_the_current_or_absent_take() {
-        assert!(stale_emit(Some(2), Some(2)).is_ok());
-        assert!(stale_emit(None, None).is_ok());
-        assert!(stale_emit(Some(1), None).is_ok());
     }
 }
 

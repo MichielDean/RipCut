@@ -12,6 +12,7 @@ import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
 import SettingsPage, { FIELD_PATCH_TAGS } from "./Settings";
 import { events } from "./commands";
+import { STAGES } from "./stages";
 
 const mockedInvoke = vi.mocked(invoke);
 
@@ -205,6 +206,20 @@ describe("rust↔frontend contract", () => {
       expect(patch.field).toBeTypeOf("string");
       expect(rustFields.has(patch.field as string)).toBe(true);
     }
+  });
+
+  it("the take-stage list is exactly the Rust TakeStage enum's wire names", () => {
+    // the stage vocabulary has one Rust owner (dictation/stage.rs); the
+    // frontend's set is this pin — a new Rust stage turns red here until
+    // the pill/panel decide how to render it
+    const block = read("dictation/stage.rs").match(
+      /pub enum TakeStage \{([\s\S]*?)\n\}/,
+    )?.[1];
+    if (!block) throw new Error("TakeStage enum not found in dictation/stage.rs");
+    const rustStages = [...block.matchAll(/([A-Z][A-Za-z0-9]+),/g)]
+      .map((m) => m[1].toLowerCase())
+      .sort();
+    expect([...STAGES].sort()).toEqual(rustStages);
   });
 
   it("get_view snapshot shape matches what App consumes", () => {

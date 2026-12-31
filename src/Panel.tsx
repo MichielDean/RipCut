@@ -100,8 +100,9 @@ export default function Panel() {
   useEffect(() => {
     // Load again whenever the panel window regains focus (the window is
     // kept alive, so opening it after a dictation must not read stale
-    // state) and whenever a dictation take reaches a terminal stage on
-    // the shared dictation-state channel (delivered, discarded, error…).
+    // state) and whenever the dictation-state stream reports a terminal
+    // take stage (the payload's terminal flag: the stage set's Rust-side
+    // reading, pinned in the contract test).
     const load = async () => {
       try {
         const rows = await invoke<DictationEntryView[]>(commands.dictationHistory);
@@ -116,15 +117,14 @@ export default function Panel() {
     window.addEventListener("focus", onWindowFocus);
     void load();
     let offState: (() => void) | null = null;
-    void listen<{ stage: string }>(events.dictationState, (event) => {
-      if (
-        ["delivered", "discarded", "cancelled", "unavailable", "error"].includes(
-          event.payload.stage,
-        )
-      ) {
-        void load();
-      }
-    })
+    void listen<{ stage: string; terminal?: boolean }>(
+      events.dictationState,
+      (event) => {
+        if (event.payload.terminal) {
+          void load();
+        }
+      },
+    )
       .then((off) => {
         offState = off;
       })
