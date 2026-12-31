@@ -34,11 +34,6 @@ use serde::{Deserialize, Serialize};
 /// (the next pass handles it).
 pub const AUDIO_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
-/// The absolute sub-second floor (#193): a take shorter than one second
-/// is never persisted — a normal take or a saved-discarded one. Exactly
-/// 1_000 ms is kept.
-pub const SUB_SECOND_MS: u64 = 1_000;
-
 /// One dictation take. `id` is a store-local counter (advisory only:
 /// when a corrupt file parks to `.corrupt` and the store restarts empty,
 /// later ids can repeat ids in the parked history — nothing assumes
@@ -62,14 +57,22 @@ pub struct DictationEntry {
     pub raw: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chain: Option<String>,
+    /// The trace id this entry's text was produced under: the client-side
+    /// half of the `X-Flow-Id` contract — the transport sends it on every
+    /// transcribe request, the server chain stamps it through every stage
+    /// (stt -> proxy -> llama), so `ripcut-trace --flow <id>` joins one
+    /// dictation end to end. A redo replaces the id with its own run's.
+    /// None on entries predating the contract or text-only records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<String>,
     /// Audio reference: the WAV file name inside the audio dir
     /// (`<store-name>.audio/`), present for takes whose audio was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<String>,
     /// A discarded take (cancelled via the discard gesture, or a
-    /// failed/empty capture), stored only when save-discarded is on. The
-    /// panel's Show-Discarded read (`#200`) picks these out; the default
-    /// history read skips them. `text` is empty for these entries.
+    /// failed/empty capture). The panel's Show-Discarded read (`#200`)
+    /// picks these out; the default history read skips them. `text` is
+    /// empty for these entries.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discarded: bool,
     /// Why the take was discarded (the capture error or the discard
@@ -86,9 +89,11 @@ pub struct TakeRecord {
     pub text: String,
     pub raw: Option<String>,
     pub chain: Option<String>,
+    /// The trace id the upload ran under (see `DictationEntry::flow`).
+    pub flow: Option<String>,
     pub created_ms: u64,
-    /// Take duration in milliseconds. The sub-second floor applies here:
-    /// a take under 1_000 ms is never stored (see SUB_SECOND_MS).
+    /// Take duration in milliseconds, kept as recorded — every take
+    /// lands, however short.
     pub duration_ms: u64,
     /// The take's own WAV (16 kHz mono PCM16), stored in the audio dir
     /// and referenced by `entry.audio`.
@@ -207,24 +212,16 @@ impl DictationStore {
     /// Appends a take as the head: the new entry becomes the
     /// last-dictation slot. Persisted atomically before returning; an
     /// unpersisted head would make a resend hotkey re-paste a stale take
-    /// after an app restart. Returns `None` for a take the store refuses:
-    /// the sub-second floor (#193) — a take under one second is never
-    /// persisted, ordinary or discarded.
+    /// after an app restart. Every take is stored, however short.
     pub fn record_take(&mut self, take: TakeRecord) -> Option<DictationEntry> {
         self.ensure_loaded();
-        if take.duration_ms < SUB_SECOND_MS {
-            log::info!(
-                "dictation take under {} ms: never persisted (sub-second floor)",
-                SUB_SECOND_MS
-            );
-            return None;
-        }
         let mut entry = DictationEntry {
             id: self.next_id,
             created_ms: take.created_ms,
             text: take.text,
             raw: take.raw,
             chain: take.chain,
+            flow: take.flow,
             audio: None,
             discarded: take.discarded,
             note: take.note,
@@ -397,7 +394,9 @@ impl DictationStore {
     /// the take that exists, it never re-dates it. The `chain` slot is
     /// replaced whenever `Some` arrives: the receipt must describe the
     /// text it sits on (a redo names itself, the re-transcribe surface
-    /// passes its own receipt; `None` keeps the old receipt). Returns the
+    /// passes its own receipt; `None` keeps the old receipt). Same for
+    /// `flow`: a redo always carries the run id that produced the new
+    /// text, so the entry's trace id names its latest run. Returns the
     /// updated entry, or `None` when the id is gone (the same
     /// stale-list posture as `delete_entry`). Write-through save keeps
     /// the file honest for the next load.
@@ -406,12 +405,16 @@ impl DictationStore {
         id: u64,
         text: String,
         chain: Option<String>,
+        flow: Option<String>,
     ) -> Option<DictationEntry> {
         self.ensure_loaded();
         let entry = self.entries.iter_mut().find(|e| e.id == id).map(|e| {
             e.text = text;
             if chain.is_some() {
                 e.chain = chain;
+            }
+            if flow.is_some() {
+                e.flow = flow;
             }
             e.clone()
         })?;
@@ -495,6 +498,13 @@ impl DictationStore {
                 return;
             }
         };
+        // the parent dir may not exist yet (first text-only take on a
+        // fresh profile skips write_audio): create it before the temp
+        // write or every save fails silently
+        if let Some(Err(e)) = self.path.parent().map(fs::create_dir_all) {
+            log::error!("dictation store dir create failed: {e}");
+            return;
+        }
         let tmp = tmp_path(&self.path);
         let write = fs::File::create(&tmp)
             .and_then(|mut f| {
@@ -735,20 +745,29 @@ mod tests {
         assert!(!dir.path().join("dictations.json.audio").exists());
     }
 
-    // ——— the sub-second floor (#193) ———
+    // ——— every take is stored ———
 
     #[test]
-    fn sub_second_takes_are_never_stored() {
+    fn sub_second_takes_are_stored_too() {
         let (_dir, mut s) = fresh();
+        let entry = s
+            .record_take(TakeRecord {
+                duration_ms: 400,
+                discarded: true,
+                note: Some("discard gesture".into()),
+                ..take("", 1)
+            })
+            .expect("an accidental tap is still a recording");
+        assert!(entry.discarded);
+        let (_dir2, mut s2) = fresh();
         assert!(
-            s.record_take(TakeRecord {
+            s2.record_take(TakeRecord {
                 duration_ms: 999,
                 ..take("too short", 1)
             })
-            .is_none()
+            .is_some(),
+            "a sub-second take lands in history"
         );
-        assert!(s.is_empty(), "no entry, no slot");
-        assert!(s.last().is_none());
     }
 
     #[test]
@@ -756,28 +775,11 @@ mod tests {
         let (_dir, mut s) = fresh();
         let entry = s
             .record_take(TakeRecord {
-                duration_ms: SUB_SECOND_MS,
+                duration_ms: 1_000,
                 ..take("boundary", 1)
             })
-            .expect("the floor is inclusive");
+            .expect("every take is stored");
         assert_eq!(entry.text, "boundary");
-    }
-
-    #[test]
-    fn sub_second_applies_even_to_discarded_takes() {
-        // save-discarded never overrides the floor: a sub-1s discard stores
-        // nothing either
-        let (_dir, mut s) = fresh();
-        assert!(
-            s.record_take(TakeRecord {
-                duration_ms: 400,
-                discarded: true,
-                note: Some("discard gesture".into()),
-                ..take("", 1)
-            })
-            .is_none()
-        );
-        assert!(s.is_empty());
     }
 
     // ——— discarded entries ———
@@ -791,7 +793,7 @@ mod tests {
                 note: Some("capture stream error: gone".into()),
                 ..take("", 1)
             })
-            .expect("save-discarded take stored");
+            .expect("discarded take stored");
         assert!(entry.discarded, "the flag the Show-Discarded read picks");
         assert!(entry.audio.is_none());
         assert!(entry.note.is_some());
@@ -1213,6 +1215,7 @@ mod tests {
                 entry.id,
                 "after polish".into(),
                 Some("pipeline:redone".into()),
+                Some("rc-test999999".into()),
             )
             .expect("updated");
         assert_eq!(updated.id, entry.id, "the id stays");
@@ -1233,7 +1236,7 @@ mod tests {
     fn update_of_an_unknown_id_is_a_no_op() {
         let (_dir, mut s) = fresh();
         s.record_take(take("only", 1));
-        assert!(s.update_transcript(999, "x".into(), None).is_none());
+        assert!(s.update_transcript(999, "x".into(), None, None).is_none());
         assert_eq!(s.history()[0].text, "only");
     }
 

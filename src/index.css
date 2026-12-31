@@ -477,17 +477,19 @@ body.pill {
 .pill-body {
   position: absolute;
   inset: 12px;           /* must match src-tauri/src/pill.rs PADDING_PX */
-  border-radius: 24px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 10px;
   user-select: none;
   cursor: pointer;
 }
 
 .pill-idle {
-  background: #4b5563;
+  background: linear-gradient(135deg, #374151, #4b5563);
   color: #f9fafb;
 }
 
@@ -498,32 +500,32 @@ body.pill {
 }
 
 .pill-live {
-  background: #2563eb;
+  background: linear-gradient(135deg, #3b82f6, #6366f1);
   color: #eff6ff;
   animation: pill-pulse 1.2s ease-in-out infinite;
 }
 
 .pill-transcribing,
 .pill-stopping {
-  background: #d97706;
+  background: linear-gradient(135deg, #f59e0b, #d97706);
   animation: none;
 }
 
 .pill-done {
-  background: #059669;
+  background: linear-gradient(135deg, #10b981, #059669);
   color: #ecfdf5;
   cursor: default;
 }
 
 .pill-error {
-  background: #b91c1c;
+  background: linear-gradient(135deg, #dc2626, #b91c1c);
   color: #fef2f2;
 }
 
 /* the server-unavailable cooldown face: the same shape as error, its own
    hue, and it stays past the error window (DISMISS_UNAVAILABLE) */
 .pill-unavailable {
-  background: #9a3412;
+  background: linear-gradient(135deg, #c2410c, #9a3412);
   color: #ffedd5;
 }
 
@@ -563,8 +565,22 @@ body.pill {
 .pill-bar {
   width: 4px;
   border-radius: 2px;
-  background: rgba(255, 255, 255, 0.85);
+  background: linear-gradient(180deg, #ffffff, #dbeafe);
   min-height: 2px;
+  /* bars follow the ~30/s level samples: a short height fade reads as
+     sound, a hard jump reads as redraw */
+  transition: height 50ms ease-out;
+}
+
+/* the compact start: the mic alone pulses until the first audible
+   sample grows the pill to its waveform */
+.pill-compact-mic {
+  animation: pill-mic 1.2s ease-in-out infinite;
+}
+
+@keyframes pill-mic {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
 }
 
 .pill-bar-live {

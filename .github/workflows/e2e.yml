@@ -20,6 +20,11 @@ on:
         description: short OS label used in check names and artifact names
         type: string
         required: true
+      tag:
+        description: release tag to check out (release runs build the version-bumped tagged tree; e2e must read the same tree, otherwise its package.json version skews behind the built binary's)
+        type: string
+        required: false
+        default: ''
 
 jobs:
   e2e:
@@ -31,6 +36,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         if: inputs.heavy != 'false'
+        with:
+          # same tree as the build stage: release runs must read the
+          # version-bumped tagged tree — checking out the trigger SHA
+          # leaves package.json one version behind the built binary
+          # and fails ui-renders' version check (2026-12-31 run
+          # 52892025299: binary 1.23.0 vs package.json 1.22.1)
+          ref: ${{ inputs.tag }}
       - uses: actions/download-artifact@v8
         if: inputs.heavy != 'false'
         with:
@@ -45,8 +57,9 @@ jobs:
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
         uses: actions/cache@v4
         with:
+          # archives only: /var/lib/apt/lists breaks the cache save (tar
+          # exit 2 on mutating state); apt-get update re-populates it cheaply
           path: |
-            /var/lib/apt/lists
             /var/cache/apt/archives
           key: apt-linux-e2e-${{ steps.aptweek.outputs.week }}
           restore-keys: apt-linux-e2e-
