@@ -173,6 +173,12 @@ Dictation tab settings:
   is a concealed write the capture poller skips); on, takes land in
   history like any paste.
 
+The delivered take never lingers on the clipboard: within a moment of
+delivery, the text you copied before dictating returns, so the next
+Ctrl+V pastes your own previous content, not the transcript. The take
+itself stays reachable in dictation history and (with the setting on)
+the clipboard history.
+
 Every dictation take lands in dictation history — delivered takes with
 their transcript, non-delivered takes (a bumped trigger, silence, a
 capture error) as flagged entries only Show Discarded reveals (with the

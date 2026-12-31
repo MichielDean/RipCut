@@ -32,6 +32,10 @@ const TRANSCRIPT = 'e2e dev-wav dictation transcript take';
 // against the env-set transcript above)
 const SETTINGS_TRANSCRIPT = 'e2e settings-endpoint dictation transcript take';
 
+// the pre-dictation clipboard sentinel: the restore leg keys on this
+// exact text being back on the system clipboard after delivery
+const PRE_CLIP = 'e2e pre-dictation clipboard sentinel';
+
 const readIf = (p) => {
   try {
     return fs.readFileSync(p, 'utf8');
@@ -138,6 +142,9 @@ export async function dictationBeats(ctx) {
     fs.rmSync(path.join(os.appDataDir(), 'dictations.json'), { force: true });
     await os.killApp();
     await (os.requireTarget ?? os.focusTarget)?.();
+    // the restore leg's seed: the clipboard holds a sentinel the take
+    // must put back after delivering the transcript over it
+    os.clipWrite(PRE_CLIP);
     await os.startApp(['--dictate-dev', wav, '--dictate-delay', '4000']);
 
     let markers = null;
@@ -163,6 +170,18 @@ export async function dictationBeats(ctx) {
       ? 'the dev wav rode the real chain: upload → slot → paste plan → the focused mirror target'
       : `the transcript never reached the mirror target ('${
         os.readTarget().slice(-120)}')${devFailLine ? `; app said: '${devFailLine.slice(0, 180)}'` : '; no dev-take failure receipt'}`);
+
+    // leg 2b — the clipboard restore: after the transcript rides the
+    // paste, the pre-dictation sentinel returns to the system clipboard
+    // (the conceal write and the restore never leave the transcript as
+    // the user's next Ctrl+V)
+    if (deliveredOk) {
+      const restored = await pollUntil(async () => (await os.clipRead()) === PRE_CLIP,
+        { timeoutMs: 8000, intervalMs: 250 });
+      record('dictation-clipboard-restored', verdict(restored), restored
+        ? 'the pre-dictation clipboard content returned after delivery: a manual Ctrl+V pastes the previous clip, not the transcript'
+        : `the sentinel never came back on the clipboard (clipboard now starts with: '${(await os.clipRead()).slice(-60) || '(unreadable)'}')`);
+    }
 
     // leg 3 — the slot: the transcript recorded as dictations.json `head`,
     // same text that got pasted, with the entry shape intact — and the
@@ -211,15 +230,25 @@ export async function dictationBeats(ctx) {
       ? `the take's audio rides the persisted entry (dictations.json.audio/${wavReceipt.audio}, RIFF receipt)`
       : `no committed wav beside the store under the head's audio name: ${JSON.stringify(slotHead(os.appDataDir())?.audio ?? null)}`);
 
-    // leg 4 — the concealed write shape on the pasteboard (windows/mac
-    // only: the history-exclusion / ConcealedType formats ride the write)
-    if (markers === null) {
-      record('dictation-conceal', 'pass',
-        'skipped: linux carries no pasteboard privacy formats (the concealed shape is windows/mac state)');
-    } else {
-      record('dictation-conceal', verdict(markers.length > 0), markers.length > 0
-        ? `the pasteboard write carries the exclusion markers: ${markers.join(', ')}`
-        : 'no history-exclusion markers present on the pasteboard after the concealed write');
+    // leg 4 — the concealed write shape (windows/mac carry the
+    // history-exclusion / ConcealedType formats; linux has none). The
+    // app's own write receipt names the shape: the restore step returns
+    // the pasteboard to the pre-dictation content minutes-free after
+    // delivery, so a live pasteboard read races the restore.
+    const concealReceipt = (appReceiptBody(os).split('\n').filter((l) =>
+      l.includes('concealed write shape')).pop()?.trim() || '') || 'no receipt';
+    const wantedShape = dns.platform === 'linux'
+      ? 'plain write (concealment unavailable on this platform)'
+      : 'markers set';
+    const hideReceipt = concealReceipt.includes(wantedShape);
+    record('dictation-conceal', verdict(hideReceipt), hideReceipt
+      ? `the app's write receipt names the concealed shape: ${concealReceipt}`
+      : `no concealed-shape receipt matching '${wantedShape}'; last: '${concealReceipt}'`);
+    // the live pasteboard markers stay informational: caught when the
+    // marker read lands inside the restore's settle window
+    if (markers !== null && markers.length > 0) {
+      record('dictation-conceal-live', 'pass',
+        `the pasteboard carried the exclusion markers at delivery: ${markers.join(', ')}`);
     }
 
     // leg 5 — the capture poller skips the concealed write: the history

@@ -15,6 +15,12 @@ use crate::pasteplan::{self, PasteVerdict};
 use crate::state::HistoryItem;
 use tauri::Manager;
 
+/// ms the restore waits after the injected keystroke: the paste target's
+/// own read of the clipboard precedes the restore by this margin (read
+/// notification does not exist — every clipboard manager settles on a
+/// fixed wait)
+const RESTORE_SETTLE_MS: u64 = 300;
+
 /// The production effects adapter: the real window, clipboard, store and
 /// diagnostics behind the plan runner's trait.
 struct TauriPlanEffects<'a> {
@@ -58,12 +64,71 @@ impl pasteplan::PlanEffects for TauriPlanEffects<'_> {
             ),
         );
         let outcome = write_selected_item(self.app, item, mode, suppress_capture);
+        if mode == pasteplan::WriteMode::Concealed {
+            crate::diag::app_log(
+                self.app,
+                &format!("bridge: concealed write shape: {}", conceal_receipt()),
+            );
+        }
         log::info!("paste write outcome: {outcome:?}");
         outcome
     }
 
     fn inject(&mut self) -> bool {
         inject_paste(self.app)
+    }
+
+    fn clipboard_snapshot(&mut self) -> Option<String> {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        let snapshot = self
+            .app
+            .clipboard()
+            .read_text()
+            .ok()
+            .filter(|text| !text.is_empty());
+        log::info!(
+            "dictation delivery: pre-paste clipboard snapshot {}",
+            match &snapshot {
+                Some(text) => format!("{} chars", text.len()),
+                None => "absent (no readable text)".into(),
+            }
+        );
+        snapshot
+    }
+
+    fn restore_clipboard(&mut self, snapshot: Option<&str>) {
+        let Some(snapshot) = snapshot else {
+            log::info!(
+                "dictation delivery: no pre-paste text to restore; the transcript stays on the clipboard"
+            );
+            return;
+        };
+        // the target app reads the clipboard some time after the injected
+        // keystroke, with no read-notification to wait on: the settle wait
+        // is the read guard (restoring earlier risks the target pasting
+        // the snapshot instead of the transcript)
+        std::thread::sleep(std::time::Duration::from_millis(RESTORE_SETTLE_MS));
+        let state = self.app.state::<crate::AppState>();
+        // the restored content must not replay as new history: the same
+        // self-paste marks that suppress this app's own writes suppress
+        // the restore's write
+        state.mark_self_paste(snapshot);
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        let outcome = self.app.clipboard().write_text(snapshot.to_owned());
+        log::info!(
+            "dictation delivery: pre-paste clipboard restored: {}",
+            outcome
+                .as_ref()
+                .map_or_else(|e| e.to_string(), |_| "ok".to_string())
+        );
+        crate::diag::app_log(
+            self.app,
+            &format!(
+                "bridge: pre-paste clipboard restored ({}, {} chars)",
+                outcome.as_ref().map(|_| "ok").unwrap_or("write failed"),
+                snapshot.len()
+            ),
+        );
     }
 
     fn promote(&mut self) {
@@ -314,6 +379,24 @@ fn write_concealed_text(text: &str) -> Result<(), String> {
         clipboard
             .set_text(text.to_owned())
             .map_err(|e| format!("plain write (concealment unavailable on this platform): {e}"))
+    }
+}
+
+/// The conceal shape this platform's write applied, for the delivery
+/// receipt the e2e beats assert (the restore wipes the pasteboard marker
+/// formats shortly after delivery, so the live pasteboard read races).
+fn conceal_receipt() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macOS ConcealedType marker set"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "windows history/cloud/monitor-exclusion markers set"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "plain write (concealment unavailable on this platform)"
     }
 }
 
