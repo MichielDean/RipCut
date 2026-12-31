@@ -18,8 +18,9 @@ A keyboard-first clipboard manager for developers with hold-a-key dictation — 
 
 ---
 
-Everything you copy lands in history. It survives restarts and it's encrypted
-at rest (AES-256-GCM, key in the OS keychain) — see
+Everything you copy lands in history — and everything you dictate lands
+in the dictation history. Both survive restarts and both are encrypted at
+rest (AES-256-GCM, key in the OS keychain) — see
 [docs/encryption.md](docs/encryption.md).
 
 ## Dictate
