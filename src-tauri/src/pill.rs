@@ -34,8 +34,9 @@ pub const PILL_PLACEMENT_DEFAULT: &str = "bottom-center";
 /// Interactive-body inset from the window frame, logical pixels. Keep
 /// both (Rust + `src/Pill.tsx`) on this one value: on macOS the body is
 /// invisible padding around the drawn pill; on Windows/Linux (opaque
-/// windows) it is the visible square ring, so it stays lean (6px) and
-/// Windows asks DWM for rounded corners over it.
+/// windows) it is the visible frame ring that reads as the pill's
+/// outline, so it stays lean (6px); Windows clips the window to the
+/// capsule region so the ring follows the pill's shape.
 pub const PADDING_PX: i32 = 6;
 
 /// How often the click-through poll re-evaluates the cursor: fast enough
@@ -150,7 +151,9 @@ pub fn create(app: &AppHandle<Wry>) {
         log::error!("pill initial hide failed: {e}");
     }
     // Windows-only rounding: DWM draws the corner preference over the
-    // opaque window's square corners, so the pill reads as its capsule.
+    // opaque window's square corners, and the capsule window region clips
+    // the whole window to the pill's shape, so the 6px frame ring reads
+    // as the pill's outline rather than a rounded rectangle.
     // tauri's HWND comes from its own windows-crate version, so the
     // pointer crosses to ours by construction.
     #[cfg(target_os = "windows")]
@@ -166,6 +169,32 @@ pub fn create(app: &AppHandle<Wry>) {
             )
         } {
             log::warn!("pill dwm corner preference failed: {e}");
+        }
+
+        // The window region: a true capsule (semicircular ends), not the
+        // ~8px DWM system radius — the 6px frame ring then reads as the
+        // pill's outline, not a rounded rectangle. The pill's footprint is
+        // fixed (no resize re-clips the region) and the region takes
+        // physical pixels, so it is scaled by the monitor's DPI here.
+        // SetWindowRgn takes ownership of the region — no delete needed.
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let w = (PILL_FULL_WIDTH * scale) as i32;
+        let h = (PILL_HEIGHT * scale) as i32;
+        // CreateRoundRectRgn returns an owned HRGN (null when it fails);
+        // SetWindowRgn takes ownership of the region — no delete needed.
+        let rgn =
+            unsafe { windows::Win32::Graphics::Gdi::CreateRoundRectRgn(0, 0, w + 1, h + 1, h, h) };
+        if rgn.0.is_null() {
+            log::warn!("pill capsule region creation failed");
+        } else if unsafe {
+            windows::Win32::Graphics::Gdi::SetWindowRgn(
+                windows::Win32::Foundation::HWND(raw.0 as *mut core::ffi::c_void),
+                Some(rgn),
+                true,
+            )
+        } == 0
+        {
+            log::warn!("pill window region failed");
         }
     }
     // The removed drag memory leaves stale geometry files on every
