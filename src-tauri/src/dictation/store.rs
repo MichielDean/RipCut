@@ -38,13 +38,15 @@ pub const AUDIO_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// when a corrupt file parks to `.corrupt` and the store restarts empty,
 /// later ids can repeat ids in the parked history — nothing assumes
 /// uniqueness). `text` is the polished transcript; `raw` and
-/// `chain` carry the server's pre-cleanup transcript and cleanup-chain
-/// identity when the server supplies them (the current server contract
-/// returns final text only, so `raw` stays `None` today — the slot exists
-/// so a server-side chain upgrade reaches this store without a format
-/// change). `chain` carries what exists today: the gate outcome and the
-/// upload timing as a `pipeline:`-prefixed receipt, kept out of the way of
-/// a future server chain identity.
+/// `chain` carry the pre-cleanup transcript and the cleanup-chain
+/// identity when the caller supplies them. `text`/`raw` split at the
+/// cleanup pass: a configured client-side cleanup stores its input as
+/// `raw` (the server contract returns final text only, so without
+/// cleanup `raw` stays `None` — the slot predates that and a
+/// server-side chain upgrade would reach this store without a format
+/// change). `chain` carries what exists today: the gate outcome, the
+/// cleanup leg, and the upload timing as a `pipeline:`-prefixed
+/// receipt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DictationEntry {
     pub id: u64,

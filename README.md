@@ -81,10 +81,13 @@ the update button in Settings.
 
   The panel lists every take grouped by local calendar day, newest
   first, with each take's cleaned text and time. Per item: **Copy**
-  (the cleaned text), **Raw** (the server's pre-cleanup transcript —
-  the current server returns final text only, so the raw view shows the
-  cleaned copy labeled as such), **Re-transcribe** (re-runs the take's
-  saved audio through the configured server and rewords the entry;
+  (the cleaned text), **Raw** (the pre-cleanup transcript — present
+  when a configured cleanup pass ran and changed the text; the
+  dictation server itself returns final text only, so without cleanup
+  the raw view shows the cleaned copy labeled as such),
+  **Re-transcribe** (re-runs the take's
+  saved audio through the configured server — and the configured
+  cleanup pass — and rewords the entry;
   buttons grey while it runs, and a failed or missing audio file shows
   an error on the item — one click is one attempt, never a retry loop),
   and the hover ✕ to **delete** the item (its text and its saved audio
@@ -169,6 +172,24 @@ Dictation tab settings:
   server's models. A model that vanishes from the list still shows as
   unavailable (its name stays selectable) and the server reports it at
   the next take.
+- **Cleanup server URL** — optional; an OpenAI-compatible LLM base, e.g.
+  `http://192.168.1.20:11434/v1` (Ollama's OpenAI endpoint and the
+  public OpenAI base both fit). Empty by default: the transcript the
+  dictation server returns stands as final and the pass never runs.
+  When set, each take's transcript runs through the cleanup server
+  after transcription (and through re-transcribe): any failure keeps
+  the uncleaned transcript, so a take is never lost to a cleanup
+  outage.
+- **Test cleanup connection** — one probe per click: `/models` against
+  the cleanup server, filling the **Cleanup model** picker (both the
+  bare list and the OpenAI envelope shapes parse). The button is dead
+  while the URL is empty.
+- **Cleanup model** — from the cleanup server's model list; empty =
+  the server's own default.
+- **Cleanup prompt** — the cleanup's system prompt. Empty = the
+  built-in polish default (punctuation and capitalization repaired,
+  filler words and spoken self-corrections removed, meaning preserved,
+  nothing rewritten). Your own prompt replaces it.
 - **Keep dictation takes in clipboard history** — off by default (a take
   is a concealed write the capture poller skips); on, takes land in
   history like any paste.

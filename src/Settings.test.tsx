@@ -161,6 +161,34 @@ describe("dictation settings (slice #201)", () => {
     ).toBeInTheDocument();
   });
 
+  it("the cleanup fields render default-only and the cleanup probe stays dead while its URL is empty", async () => {
+    await renderLoaded();
+    await openDictation();
+    expect(screen.getByLabelText(/Cleanup server URL/i)).toHaveDisplayValue("");
+    const button = (await screen.findByRole("button", {
+      name: /Test cleanup connection/i,
+    })) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    // a saved cleanup URL probes its own command and fills its own picker
+    await userEvent.selectOptions(
+      screen.getByLabelText(/Cleanup model/i),
+      screen.getByRole("option", { name: "Cleanup server default" }),
+    );
+    await userEvent.type(
+      screen.getByLabelText(/Cleanup server URL/i),
+      "http://192.168.1.20:11434/v1",
+    );
+    fireEvent.blur(screen.getByLabelText(/Cleanup server URL/i));
+    await waitFor(() => {
+      expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: {
+          field: "dictation_cleanup_endpoint",
+          value: "http://192.168.1.20:11434/v1",
+        },
+      });
+    });
+  });
+
   it("the test-connection probe reports health, model and proxy models", async () => {
     await renderLoaded();
     await openDictation();
