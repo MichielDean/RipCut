@@ -102,10 +102,10 @@ pub struct Settings {
     /// send) or "toggle" (press flips). Default "hold" — the donor
     /// rhythm (Wispr Flow / OpenWispr hold).
     pub dictation_trigger_mode: String,
-    /// Where a never-dragged dictation pill lands: "bottom-center"
-    /// (default), "bottom-right", "bottom-left", "top-center", or
-    /// "center" on the cursor's monitor. A dragged
-    /// position is remembered per monitor and overrides this default.
+    /// Where the dictation pill lands: "bottom-center" (default),
+    /// "bottom-right", "bottom-left", "top-center", or "center" on the
+    /// cursor's monitor. Dragging only moves the pill for the running
+    /// take; every take anchors at this placement.
     pub pill_placement: String,
     /// The resend-last-dictation chord (#198). Empty = disabled.
     pub hotkey_resend: String,

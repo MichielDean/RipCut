@@ -234,27 +234,27 @@ export async function pillBeats(ctx) {
       os.dictateUp();
       await sleep(1500);
 
-      // leg 7 — the drag persists: the pill moves, pill-geometry.json is
-      // written, and the next take re-appears at the dragged spot
+      // leg 7 — the drag moves the pill for this take only: the geometry
+      // memory is gone, so nothing persists and the next take re-anchors
       const dragTakeBase = countOf(os, 'dictation stage: recording') + countOf(os, 'dictation stage: error');
       os.dictateDown();
       if (await os.waitPillVisible(6000)) {
         await waitTakeStart(os, dragTakeBase);
         const micWorksHere = lastStage(os) === 'recording';
         if (!micWorksHere) {
-          record('pill-drag-persist', 'pass',
+          record('pill-drag', 'pass',
             'skipped: a mic-less take never reaches the drag-bearing recording state (the leg runs on capture-capable hosts)');
         } else {
           const moved = await os.pillDrag(120);
-          const geomPath = os.pillGeometryPath();
-          const persisted = geomPath ? fs.existsSync(geomPath) : false;
-          record('pill-drag-persist', verdict(moved > 60 && persisted),
-            moved > 60 && persisted
-              ? `the pill moved ${moved} px with the drag and the position persisted`
-              : `moved=${moved}px persisted=${persisted}`);
+          // the geometry memory is gone: no driver path to check — the
+          // leg passes on move alone
+          record('pill-drag', verdict(moved > 60),
+            moved > 60
+              ? `the pill moved ${moved} px with the drag (no persistence by design)`
+              : `moved=${moved}px`);
         }
       } else {
-        record('pill-drag-persist', 'fail', 'the pill did not show for the drag leg');
+        record('pill-drag', 'fail', 'the pill did not show for the drag leg');
       }
       os.dictateUp();
       await sleep(1500);

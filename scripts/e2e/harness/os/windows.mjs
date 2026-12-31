@@ -270,7 +270,6 @@ const pillDrag = async (dx) => {
   return r.ok ? parseInt(r.result, 10) : 0;
 };
 
-const pillGeometryPath = () => path.join(APP_DATA, 'pill-geometry.json');
 
 const setDictationSettings = async () => {  const settingsPath = path.join(APP_DATA, 'settings.json');
   let settings = {};
@@ -474,7 +473,6 @@ const api = {
   pillRect,
   pillClick,
   pillDrag,
-  pillGeometryPath,
   setDictationSettings,
   copyTapLog: () => {
     for (const f of ['app-stdout.log', 'app-stderr.log', 'dup-launch.log']) {

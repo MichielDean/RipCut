@@ -612,8 +612,8 @@ export default function SettingsPage() {
       <label>
         Pill placement{" "}
         <span className="hint">
-          (where a never-dragged dictation pill lands; dragging it anywhere
-          is remembered, per monitor)
+          (where the dictation pill lands, on the monitor your cursor is
+          on; dragging it moves it for that take only)
         </span>
         <select
           value={draft.pill_placement}

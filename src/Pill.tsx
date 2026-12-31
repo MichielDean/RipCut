@@ -8,10 +8,11 @@ import { commands, events } from "./commands";
  * The Dictation Pill (ticket #197): a dedicated pill window view, driven
  * entirely by the backend's "dictation-state" events (the same stages the
  * executor emits) and the throttled "dictation-level" RMS samples for the
- * waveform. State language (spec #193): one dark glass pill whose accent
- * carries the state — recording is deliberately glow-free (the waveform is
- * the feedback), transcribing shows a spinner orb (amber), delivered a
- * green orb, error/unavailable their own accents — with self-dismiss
+ * waveform. State language (spec #193): one coffee capsule whose accent
+ * carries the state — recording is deliberately chrome-quiet (the
+ * parchment waveform is the feedback), transcribing shows the walnut
+ * spinner orb, delivered the parchment check orb, error/unavailable
+ * their own warm accents (unavailable goes dashed) — with self-dismiss
  * managed Rust-side. The pill window exists only while a take is live.
  *
  * Every rendered stage reports a `report_pill` receipt — the e2e
@@ -179,8 +180,9 @@ export default function Pill() {
 
   /** Drag after a real move (the donor pattern): a bare click must stay
    * a click (stop-the-take), so pointerdown only arms a threshold; the
-   * native drag starts once the pointer moves past a few pixels, and the
-   * settled position is remembered for the next take. */
+   * native drag starts once the pointer moves past a few pixels. The
+   * moved position lasts for this take only — the next take anchors at
+   * the placement setting. */
   const drag = useRef<{ x: number; y: number } | null>(null);
   const dragged = useRef(false);
   const armDrag = (e: React.PointerEvent) => {
@@ -192,16 +194,12 @@ export default function Pill() {
     if (!d || dragged.current) return;
     if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) <= 6) return;
     dragged.current = true;
-    void webview
-      .startDragging()
-      .then(() => webview.outerPosition())
-      .then((pos) => invoke(commands.rememberPillPosition, { x: pos.x, y: pos.y }))
-      .catch((error) => {
-        // a refused drag (Wayland best-effort, platform refusal) never
-        // moved the pill: the gesture goes back to being a click
-        dragged.current = false;
-        console.error("pill drag remember failed:", error);
-      });
+    void webview.startDragging().catch((error) => {
+      // a refused drag (Wayland best-effort, platform refusal) never
+      // moved the pill: the gesture goes back to being a click
+      dragged.current = false;
+      console.error("pill drag failed:", error);
+    });
   };
   const endDrag = () => {
     drag.current = null;
@@ -299,7 +297,7 @@ export default function Pill() {
             (stage === "unavailable"
               ? "dictation server not responding"
               : "dictation error")
-          ).slice(0, 60)}
+          ).slice(0, 40)}
         </span>
       </div>
     );

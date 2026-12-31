@@ -691,7 +691,6 @@ const pillDump = () => {
   return `all=[${all}] visible=[${vis}]`;
 };
 
-const pillGeometryPath = () => path.join(APP_DATA, 'pill-geometry.json');
 
 // the dictate chord + hold mode land in settings.json — the written
 // file is the registration's source, so the app restarts below
@@ -880,7 +879,6 @@ const api = {
   pillRect,
   pillClick,
   pillDrag,
-  pillGeometryPath,
   pillDump,
   setDictationSettings,
 };
