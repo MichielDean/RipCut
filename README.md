@@ -112,26 +112,22 @@ the update button in Settings.
 
 ### Bezel keys
 
-| Key | Action |
-|---|---|
-| <kbd>Ctrl/Cmd</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> (chord repeat) | step back one position |
-| prev / next chord (configurable) | step back / forward one position |
-| release modifiers | paste the selected item |
-| <kbd>Right</kbd> / <kbd>Down</kbd> | step back one position (older) |
-| <kbd>Left</kbd> / <kbd>Up</kbd> | step forward one position (newer) |
-| <kbd>1</kbd>–<kbd>9</kbd> | jump to that exact position (1 = newest) |
-| <kbd>F</kbd> | toggle history ↔ favorites (favorites is yellow-tinted) |
-| <kbd>Shift</kbd>+<kbd>F</kbd> | move displayed item to favorites |
-| <kbd>S</kbd> | save displayed item as a Desktop clipping file |
-| <kbd>Shift</kbd>+<kbd>S</kbd> | same + remove from store |
-| <kbd>Esc</kbd> | cancel |
+While the chord is held: tap <kbd>V</kbd> again or <kbd>Right</kbd>/<kbd>Down</kbd>
+to step back (older), <kbd>Left</kbd>/<kbd>Up</kbd> to step forward, <kbd>1</kbd>–<kbd>9</kbd>
+to jump to that exact position (1 = newest). <kbd>F</kbd> toggles history ↔
+favorites, <kbd>Shift</kbd>+<kbd>F</kbd> moves the displayed item into favorites,
+<kbd>S</kbd> saves it as a Desktop clipping file, <kbd>Shift</kbd>+<kbd>S</kbd> does
+the same and removes it from the store. The walk keys are rebindable in
+Settings → Clipboard (prev/next chords, walk-back and walk-forward
+hotkeys); the arrow keys, <kbd>1</kbd>–<kbd>9</kbd>, <kbd>F</kbd>, <kbd>S</kbd>
+and <kbd>Esc</kbd> inside the bezel are fixed.
 
-Cancel key is configurable: `Escape` (default on macOS/Linux) or `Space`
-(default on Windows — Ctrl+Shift+Esc belongs to Task Manager). Space always
-aborts the chord; with Space bound, plain Space cancels too and Esc does
-nothing in browse view. During a live dictation take the cancel gesture —
-Esc on every platform, plus the bound key — discards the take silently,
-globally (bezel open or closed).
+Releasing the modifiers pastes the selected item; <kbd>Esc</kbd> cancels. The
+cancel key is configurable: `Escape` on macOS/Linux, `Space` on Windows
+(Ctrl+Shift+Esc belongs to Task Manager). Space always aborts the chord; with
+Space bound, plain Space cancels too and Esc does nothing in browse view.
+During a live dictation take the cancel gesture — the bound key, in every case
+Esc — discards the take silently, globally (bezel open or closed).
 
 ### Settings
 
@@ -178,19 +174,11 @@ Dictation tab settings:
 
 ### Dictation history panel keys
 
-When the panel window has focus (destructive and mutation keys act on the
-<kbd>↓</kbd>/<kbd>↑</kbd>-selected row — clicking a row also selects it):
-
-| Key | Action |
-|---|---|
-| <kbd>↓</kbd> / <kbd>↑</kbd> | select the next / previous row (mutations act on it) |
-| <kbd>r</kbd> | re-transcribe the selected take |
-| <kbd>Delete</kbd> / <kbd>Backspace</kbd> | delete the selected take |
-| <kbd>c</kbd> | copy the selected take's text |
-| <kbd>a</kbd> | arm clear all (press again to execute) |
-| <kbd>s</kbd> | toggle Show Discarded |
-
-Modifier chords (Ctrl/Cmd+C, Ctrl+R…) are untouched.
+When the panel window has focus, <kbd>↓</kbd>/<kbd>↑</kbd> (or clicking) selects a
+row and the mutations act on it: <kbd>r</kbd> re-transcribes, <kbd>Delete</kbd>/<kbd>Backspace</kbd>
+deletes, <kbd>c</kbd> copies the text, <kbd>a</kbd> arms clear-all (press again to
+execute), <kbd>s</kbd> toggles Show Discarded. Modifier chords (Ctrl/Cmd+C,
+Ctrl+R…) are untouched.
 
 ## Platform notes
 
