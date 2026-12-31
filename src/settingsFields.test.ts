@@ -23,6 +23,8 @@ const updated = {
   dictation_cleanup_endpoint: "",
   dictation_cleanup_model: "",
   dictation_cleanup_prompt: "",
+  dictation_custom_names: "",
+  dictation_custom_dictionary: "",
   dictation_keep_in_history: false,
   exclusions: [],
   window_size: { width: 700, height: 600 },
