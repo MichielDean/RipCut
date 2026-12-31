@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Rewrite main's version modules to the release tag's version and push the
-# sync commit. Called by pipeline.yml's version job right after the vX tag
-# is created. Failure handling is git-native: set -e fails on any rewrite
+# sync commit. Called by pipeline.yml's version job BEFORE the tag is
+# created, so main's HEAD becomes the version-bump commit and the tag the
+# next step creates points at a tree that already holds its version.
+# Failure handling is git-native: set -e fails on any rewrite
 # error, every version write is asserted before it can be committed, and a
 # rejected push fails loudly (main must never silently fall behind its
 # tags — see #119).
