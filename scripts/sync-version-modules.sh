@@ -84,7 +84,7 @@ fi
 # skips the push entirely, so the sync commit spawns no runs on main. The
 # "sync version modules" phrase stays in the subject so pipeline.yml's
 # taggate still recognizes it on any explicit rerun of such a push.
-if ! git -c user.name="ripcut-release-bot" -c user.email="noreply@users.noreply.github.com" commit -m "chore: sync version modules to $TAG [skip release-tag] [skip ci]" --no-verify; then
+if ! git -c user.name="ripcut-release-bot" -c user.email="noreply@users.noreply.github.com" commit -m "chore: sync version modules to $TAG [skip ci]" --no-verify; then
   echo "error: version sync commit failed"; exit 1
 fi
 
