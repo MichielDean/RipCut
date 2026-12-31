@@ -159,6 +159,10 @@ Dictation tab settings:
 - **Test dictation connection** — one probe per click: it reads the
   server's health (ready state, model) and its model list. Nothing fires
   while the URL is empty.
+- **Pill placement** — where a never-dragged dictation pill lands on
+  your cursor's monitor: Center (default), Bottom right, or Top center.
+  Drag the pill anywhere and the position is remembered per monitor —
+  the remembered position always wins over this default.
 - **Microphone** — the input device picker (your system's devices).
   System default preselected; picking a device pre-warms its route so
   the next take skips the cold-start stall; the choice persists. A

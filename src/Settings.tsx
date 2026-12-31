@@ -124,6 +124,7 @@ export default function SettingsPage() {
     move_pasted_to_top: true,
     cancel_key: "escape",
     dictation_trigger_mode: "hold",
+    pill_placement: "center",
     dictation_device: "",
     dictation_model: "",
     dictation_endpoint: "",
@@ -210,6 +211,7 @@ export default function SettingsPage() {
         dictation_endpoint: loaded.dictation_endpoint ?? "",
         dictation_device: loaded.dictation_device ?? "",
         dictation_model: loaded.dictation_model ?? "",
+        pill_placement: loaded.pill_placement ?? "center",
         dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
         exclusionsText: exclusionsToText(exclusions ?? []),
       });
@@ -376,6 +378,7 @@ export default function SettingsPage() {
             dictation_endpoint: loaded.dictation_endpoint ?? "",
             dictation_device: loaded.dictation_device ?? "",
             dictation_model: loaded.dictation_model ?? "",
+            pill_placement: loaded.pill_placement ?? "center",
             dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
             exclusionsText: d.exclusionsText,
             exclusions,
@@ -557,6 +560,26 @@ export default function SettingsPage() {
               {label}
             </option>
           ))}
+        </select>
+      </label>
+
+      <label>
+        Pill placement{" "}
+        <span className="hint">
+          (where a never-dragged dictation pill lands; dragging it anywhere
+          is remembered, per monitor)
+        </span>
+        <select
+          value={draft.pill_placement}
+          onChange={(e) => {
+            const v = e.target.value;
+            setDraft((d) => ({ ...d, pill_placement: v }));
+            void applyField("pill_placement", v);
+          }}
+        >
+          <option value="center">Center</option>
+          <option value="bottom-right">Bottom right</option>
+          <option value="top-center">Top center</option>
         </select>
       </label>
 

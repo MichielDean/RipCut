@@ -18,6 +18,7 @@ export interface SettingsSnapshot {
   history_limit: number;
   cancel_key: string;
   dictation_trigger_mode: string;
+  pill_placement: string;
   start_minimized: boolean;
   move_pasted_to_top: boolean;
   dictation_endpoint: string;
@@ -37,6 +38,7 @@ export interface Draft {
   history_limit: number;
   cancel_key: string;
   dictation_trigger_mode: string;
+  pill_placement: string;
   start_minimized: boolean;
   move_pasted_to_top: boolean;
   dictation_endpoint: string;
@@ -64,6 +66,7 @@ export const FIELD_PATCH_TAGS = [
   "hotkey_dictate",
   "hotkey_resend",
   "dictation_trigger_mode",
+  "pill_placement",
   "history_limit",
   "cancel_key",
   "start_minimized",

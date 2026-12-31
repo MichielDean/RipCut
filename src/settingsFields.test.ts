@@ -12,6 +12,7 @@ const updated = {
     hotkey_dictate: "Ctrl+Shift+D",
     hotkey_resend: "",
     dictation_trigger_mode: "hold",
+  pill_placement: "center",
   history_limit: 42,
   cancel_key: "space",
   start_minimized: true,

@@ -80,10 +80,29 @@ fn monitor_for(monitors: &[MonitorRect], cx: i32, cy: i32) -> Option<usize> {
     monitors.iter().position(|m| m.contains(cx, cy))
 }
 
-/// The pill's default spot: centered on the monitor — the take's HUD
-/// sits where the eyes already are, never covering the corners.
+/// The pill's default spots (pill_placement): center is the default —
+/// the take's HUD sits where the eyes already are; the corners are the
+/// classic HUD docks. A remembered drag position overrides all three.
 fn anchor_center(m: &MonitorRect, pill_w: i32, pill_h: i32) -> (i32, i32) {
     (m.x + (m.width - pill_w) / 2, m.y + (m.height - pill_h) / 2)
+}
+
+fn anchor_top_center(m: &MonitorRect, pill_w: i32, _pill_h: i32) -> (i32, i32) {
+    (m.x + (m.width - pill_w) / 2, m.y + 24)
+}
+
+fn anchor_bottom_right(m: &MonitorRect, pill_w: i32, pill_h: i32) -> (i32, i32) {
+    (m.x + m.width - pill_w - 24, m.y + m.height - pill_h - 24)
+}
+
+/// The default anchor for a placement value; an unknown value falls to
+/// the center (the settings validation should make that unreachable).
+fn anchor_for(placement: &str, m: &MonitorRect, pill_w: i32, pill_h: i32) -> (i32, i32) {
+    match placement {
+        "bottom-right" => anchor_bottom_right(m, pill_w, pill_h),
+        "top-center" => anchor_top_center(m, pill_w, pill_h),
+        _ => anchor_center(m, pill_w, pill_h),
+    }
 }
 
 /// Clamp a point so the pill stays fully on the monitor.
@@ -233,7 +252,14 @@ pub fn show_for_take(app: &AppHandle<Wry>) {
             Some(position) if !position.monitor.is_empty() && position.monitor == monitor.name => {
                 clamp_into(position.x, position.y, pill_w, pill_h, &monitor)
             }
-            _ => anchor_center(&monitor, pill_w, pill_h),
+            _ => anchor_for(
+                &app.try_state::<crate::settings::SettingsCell>()
+                    .map(|cell| cell.with(|s| s.pill_placement.clone()))
+                    .unwrap_or_else(|| "center".to_string()),
+                &monitor,
+                pill_w,
+                pill_h,
+            ),
         }
     });
     // The show and every stale dismissal serialize (lock held only for
@@ -608,6 +634,24 @@ mod tests {
             "cursor on second monitor"
         );
         assert_eq!(monitor_for(&all, 5000, 500), None, "cursor off-screen");
+    }
+
+    #[test]
+    fn anchor_for_branches_on_the_placement() {
+        let m = monitor(0, 0, 1920, 1080, "main");
+        // top-center: centered x, the safety margin from the top
+        let (x, y) = anchor_for("top-center", &m, PILL.0, PILL.1);
+        assert_eq!(x, (1920 - 280) / 2);
+        assert_eq!(y, 24);
+        // bottom-right: the classic corner dock, off the edges
+        let (x, y) = anchor_for("bottom-right", &m, PILL.0, PILL.1);
+        assert_eq!(x, 1920 - 280 - 24);
+        assert_eq!(y, 1080 - 72 - 24);
+        // unknown values fall to the center
+        assert_eq!(
+            anchor_for("banana", &m, PILL.0, PILL.1),
+            anchor_center(&m, PILL.0, PILL.1)
+        );
     }
 
     #[test]
