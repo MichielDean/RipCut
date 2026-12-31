@@ -73,8 +73,11 @@ pub enum Step {
     SnapshotClipboard,
     /// Puts the snapshot back on the clipboard after the paste settles
     /// (dictation only): a manual Ctrl+V then pastes the user's own
-    /// previous content, not the just-delivered transcript.
-    RestoreClipboard,
+    /// previous content, not the just-delivered transcript. `expected`
+    /// is the text the delivery wrote: a restore that finds anything
+    /// else on the clipboard (the user copied something meanwhile)
+    /// skips, so a fresh copy is never clobbered.
+    RestoreClipboard { expected: String },
     /// Exit search mode and reset the query.
     ClearSearch,
 }
@@ -132,16 +135,17 @@ impl PastePlan {
         } else {
             WriteMode::Recorded
         };
+        let transcript = HistoryItem::text(text.clone());
         let steps = vec![
             Step::SnapshotClipboard,
             Step::Write {
-                item: HistoryItem::text(text),
+                item: transcript,
                 mode,
                 suppress_capture: conceal,
             },
             Step::Inject,
             Step::HideDictation,
-            Step::RestoreClipboard,
+            Step::RestoreClipboard { expected: text },
         ];
         Self {
             steps,
@@ -259,8 +263,9 @@ pub trait PlanEffects {
     }
     /// Puts the pre-dictation snapshot back on the clipboard, after the
     /// paste target has had its read (the effects layer owns the settle
-    /// wait). `None` restores nothing.
-    fn restore_clipboard(&mut self, _snapshot: Option<&str>) {}
+    /// wait). `None` restores nothing; a snapshot whose clipboard moved
+    /// on (the user copied meanwhile) restores nothing either.
+    fn restore_clipboard(&mut self, _snapshot: Option<&str>, _expected: &str) {}
     /// Moves the pasted entry to the top of its store.
     fn promote(&mut self);
     /// Hides the dictation surface (the pill window) after delivery.
@@ -288,8 +293,8 @@ pub fn run(plan: PastePlan, effects: &mut impl PlanEffects) -> PasteVerdict {
                 snapshot = effects.clipboard_snapshot();
                 rest.to_vec()
             }
-            Step::RestoreClipboard => {
-                effects.restore_clipboard(snapshot.as_deref());
+            Step::RestoreClipboard { expected } => {
+                effects.restore_clipboard(snapshot.as_deref(), expected);
                 rest.to_vec()
             }
             Step::Write {
@@ -519,7 +524,7 @@ mod tests {
             self.calls.push("snapshot");
             Some("previous clip".into())
         }
-        fn restore_clipboard(&mut self, snapshot: Option<&str>) {
+        fn restore_clipboard(&mut self, snapshot: Option<&str>, _expected: &str) {
             self.calls.push("restore");
             self.restored = snapshot.map(|s| s.to_owned());
         }
@@ -627,11 +632,14 @@ mod tests {
                 },
                 Step::Inject,
                 Step::HideDictation,
-                Step::RestoreClipboard,
+                Step::RestoreClipboard {
+                    expected: "typed".into()
+                },
             ],
             "no leading hide: the dictation surface never interrupts focus; \
              its hide is the delivery's last step; the snapshot precedes the \
-             write and the restore follows the delivery"
+             write and the restore (carrying the transcript it may verify \
+             against) follows the delivery"
         );
     }
 
@@ -696,7 +704,10 @@ mod tests {
                 Step::Inject,
             ]
         );
-        assert!(matches!(plan.steps().last(), Some(Step::RestoreClipboard)));
+        assert!(matches!(
+            plan.steps().last(),
+            Some(Step::RestoreClipboard { expected }) if expected == "typed"
+        ));
     }
 
     #[test]
