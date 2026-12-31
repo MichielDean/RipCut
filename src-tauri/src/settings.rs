@@ -102,6 +102,10 @@ pub struct Settings {
     /// send) or "toggle" (press flips). Default "hold" — the donor
     /// rhythm (Wispr Flow / OpenWispr hold).
     pub dictation_trigger_mode: String,
+    /// Where a never-dragged dictation pill lands: "center" (default),
+    /// "bottom-right", or "top-center" on the cursor's monitor. A dragged
+    /// position is remembered per monitor and overrides this default.
+    pub pill_placement: String,
     /// The resend-last-dictation chord (#198). Empty = disabled.
     pub hotkey_resend: String,
     pub history_limit: usize,
@@ -230,6 +234,7 @@ impl Default for Settings {
             // is the disabled state, never an error.
             hotkey_resend: String::new(),
             dictation_trigger_mode: "hold".to_string(),
+            pill_placement: "center".to_string(),
             start_minimized: true,
             move_pasted_to_top: true,
             dictation_keep_in_history: false,
@@ -457,6 +462,7 @@ pub enum FieldPatch {
     HotkeyDictate(String),
     HotkeyResend(String),
     DictationTriggerMode(String),
+    PillPlacement(String),
     HistoryLimit(usize),
     CancelKey(String),
     StartMinimized(bool),
@@ -659,6 +665,17 @@ fn commit(updated: &mut Settings, patch: FieldPatch) -> Result<Option<EffectKind
                 ));
             }
             updated.dictation_trigger_mode = mode;
+        }
+        FieldPatch::PillPlacement(placement) => {
+            const PLACEMENTS: [&str; 3] = ["center", "bottom-right", "top-center"];
+            let placement = placement.trim().to_lowercase();
+            if !PLACEMENTS.contains(&placement.as_str()) {
+                return Err(format!(
+                    "unrecognized pill placement {:?} (expected center, bottom-right, or top-center)",
+                    placement
+                ));
+            }
+            updated.pill_placement = placement;
         }
         FieldPatch::HistoryLimit(new_limit) => {
             updated.history_limit = new_limit.max(1);
@@ -1249,6 +1266,9 @@ mod tests {
             (FieldPatch::DictationTriggerMode("toggle".into()), true),
             (FieldPatch::DictationTriggerMode("hold".into()), true),
             (FieldPatch::DictationTriggerMode("banana".into()), false),
+            (FieldPatch::PillPlacement("top-center".into()), true),
+            (FieldPatch::PillPlacement("bottom-right".into()), true),
+            (FieldPatch::PillPlacement("banana".into()), false),
         ] {
             let result = apply(
                 &cell,
@@ -1397,6 +1417,7 @@ mod tests {
             "hotkey_next": "Ctrl+Shift+Right",
             "hotkey_dictate": "Cmd+Shift+D",
             "dictation_trigger_mode": "hold",
+            "pill_placement": "center",
             "history_limit": 100,
             "cancel_key": "escape",
             "start_minimized": true,
@@ -1601,6 +1622,7 @@ mod tests {
             hotkey_dictate: "Ctrl+Shift+K".into(),
             hotkey_resend: "Ctrl+Alt+R".into(),
             dictation_trigger_mode: "toggle".into(),
+            pill_placement: "bottom-right".into(),
             history_limit: 42,
             cancel_key: "space".into(),
             start_minimized: true,
