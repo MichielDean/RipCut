@@ -63,7 +63,11 @@ fn wait_for_paste_read(cap_ms: u64) {
     let tight_until = Duration::from_millis(600);
     let expired = || start.elapsed().as_millis() >= u128::from(cap_ms);
     while !expired() {
-        let hwnd = unsafe { GetOpenClipboardWindow() };
+        let Ok(hwnd) = (unsafe { GetOpenClipboardWindow() }) else {
+            // an open call that errors names no reader: wait and resample
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        };
         if hwnd != HWND::default() {
             let mut pid = 0u32;
             unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
@@ -73,9 +77,12 @@ fn wait_for_paste_read(cap_ms: u64) {
             // are excluded: they never read the delivery's paste.
             if pid != me {
                 while !expired() {
-                    let busy = unsafe { GetOpenClipboardWindow() };
-                    if busy == HWND::default() {
-                        return; // the read finished; the restore lands now
+                    match unsafe { GetOpenClipboardWindow() } {
+                        Ok(busy) if busy == HWND::default() => {
+                            return; // the read finished; the restore lands now
+                        }
+                        Err(_) => return,
+                        _ => {}
                     }
                     if start.elapsed() < tight_until {
                         // spin through the open phase: close detection
