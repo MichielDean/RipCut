@@ -22,6 +22,7 @@ export interface SettingsSnapshot {
   move_pasted_to_top: boolean;
   dictation_endpoint: string;
   dictation_device: string;
+  dictation_model: string;
   dictation_keep_in_history: boolean;
   dictation_save_discarded: boolean;
   exclusions: ExclusionRuleInput[];
@@ -41,6 +42,7 @@ export interface Draft {
   move_pasted_to_top: boolean;
   dictation_endpoint: string;
   dictation_device: string;
+  dictation_model: string;
   dictation_keep_in_history: boolean;
   dictation_save_discarded: boolean;
   exclusionsText: string;
@@ -70,6 +72,7 @@ export const FIELD_PATCH_TAGS = [
   "move_pasted_to_top",
   "dictation_endpoint",
   "dictation_device",
+  "dictation_model",
   "dictation_keep_in_history",
   "dictation_save_discarded",
   "exclusions",

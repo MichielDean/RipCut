@@ -24,36 +24,26 @@ export { FIELD_PATCH_TAGS } from "./settingsFields";
 
 
 const HOTKEY_ROWS: Array<
-  [string, "hotkey" | "hotkey_prev" | "hotkey_next" | "hotkey_dictate" | "hotkey_resend"]
+  [string, "hotkey" | "hotkey_prev" | "hotkey_next" | "hotkey_resend"]
 > = [
   ["Paste hotkey", "hotkey"],
   ["Walk-back hotkey", "hotkey_prev"],
   ["Walk-forward hotkey", "hotkey_next"],
-  ["Dictation hotkey", "hotkey_dictate"],
   // Empty = disabled (#198): the trailing hint names it, HotkeyInput
   // commits the raw string ("" clears the binding).
   ["Resend-last hotkey", "hotkey_resend"],
 ];
 
+const DICTATION_HOTKEY_FIELD = "hotkey_dictate" as const;
+
+// The settings page's two tabs; every field renders in exactly one.
+type Tab = "clipboard" | "dictation";
+
 const CHECK_ROWS: Array<
-  [
-    | "start_minimized"
-    | "move_pasted_to_top"
-    | "dictation_keep_in_history"
-    | "dictation_save_discarded",
-    string,
-  ]
+  ["start_minimized" | "move_pasted_to_top", string]
 > = [
   ["start_minimized", "Start minimized (bezel hidden; tray icon only)"],
   ["move_pasted_to_top", "Move pasted item to top of history"],
-  [
-    "dictation_keep_in_history",
-    "Keep dictation takes in clipboard history",
-  ],
-  [
-    "dictation_save_discarded",
-    "Save discarded dictation takes (applies from the next launch; takes under 1 second are never saved; audio is kept 30 days)",
-  ],
 ];
 
 // How the dictation hotkey nests: hold-to-talk (press to talk, release to
@@ -128,6 +118,7 @@ export default function SettingsPage() {
     cancel_key: "escape",
     dictation_trigger_mode: "hold",
     dictation_device: "",
+    dictation_model: "",
     dictation_endpoint: "",
     dictation_keep_in_history: false,
     dictation_save_discarded: false,
@@ -139,6 +130,9 @@ export default function SettingsPage() {
   const [devices, setDevices] = useState<DeviceOption[]>([]);
   const [devicesError, setDevicesError] = useState("");
   const [devicesLoaded, setDevicesLoaded] = useState(false);
+  // The model picker's list: filled by the test-connection probe (the
+  // endpoint's /models), the only discovery surface for a server's models.
+  const [models, setModels] = useState<string[]>([]);
   // Test-connection state: a one-shot probe per click, never on change.
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [testInFlight, runTest] = useSingleFlight();
@@ -158,6 +152,7 @@ export default function SettingsPage() {
   // The dictation trigger note (#202): one honest line when this session's
   // platform status says the dictation key is tray/button-only.
   const [dictationNote, setDictationNote] = useState("");
+  const [tab, setTab] = useState<Tab>("clipboard");
   useEffect(() => {
     // The listen() promise can resolve after unmount, so its off-handle
     // would land in a disposed array; a cancelled flag invokes it the
@@ -182,6 +177,12 @@ export default function SettingsPage() {
   // restores this in an unusable field, rather than committing a value that
   // would silently wipe history
   const historyCommitted = useRef(100);
+  // The saved model is honest in the picker: when the endpoint's list
+  // doesn't carry it (unprobed, swapped on the server), it renders as an
+  // (unavailable) option instead of silently reading as the server
+  // default — the value stays selectable, so recommitting still works.
+  const knownSavedModel =
+    draft.dictation_model === "" || models.includes(draft.dictation_model);
 
   useEffect(() => {
     document.body.classList.add("settings-open");
@@ -202,6 +203,7 @@ export default function SettingsPage() {
         hotkey_resend: loaded.hotkey_resend ?? "",
         dictation_endpoint: loaded.dictation_endpoint ?? "",
         dictation_device: loaded.dictation_device ?? "",
+        dictation_model: loaded.dictation_model ?? "",
         dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
         dictation_save_discarded: loaded.dictation_save_discarded ?? false,
         exclusionsText: exclusionsToText(exclusions ?? []),
@@ -261,11 +263,14 @@ export default function SettingsPage() {
     runTest(async () => {
       setTestResult(null);
       try {
-        setTestResult(
-          await invoke<TestConnectionResult>(commands.dictationTest, {
-            endpoint: draft.dictation_endpoint.trim(),
-          }),
-        );
+        const result = await invoke<TestConnectionResult>(commands.dictationTest, {
+          endpoint: draft.dictation_endpoint.trim(),
+        });
+        setTestResult(result);
+        // a successful probe is also the model picker's discovery: the
+        // endpoint's /models feeds the select (empty list = a server
+        // without the models contract — the picker stays default-only)
+        if (Array.isArray(result.models)) setModels(result.models);
       } catch (error) {
         setTestResult({
           ok: false,
@@ -365,6 +370,7 @@ export default function SettingsPage() {
             hotkey_resend: loaded.hotkey_resend ?? "",
             dictation_endpoint: loaded.dictation_endpoint ?? "",
             dictation_device: loaded.dictation_device ?? "",
+            dictation_model: loaded.dictation_model ?? "",
             dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
             dictation_save_discarded: loaded.dictation_save_discarded ?? false,
             exclusionsText: d.exclusionsText,
@@ -383,11 +389,32 @@ export default function SettingsPage() {
     draft.dictation_device === "" ||
     devices.some((device) => device.name === draft.dictation_device);
 
+  const TABS: Array<[Tab, string]> = [
+    ["clipboard", "Clipboard"],
+    ["dictation", "Dictation"],
+  ];
+
   return (
     <div className="settings">
       <div className="settings-header"><h2>RipCut Settings</h2></div>
+      <div className="settings-tabs" role="tablist">
+        {TABS.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={tab === id}
+            className={`settings-tab${tab === id ? " active" : ""}`}
+            onClick={() => setTab(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
       <div className="fields">
 
+      {tab === "clipboard" && (
+      <>
       {HOTKEY_ROWS.map(([label, field]) => (
         <label key={field}>
           {label}{" "}
@@ -446,12 +473,28 @@ export default function SettingsPage() {
           <option value="space">Space</option>
         </select>
       </label>
+      </>
+      )}
 
+      {tab === "dictation" && (
+      <>
       {dictationNote ? (
         <div className="hint" role="note">
           {dictationNote}
         </div>
       ) : null}
+      <label>
+        Dictation hotkey{" "}
+        <span className="hint">(applies immediately)</span>
+        <HotkeyInput
+          label="Dictation hotkey"
+          value={draft[DICTATION_HOTKEY_FIELD]}
+          onCommit={(v) => {
+            setDraft((d) => ({ ...d, [DICTATION_HOTKEY_FIELD]: v }));
+            void applyField(DICTATION_HOTKEY_FIELD, v);
+          }}
+        />
+      </label>
       <label>
         Dictation trigger{" "}
         <span className="hint">(how the dictation key nests)</span>
@@ -517,6 +560,37 @@ export default function SettingsPage() {
       </div>
 
       <label>
+        Dictation model{" "}
+        <span className="hint">
+          (from the server's model list; empty = server default — run the
+          test to discover the models)
+        </span>
+        <select
+          value={draft.dictation_model}
+          onChange={(e) => {
+            const v = e.target.value;
+            setDraft((d) => ({ ...d, dictation_model: v }));
+            void applyField("dictation_model", v);
+          }}
+        >
+          {/* the saved model can be absent from the endpoint's list (not
+              probed yet, swapped servers): render it honestly instead of
+              silently reading as the server default */}
+          {!knownSavedModel && (
+            <option value={draft.dictation_model}>
+              {draft.dictation_model} (unavailable)
+            </option>
+          )}
+          <option value="">Server default</option>
+          {models.map((model) => (
+            <option key={model} value={model}>
+              {model}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label>
         Microphone{" "}
         <span className="hint">(selecting pre-warms the route; empty = system default)</span>
         <select
@@ -544,6 +618,37 @@ export default function SettingsPage() {
         {devicesError && <span className="hint">{devicesError}</span>}
       </label>
 
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={Boolean(draft.dictation_keep_in_history)}
+          onChange={(e) => {
+            const v = e.target.checked;
+            setDraft((d) => ({ ...d, dictation_keep_in_history: v }));
+            void applyField("dictation_keep_in_history", v);
+          }}
+        />
+        Keep dictation takes in clipboard history
+      </label>
+
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={Boolean(draft.dictation_save_discarded)}
+          onChange={(e) => {
+            const v = e.target.checked;
+            setDraft((d) => ({ ...d, dictation_save_discarded: v }));
+            void applyField("dictation_save_discarded", v);
+          }}
+        />
+        Save discarded dictation takes (applies from the next launch; takes
+        under 1 second are never saved; audio is kept 30 days)
+      </label>
+      </>
+      )}
+
+      {tab === "clipboard" && (
+      <>
       {CHECK_ROWS.map(([field, label]) => (
         <label className="check" key={field}>
           <input
@@ -593,6 +698,8 @@ export default function SettingsPage() {
           }
         />
       </label>
+      </>
+      )}
 
       </div>
       <div className="actions">

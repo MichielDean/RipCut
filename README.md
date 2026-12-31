@@ -135,18 +135,19 @@ globally (bezel open or closed).
 
 ### Settings
 
-Tray icon → preferences. Set hotkeys (main, prev, next, dictation,
-resend-last — empty means disabled), the
-dictation trigger mode (hold: press to talk, release to send — default;
-toggle: each press flips), cancel key, move-pasted-to-top, launch-at-login,
-exclusion rules. The dictation hotkey registers globally on every platform;
+Tray icon → preferences. The window has two tabs — **Clipboard** (paste,
+walk-back, walk-forward and resend-last hotkeys — empty means disabled, history depth, cancel key, start-minimized, move-pasted-to-top, launch-at-login,
+exclusion rules) and **Dictation** (dictation hotkey, trigger mode (hold:
+press to talk, release to send — default; toggle: each press flips),
+server URL, connection test, microphone, dictation history toggles).
+The dictation hotkey registers globally on every platform;
 macOS asks for microphone access the first time a take starts (denial
 degrades to a logged dictation error, not a crash). Changes apply instantly
 — no Save button, no restart. Invalid values snap back and show the error.
 Window size is remembered live. Hotkeys also live in the settings JSON in the
 app config dir (`hotkey` field, e.g. `"Ctrl+Alt+B"`).
 
-Dictation settings:
+Dictation tab settings:
 
 - **Dictation server URL** — the dictation server's root, e.g.
   `http://192.168.1.20:11435`. Empty by default; while it is empty a
@@ -160,6 +161,12 @@ Dictation settings:
   System default preselected; picking a device pre-warms its route so
   the next take skips the cold-start stall; the choice persists. A
   device that disappears errors honestly at the next take.
+- **Dictation model** — the transcription model the takes request, from
+  the server's model list. Server default (empty) until you pick one;
+  running **Test dictation connection** fills the picker from the
+  server's models. A model that vanishes from the list still shows as
+  unavailable (its name stays selectable) and the server reports it at
+  the next take.
 - **Keep dictation takes in clipboard history** — off by default (a take
   is a concealed write the capture poller skips); on, takes land in
   history like any paste.

@@ -66,6 +66,7 @@ function sampleSettings() {
     move_pasted_to_top: true,
     dictation_endpoint: "",
     dictation_device: "",
+    dictation_model: "",
     dictation_keep_in_history: false,
   };
 }
@@ -101,17 +102,17 @@ async function exerciseAllInvokes() {
   // commit one field of every commit-point type so each FieldPatch tag
   // round-trips the backend contract at least once
   await userEvent.click(screen.getByLabelText(/Move pasted item to top/i));
-  // Two selects now (cancel key, dictation trigger): target by label.
+  // the dictation fields live on the dictation tab: switch to exercise
+  // the trigger, endpoint and mic, then back to clipboard for the rest
   await userEvent.selectOptions(
     screen.getByLabelText(/Cancel key/i),
     screen.getByRole("option", { name: "Space" }),
   );
+  await userEvent.click(screen.getByRole("tab", { name: /dictation/i }));
   await userEvent.selectOptions(
     screen.getByLabelText(/Dictation trigger/i),
     screen.getByRole("option", { name: /^Toggle/ }),
   );
-  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "300" } });
-  fireEvent.blur(screen.getByRole("spinbutton"));
   // the dictation endpoint commits its trimmed text on blur
   fireEvent.change(screen.getByPlaceholderText("http://<server>:11435"), {
     target: { value: " http://stub:11435 " },
@@ -122,6 +123,9 @@ async function exerciseAllInvokes() {
     screen.getByLabelText(/Microphone/i),
     screen.getByRole("option", { name: "Mic" }),
   );
+  await userEvent.click(screen.getByRole("tab", { name: /clipboard/i }));
+  fireEvent.change(screen.getByRole("spinbutton"), { target: { value: "300" } });
+  fireEvent.blur(screen.getByRole("spinbutton"));
   // the exclusions textarea commits on blur (its field tag round-trips)
   fireEvent.blur(screen.getByLabelText(/Exclusion rules/i));
   await userEvent.click(screen.getByText("Check for updates"));
