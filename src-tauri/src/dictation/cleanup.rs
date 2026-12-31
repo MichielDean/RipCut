@@ -93,7 +93,7 @@ fn vocabulary_block(names_raw: &str, dictionary_raw: &str) -> Option<String> {
         block.push_str(
             "Names — when a spoken word or phrase sounds like one of \
             these names (a phonetic near-miss), correct it to the exact listed \
-            spelling, e.g. \"kris tin\" -> Kristin:\n",
+            spelling, correct it to the exact listed spelling:\n",
         );
         block.push_str(&names.join(", "));
         block.push('\n');

@@ -193,8 +193,8 @@ Dictation tab settings:
   vocabulary below is appended after either prompt — it never
   overwrites it.
 - **Custom names** — names the cleanup corrects to their exact
-  spelling when it hears a phonetic near-miss (say "kris tin", get
-  Kristin). One per line; commas and semicolons also separate; case
+  spelling when it hears a phonetic near-miss. One per line; commas
+  and semicolons also separate; case
   duplicates are dropped. Empty = nothing sent.
 - **Custom dictionary** — corrections the cleanup applies anywhere it
   sees them. One per line: `wrong -> right` (the unicode arrow works

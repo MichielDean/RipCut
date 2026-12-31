@@ -806,7 +806,8 @@ export default function SettingsPage() {
         Custom names{" "}
         <span className="hint">
           (names the cleanup corrects to their exact spelling when it
-          hears a phonetic near-miss, e.g. "kris tin" → Kristin; one
+          hears a phonetic near-miss, correct it to its exact listed
+          spelling; one
           per line, commas/semicolons also separate; empty = none sent)
         </span>
         <textarea
@@ -819,7 +820,7 @@ export default function SettingsPage() {
           onBlur={(e) =>
             void applyField("dictation_custom_names", e.target.value)
           }
-          placeholder={"Kristin\nAlex"}
+          placeholder={"one name per line"}
         />
       </label>
 
