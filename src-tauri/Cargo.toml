@@ -1,6 +1,6 @@
 [package]
 name = "ripcut"
-version = "1.27.7"
+version = "1.28.0"
 default-run = "ripcut"
 description = "Keyboard-first clipboard history manager for Windows, macOS and Linux"
 authors = []
@@ -87,6 +87,7 @@ windows = { version = "0.101", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
 ] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
