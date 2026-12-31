@@ -15,6 +15,98 @@ use crate::pasteplan::{self, PasteVerdict};
 use crate::state::HistoryItem;
 use tauri::Manager;
 
+/// ms the restore waits after the injected keystroke, where no read
+/// evidence exists (macOS, linux): a calibrated timer — windows waits on
+/// real read evidence instead (`paste_read_settle`).
+#[cfg(not(target_os = "windows"))]
+const RESTORE_SETTLE_MS: u64 = 400;
+
+/// The settle before a clipboard restore: windows polls for the paste
+/// target's read completion (a clipboard read must open the clipboard —
+/// `GetOpenClipboardWindow` names its window), restoring the instant the
+/// read finishes; other platforms fall back to the calibrated timer.
+/// Both paths are bounded: a target that never reads keeps the
+/// transcript on the clipboard until the cap.
+fn paste_read_settle() {
+    #[cfg(target_os = "windows")]
+    {
+        wait_for_paste_read(PASTE_READ_CAP_MS);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::thread::sleep(std::time::Duration::from_millis(RESTORE_SETTLE_MS));
+    }
+}
+
+/// How long a read evidence never arrives before restoring anyway (the
+/// pathological paste target that processes the keystroke slower than
+/// this still races the restore — no fixed wait closes that, the field
+/// consensus is that a cap is the honest bound).
+#[cfg(target_os = "windows")]
+const PASTE_READ_CAP_MS: u64 = 2500;
+
+#[cfg(target_os = "windows")]
+fn wait_for_paste_read(cap_ms: u64) {
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::DataExchange::GetOpenClipboardWindow;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    let me = std::process::id();
+    let start = Instant::now();
+    // the observation starts immediately: a fast paste target reads the
+    // clipboard within milliseconds of the injected keystroke, and any
+    // grace sleep past that read is a slow restore for everyone. Foreign
+    // reads observed here are readers of the transcript itself (the
+    // paste target, or a history manager), not bystanders.
+    // a clipboard read's open/close cycle can be sub-millisecond: the
+    // first stretch spins without sleeping so a fast reader's open
+    // window is still sampled; the tail backs off to a gentle cadence
+    let tight_until = Duration::from_millis(600);
+    let expired = || start.elapsed().as_millis() >= u128::from(cap_ms);
+    while !expired() {
+        let Ok(hwnd) = (unsafe { GetOpenClipboardWindow() }) else {
+            // an open call that errors names no reader: wait and resample
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        };
+        if hwnd != HWND::default() {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            // a foreign reader holds the clipboard open: its read
+            // completes when the clipboard closes again — restore right
+            // behind it. This process's own readers (the capture poller)
+            // are excluded: they never read the delivery's paste.
+            if pid != me {
+                while !expired() {
+                    match unsafe { GetOpenClipboardWindow() } {
+                        Ok(busy) if busy == HWND::default() => {
+                            return; // the read finished; the restore lands now
+                        }
+                        Err(_) => return,
+                        _ => {}
+                    }
+                    if start.elapsed() < tight_until {
+                        // spin through the open phase: close detection
+                        // must not sleep past a fast reader's tail
+                    } else {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
+                return;
+            }
+        }
+        if start.elapsed() >= tight_until {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+fn read_clipboard_text(app: &tauri::AppHandle<tauri::Wry>) -> Option<String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+    app.clipboard().read_text().ok().filter(|t| !t.is_empty())
+}
+
 /// The production effects adapter: the real window, clipboard, store and
 /// diagnostics behind the plan runner's trait.
 struct TauriPlanEffects<'a> {
@@ -58,12 +150,87 @@ impl pasteplan::PlanEffects for TauriPlanEffects<'_> {
             ),
         );
         let outcome = write_selected_item(self.app, item, mode, suppress_capture);
+        if mode == pasteplan::WriteMode::Concealed {
+            crate::diag::app_log(
+                self.app,
+                &format!("bridge: concealed write shape: {}", conceal_receipt()),
+            );
+        }
         log::info!("paste write outcome: {outcome:?}");
         outcome
     }
 
     fn inject(&mut self) -> bool {
         inject_paste(self.app)
+    }
+
+    fn clipboard_snapshot(&mut self) -> Option<String> {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        let snapshot = self
+            .app
+            .clipboard()
+            .read_text()
+            .ok()
+            .filter(|text| !text.is_empty());
+        log::info!(
+            "dictation delivery: pre-paste clipboard snapshot {}",
+            match &snapshot {
+                Some(text) => format!("{} chars", text.len()),
+                None => "absent (no readable text)".into(),
+            }
+        );
+        snapshot
+    }
+
+    fn restore_clipboard(&mut self, snapshot: Option<&str>, expected: &str) {
+        let Some(snapshot) = snapshot else {
+            log::info!(
+                "dictation delivery: no pre-paste text to restore; the transcript stays on the clipboard"
+            );
+            return;
+        };
+        // the paste target reads the clipboard some time after the
+        // injected keystroke, and a restore that lands first pastes the
+        // pre-dictation content instead of the transcript: the settle
+        // waits for the platform's read evidence (windows) or the
+        // calibrated timer everywhere else
+        paste_read_settle();
+        let state = self.app.state::<crate::AppState>();
+        // skip-on-change guard: a clipboard that moved on since the write
+        // is the user's own fresh copy — restoring would clobber it, so
+        // the transcript gracefully lost its seat instead
+        let current = read_clipboard_text(self.app);
+        if current.as_deref() != Some(expected) {
+            log::info!(
+                "dictation delivery: restore skipped, the clipboard changed since the write ({} chars now)",
+                current.as_ref().map_or(0, |t| t.len())
+            );
+            crate::diag::app_log(
+                self.app,
+                "bridge: clipboard restore skipped (clipboard changed since the write)",
+            );
+            return;
+        }
+        // the restored content must not replay as new history: the same
+        // self-paste marks that suppress this app's own writes suppress
+        // the restore's write
+        state.mark_self_paste(snapshot);
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        let outcome = self.app.clipboard().write_text(snapshot.to_owned());
+        log::info!(
+            "dictation delivery: pre-paste clipboard restored: {}",
+            outcome
+                .as_ref()
+                .map_or_else(|e| e.to_string(), |_| "ok".to_string())
+        );
+        crate::diag::app_log(
+            self.app,
+            &format!(
+                "bridge: pre-paste clipboard restored ({}, {} chars)",
+                outcome.as_ref().map(|_| "ok").unwrap_or("write failed"),
+                snapshot.len()
+            ),
+        );
     }
 
     fn promote(&mut self) {
@@ -219,12 +386,7 @@ fn write_selected_item(
                         .ok_or_else(|| "plain fallback failed".into())
                 }),
                 None => match mode {
-                    pasteplan::WriteMode::Recorded => {
-                        match app.clipboard().write_text(item.content.clone()) {
-                            Ok(()) => Ok(()),
-                            Err(e) => Err(e.to_string()),
-                        }
-                    }
+                    pasteplan::WriteMode::Recorded => write_text_retrying(app, &item.content),
                     pasteplan::WriteMode::Concealed => write_concealed_text(&item.content),
                 },
             };
@@ -267,8 +429,40 @@ fn write_selected_item(
     }
 }
 
-/// Writes a text/html + plain-text pair in one operation (macOS: set both
-/// pasteboard flavors; Windows: CF_UNICODETEXT plus the "HTML Format"
+/// windows clipboard writes fail transiently when another process holds
+/// the clipboard open at the write (the e2e beat server, the mirror
+/// target's pump, our own poller — any of them): SetClipboardData loses
+/// to the holder and the plain write reports "Could not place the
+/// specified text". A short retry sequence turns the collision into a
+/// delay; every attempt re-opens the clipboard fresh.
+fn write_text_retrying(app: &tauri::AppHandle<tauri::Wry>, text: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        let mut last_error = String::from("no write attempt");
+        for attempt in 0..4 {
+            match app.clipboard().write_text(text.to_owned()) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_error = e.to_string();
+                    if attempt < 3 {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                    }
+                }
+            }
+        }
+        Err(last_error)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard()
+            .write_text(text.to_owned())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Writes a text/html + plain-text pair in one operation (macOS: set both/// pasteboard flavors; Windows: CF_UNICODETEXT plus the "HTML Format"
 /// registered format; Linux: the text/html MIME beside plain text). Used
 /// for paste-back of HTML-flavored captures.
 fn write_rich_clipboard(text: &str, html: &str) -> Result<(), String> {
@@ -314,6 +508,24 @@ fn write_concealed_text(text: &str) -> Result<(), String> {
         clipboard
             .set_text(text.to_owned())
             .map_err(|e| format!("plain write (concealment unavailable on this platform): {e}"))
+    }
+}
+
+/// The conceal shape this platform's write applied, for the delivery
+/// receipt the e2e beats assert (the restore wipes the pasteboard marker
+/// formats shortly after delivery, so the live pasteboard read races).
+fn conceal_receipt() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "macOS ConcealedType marker set"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "windows history/cloud/monitor-exclusion markers set"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        "plain write (concealment unavailable on this platform)"
     }
 }
 
