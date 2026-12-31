@@ -28,7 +28,7 @@ function say() {
   if [ -n "${PR_WATCH_LOG:-}" ]; then
     echo "$line" >> "$PR_WATCH_LOG"
   else
-    echo "$line" >> /tmp/pr-watch-${PR}.log
+    echo "$line" >> "/tmp/pr-watch-${PR}.log"
   fi
   echo "$line"
 }
@@ -77,14 +77,15 @@ fix_conflict() {
     BEHIND) return 0 ;; # branch updates are the bot's job; merge proceeds
   esac
   say "branch DIRTY: merging origin/main into $br and pushing"
-  git fetch origin "$br" 2>/dev/null || return 1
-  git checkout -B "$br" "origin/$br" 2>/dev/null || return 1
+  git fetch origin "$br" 2>/dev/null || { say "cannot fetch $br (unresolvable merge block)"; return 1; }
+  git checkout -B "$br" "origin/$br" 2>/dev/null || { say "cannot check out $br from here (unresolvable merge block)"; return 1; }
   if ! git merge origin/main --no-edit >/dev/null 2>&1; then
     git merge --abort 2>/dev/null
-    say "merge conflicts: human decision needed"
+    say "merge conflicts with origin/main: human decision needed"
     return 1
   fi
-  git push origin "$br" >/dev/null 2>&1 && say "main merged in; CI retriggered"
+  git push origin "$br" >/dev/null 2>&1 || { say "push of merged $br failed (unresolvable merge block)"; return 1; }
+  say "main merged in; CI retriggered"
 }
 
 RETRIES_DONE=0
@@ -101,7 +102,7 @@ while :; do
   [ "$STATE" = "CLOSED" ] && { say "PR #$PR closed without merging"; exit 5; }
 
   case "$(echo "$S" | cut -d'|' -f3)" in
-    DIRTY) fix_conflict ;;
+    DIRTY) fix_conflict || exit 3 ;; # any failed fix attempt is final for this watch
   esac
 
   RUN="$(latest_run)"

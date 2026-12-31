@@ -80,8 +80,10 @@ so the two bounded scripts stay single-purpose.
   unmerged PR re-arms the squash auto-merge (GitHub clears it whenever the
   head moves) — both watched live in #206/#211 before the behavior landed.
 - `BEHIND` is left to the branch bot (it owns those updates); `DIRTY` gets
-  exactly one `origin/main` merge-in and push, and a conflicting merge aborts
-  with exit 3 — the script resolves nothing by hand and never force-pushes.
+  exactly one `origin/main` merge-in and push, and every failure of that fix
+  (conflicted merge, fetch/checkout/push failure) aborts the watch with
+  exit 3 immediately — the script resolves nothing by hand, retries the fix
+  on the next poll, and never force-pushes.
 - Flake-shaped failures (the failing job's log ends in the artifact-upload /
   post-cleanup class) rerun the failed jobs up to `[flake-reruns]` times; one
   rerun budget per watch, not per job.
