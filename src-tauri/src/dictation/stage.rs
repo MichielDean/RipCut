@@ -81,15 +81,18 @@ impl std::fmt::Display for TakeStage {
 /// Whether an ended take's result may still emit: it goes through when
 /// nothing is live (no one to paint over), and when the live take is the
 /// one that just ended (the supersede race lost, the release already
-/// landed). A different live take means the pill belongs to it — Err
-/// carries the live token for the log. Pure decision; the session's stage
-/// emits consult it with `DictationState::live_token`.
+/// landed). It also holds for take-less emissions — a failed or
+/// unconfigured start carries no token, and an error with no take behind
+/// it never paints over the pill a live take owns. A different live take
+/// means the pill belongs to it — Err carries the live token for the
+/// log. Pure decision; the session's stage emits consult it with
+/// `DictationState::live_token`.
 pub fn stale_emit(ended: Option<u64>, live: Option<u64>) -> Result<(), u64> {
     match live {
         None => Ok(()),
         Some(live) => match ended {
-            Some(token) if token != live => Err(live),
-            _ => Ok(()),
+            Some(token) if token == live => Ok(()),
+            _ => Err(live),
         },
     }
 }
@@ -153,6 +156,12 @@ mod tests {
         assert!(stale_emit(Some(2), Some(2)).is_ok());
         assert!(stale_emit(None, None).is_ok());
         assert!(stale_emit(Some(1), None).is_ok());
-        assert!(stale_emit(None, Some(3)).is_ok());
+    }
+
+    #[test]
+    fn a_take_less_error_never_paints_over_a_live_take() {
+        // a failed second start carries no token: its error must not
+        // clobber the pill (or its dismissal) of a take that is live
+        assert_eq!(stale_emit(None, Some(3)), Err(3));
     }
 }
