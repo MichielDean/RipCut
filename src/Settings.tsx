@@ -13,6 +13,13 @@ import {
 import { useSingleFlight } from "./useSingleFlight";
 import type { ExclusionRuleInput, FieldValue, SettingsSnapshot } from "./settingsFields";
 
+// Mirrors cleanup.rs DEFAULT_PROMPT — shown in the empty cleanup-prompt field.
+const DEFAULT_CLEANUP_PROMPT =
+  "Clean up this dictated transcript: fix punctuation and capitalization, " +
+  'remove filler words, false starts, and spoken self-corrections ("meet at 5 — no wait, 6" ' +
+  'becomes "meet at 6"). Keep the speaker\'s meaning and wording — do not add, summarize, ' +
+  "translate, or rewrite content. Reply with only the cleaned text.";
+
 export type {
   Draft,
   ExclusionRuleInput,
@@ -907,6 +914,7 @@ export default function SettingsPage() {
           rows={3}
           spellCheck={false}
           value={draft.dictation_cleanup_prompt}
+          placeholder={DEFAULT_CLEANUP_PROMPT}
           onChange={(e) =>
             setDraft((d) => ({ ...d, dictation_cleanup_prompt: e.target.value }))
           }
