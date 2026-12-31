@@ -1,12 +1,15 @@
 # RipCut pipeline — the repo's only release workflow. Every trigger lands
 # here and this file owns triggers, version calculus, and job ordering:
 #   - push to main: the version job computes the next version from
-#     conventional commits (feat/fix/breaking only), pushes the vX tag on
-#     main, and syncs the version modules; when it tags, the same run
-#     proceeds to build, e2e, and stage-draft. Publishing is a human click
-#     afterwards: the staged draft shows on the Releases page, and press
-#     Publish there ships it (drafts are invisible to the updater feed, so
-#     an unpublished tag reads as "not released" on the page itself).
+#     conventional commits (feat/fix/breaking only), bumps the version
+#     modules on main FIRST, then pushes the vX tag on that bumped tree
+#     (the tagged tree is what the build stages check out, so the built
+#     app's version always matches the release); when it tags, the same
+#     run proceeds to build, e2e, and stage-draft. Publishing is a human
+#     click afterwards: the staged draft shows on the Releases page, and
+#     press Publish there ships it (drafts are invisible to the updater
+#     feed, so an unpublished tag reads as "not released" on the page
+#     itself).
 #     Tags are an output of the pipeline, never a trigger: main pushes are
 #     the only release path.
 #   - PRs: test, build + e2e run on the PR tree across all three OSes so
@@ -144,6 +147,10 @@ jobs:
         with:
           github_token: ${{ github.token }}
           tag_prefix: v
+          # calculus only; dry_run creates no tag. the tag is pushed by the
+          # "tag the version-bumped tree" step below, after the version
+          # modules are bumped, so the tagged tree already holds its version
+          dry_run: true
           create_annotated_tag: true
           # docs/test/chore/ci/refactor-only pushes get no tag: only
           # feat/fix/breaking commits release. use a fix: commit on the
@@ -159,9 +166,13 @@ jobs:
           ! steps.rc.outputs.new_version
         run: |
           echo "no feat/fix/breaking commits since the last tag; no release"
-      - name: keep the version modules in sync with the tag
-        # sync main right after the tag push so the tagged tree stays the
-        # build source; the sync commit's subject is read by taggate next
+      - name: bump the version modules to the target version
+        # version modules are rewritten BEFORE the tag exists, so the tagged
+        # tree (what the build stages check out) already holds its version —
+        # a tag pushed onto unbumped modules built a 1.(n-1) binary that the
+        # feed advertised as 1.n (2026-12-31: v1.22.0 shipped reporting 1.21).
+        # main's HEAD becomes the version-bump commit; the next step tags it.
+        # the sync commit's subject is read by taggate on any rerun.
         if: >-
           steps.facts.outputs.is_main_push &&
           ! steps.taggate.outputs.skip &&
@@ -177,6 +188,24 @@ jobs:
           export PUSH_TOKEN="${ACTIONS_PUSH_TOKEN}"
           [[ -n "$PUSH_TOKEN" ]] || { echo "no push token available"; exit 1; }
           scripts/sync-version-modules.sh
+      - name: tag the version-bumped tree
+        # annotated tag on the synced HEAD (a no-op sync leaves HEAD on the
+        # already-bumped commit, so retry runs re-tag the same tree); the
+        # tag push also triggers this pipeline on the refs/tags/v* path,
+        # which releases the pushed tag as-is
+        if: >-
+          steps.facts.outputs.is_main_push &&
+          ! steps.taggate.outputs.skip &&
+          ! steps.existing.outputs.tag &&
+          steps.rc.outputs.new_tag
+        env:
+          ACTIONS_PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
+          TAG: ${{ steps.rc.outputs.new_tag }}
+        run: |
+          [[ -n "${ACTIONS_PUSH_TOKEN:-}" ]] || { echo "no push token available"; exit 1; }
+          git tag -a "$TAG" -m "$TAG" HEAD
+          git push "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$TAG"
+          echo "tagged $(git rev-parse HEAD) as $TAG after the version bump"
 
   classify:
     # docs-only classification: heavy=false lets the heavy stages skip on
