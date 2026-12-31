@@ -4,16 +4,22 @@
 //! the resend hotkey and the tray entry — lands with the hotkey slice,
 //! and the history panel grows the read surface on the same file.
 //!
-//! Load/save contract, mirroring the storefile module's shape (the full
-//! load-classification machinery is deliberately not carried over — no
-//! encryption, no parked locked key):
+//! Load/save contract, mirroring the storefile module's shape through the
+//! same shared crypto (`crate::crypt`): AES-256-GCM keyed by the OS
+//! keychain, the invariant across both stores being encrypted-or-never-
+//! written (no usable key means persistence pauses, in-memory capture
+//! continues, and a file locked away under `<name>.locked` restores on a
+//! later keyful launch):
 //!
 //! - `load()` never fails: a corrupt or unreadable file parks to
 //!   `<name>.corrupt` and the store starts empty, losing nothing that is
-//!   still readable.
-//! - `save()` is atomic: temp-file write + rename, `0600` on unix (same
-//!   posture as the settings file — transcripts are local-only, text kept
-//!   indefinitely per spec #193).
+//!   still readable. A legacy plaintext file (pre-encryption installs)
+//!   self-executes migration: the entries are read, the file — and every
+//!   plain-text WAV beside it — is rewritten encrypted before the load
+//!   returns. A keyless load of an encrypted file parks to
+//!   `<name>.locked` (the payload likely survived untouched).
+//! - `save()` is atomic: temp-file write + rename, `0600` on unix, and
+//!   requires the key: nothing is written without one (never plaintext).
 //!
 //! Retention (#199): the take's WAV lives beside the store in
 //! `<name>.audio/`, kept 30 days and pruned by a pass that runs on load
@@ -26,8 +32,11 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
+
+use crate::crypt::{self, FakeKey, KeySource, KeyringKeySource, OpenEnvelope};
 
 /// Audio retention window: 30 days, in milliseconds. An audio file whose
 /// entry is strictly older than this is deleted; exactly 30 days is kept
@@ -104,14 +113,18 @@ pub struct TakeRecord {
 
 /// Why `saved_audio` refuses a read — the distinction the Re-transcribe
 /// surface reports visibly (#200): no such entry, the entry carries no
-/// saved audio (expired in the 30-day window or a text-only take), or
-/// the file vanished between the load's existence check and this read
-/// (the toctou case; the dead ref is dropped so the next reader hears it).
+/// saved audio (expired in the 30-day window or a text-only take), the
+/// file vanished between the load's existence check and this read (the
+/// toctou case; the dead ref is dropped so the next reader hears it), or
+/// the audio is present but unreadable right now — the keychain is away
+/// (an envelope awaiting its key) or the plaintext-wrap rewrite hit a
+/// transient I/O error; the reference stays and a later read retries.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AudioRefusal {
     NoEntry(u64),
     NoAudio(u64),
     FileGone(u64),
+    Locked(u64, String),
 }
 
 impl std::fmt::Display for AudioRefusal {
@@ -122,6 +135,10 @@ impl std::fmt::Display for AudioRefusal {
                 write!(f, "entry {id} has no saved audio (expired or text-only)")
             }
             Self::FileGone(id) => write!(f, "entry {id}'s audio file is gone"),
+            Self::Locked(id, reason) => write!(
+                f,
+                "entry {id}'s audio is unreadable right now ({reason}); the entry's audio reference stays"
+            ),
         }
     }
 }
@@ -129,6 +146,10 @@ impl std::fmt::Display for AudioRefusal {
 pub struct DictationStore {
     path: PathBuf,
     audio_dir: PathBuf,
+    /// The key source every write and read resolves through: required —
+    /// a store without a key persists nothing (encrypted or never
+    /// written, the same invariant as the clipboard store).
+    keys: Arc<dyn KeySource>,
     entries: Vec<DictationEntry>,
     next_id: u64,
     loaded: bool,
@@ -138,18 +159,45 @@ pub struct DictationStore {
 }
 
 impl DictationStore {
+    /// Production construction: the OS keychain (the same
+    /// `ripcut`/`stores-key` entry the clipboard store uses).
     pub fn new(path: PathBuf) -> Self {
-        Self::with_now(path, std::sync::Arc::new(now_ms))
+        Self::with_keys(path, Arc::new(KeyringKeySource::new()))
     }
 
-    /// A store with an injected clock: every retention decision (the
-    /// load-time pass, the post-record pass, and `prune_audio` callers
-    /// that pass its result) stays honest against a fixed now.
-    pub fn with_now(path: PathBuf, now: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
+    /// Test and selftest construction: a deterministic fake key derived
+    /// from the path, so separate instances over one file agree on the
+    /// key by construction — the persistence behavior (envelope on disk,
+    /// migration, pause) is exactly the production one.
+    pub fn for_tests(path: PathBuf) -> Self {
+        Self::with_keys(
+            path.clone(),
+            Arc::new(FakeKey::with(FakeKey::derived_from(
+                path.to_string_lossy().as_ref(),
+            ))),
+        )
+    }
+
+    /// The store over an explicit key source (the locked- and
+    /// pause-behavior tests inject a keyless fake).
+    pub(crate) fn with_keys(path: PathBuf, keys: Arc<dyn KeySource>) -> Self {
+        Self::with_keys_and_clock(path, keys, std::sync::Arc::new(now_ms))
+    }
+
+    /// A store over an explicit key source and an injected clock: every
+    /// retention decision (the load-time pass, the post-record pass, and
+    /// `prune_audio` callers that pass its result) stays honest against a
+    /// fixed now.
+    pub(crate) fn with_keys_and_clock(
+        path: PathBuf,
+        keys: Arc<dyn KeySource>,
+        now: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
+    ) -> Self {
         let audio_dir = audio_dir_for(&path);
         Self {
             path,
             audio_dir,
+            keys,
             entries: Vec::new(),
             next_id: 1,
             loaded: false,
@@ -161,51 +209,152 @@ impl DictationStore {
         (self.now)()
     }
 
-    /// Reads the file lazily; a corrupt or unreadable file parks to the
-    /// `.corrupt` sidecar so the user can recover the text, and the store
-    /// continues empty. A healthy load runs the retention pass (#199):
-    /// expired audio files go, entries and text stay.
+    /// Reads the file lazily through the envelope; a corrupt or undecryptable
+    /// file parks to the `.corrupt` sidecar and the store continues empty;
+    /// a well-shaped encrypted file met without a key parks to `.locked`
+    /// (it restores on a later keyful run). A legacy plaintext file is
+    /// migrated in the same call: entries are kept and the store — plus
+    /// every plaintext WAV its entries reference — is rewritten encrypted
+    /// at once, so the plaintext never outlives the first load. A healthy
+    /// load runs the retention pass (#199): expired audio files go,
+    /// entries and text stay.
     fn ensure_loaded(&mut self) {
         if self.loaded {
             return;
         }
         self.loaded = true;
-        match fs::read(&self.path) {
-            Ok(bytes) => {
+        // a prior keychain outage parked the store as .locked: pick it
+        // back up before reading anything; a leftover temp sidecar (the
+        // store path with its `.tmp` suffix, a crash mid-save) never
+        // reads, so drop it — same posture as the storefile module
+        if !self.path.exists() {
+            let locked = parked_path(&self.path, "locked");
+            if locked.exists() {
+                let _ = fs::rename(&locked, &self.path);
+            }
+        }
+        let _ = fs::remove_file(tmp_path(&self.path));
+        let text = match fs::read_to_string(&self.path) {
+            Ok(text) if !text.trim().is_empty() => text,
+            Ok(_) => return, // an empty file is simply a fresh store
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                log::warn!("dictation store unreadable: {e}");
+                return;
+            }
+        };
+        // matched outside the read above: the load classification and any
+        // migration happen on the read text, then retention runs once
+        let mut migrated = false;
+        match crypt::open_envelope(self.keys.as_ref(), &text) {
+            OpenEnvelope::Plain(bytes) => {
                 let parsed: Option<(Vec<DictationEntry>, u64)> =
-                    serde_json::from_slice(&bytes).map_err(|_| ()).ok();
+                    serde_json::from_slice(&bytes).ok();
                 match parsed {
                     Some((entries, next_id)) => {
                         self.entries = entries;
                         self.next_id = next_id;
-                        // a reference whose file is gone (a manual delete,
-                        // a backup restore) is a ghost: drop it on load so
-                        // Re-transcribe-style consumers never click a dead
-                        // ref; the orphaned name then falls to the sweep
-                        let mut dropped = 0usize;
-                        for entry in &mut self.entries {
-                            if let Some(name) = &entry.audio
-                                && !self.audio_dir.join(name).exists()
-                            {
-                                entry.audio = None;
-                                dropped += 1;
-                            }
-                        }
-                        if dropped > 0 {
-                            log::warn!(
-                                "dictation store: dropped {dropped} dangling audio references"
-                            );
-                        }
-                        self.prune_audio(self.now_at());
                     }
                     None => {
                         log::warn!("dictation store corrupt or unparseable; parking to .corrupt");
                         park(&self.path);
+                        return;
                     }
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => log::warn!("dictation store unreadable: {e}"),
+            OpenEnvelope::Locked => {
+                let locked = parked_path(&self.path, "locked");
+                if let Err(e) = fs::rename(&self.path, &locked) {
+                    log::error!("dictation store lock parking failed: {e}");
+                }
+                return;
+            }
+            OpenEnvelope::Corrupt => {
+                log::warn!("dictation store undecryptable; parking to .corrupt");
+                park(&self.path);
+                return;
+            }
+            // legacy plaintext from a pre-encryption install: keep the
+            // entries and mark the store for the one-time encrypted
+            // rewrite (the parse failure parks, like the plaintext-JSON
+            // path always has)
+            OpenEnvelope::NotEnvelope => {
+                let parsed: Option<(Vec<DictationEntry>, u64)> = serde_json::from_str(&text).ok();
+                match parsed {
+                    Some((entries, next_id)) => {
+                        self.entries = entries;
+                        self.next_id = next_id;
+                        migrated = true;
+                    }
+                    None => {
+                        log::warn!("dictation store corrupt or unparseable; parking to .corrupt");
+                        park(&self.path);
+                        return;
+                    }
+                }
+            }
+        }
+        // a reference whose file is gone (a manual delete, a backup
+        // restore) is a ghost: drop it on load so Re-transcribe-style
+        // consumers never click a dead ref; the orphaned name then falls
+        // to the sweep
+        let mut dropped = 0usize;
+        for entry in &mut self.entries {
+            if let Some(name) = &entry.audio
+                && !self.audio_dir.join(name).exists()
+            {
+                entry.audio = None;
+                dropped += 1;
+            }
+        }
+        if dropped > 0 {
+            log::warn!("dictation store: dropped {dropped} dangling audio references");
+        }
+        if migrated {
+            // the plaintext WAVs referenced by the migrated entries go
+            // through the same wrap: their bytes are read as the legacy
+            // plain audio and rewritten as envelopes, then the store file
+            // itself is rewritten in one save. A keyless run parses the
+            // plaintext entries but skips both rewrites (save is a
+            // no-op): the file keeps its references until a keyful run
+            // migrates, while prune may still clear expired wavs — an
+            // expiry the next load would drop anyway.
+            self.migrate_plain_audio();
+            self.save();
+        }
+        self.prune_audio(self.now_at());
+    }
+
+    /// The migration-time wrap of a pre-encryption install's audio
+    /// (`saved_audio`'s lazy wrap keeps any file this pass misses from
+    /// ever serving plaintext bytes): an entry-ref file that does not
+    /// parse as one of our envelopes is read as the legacy plain WAV and
+    /// rewritten as an envelope.
+    fn migrate_plain_audio(&mut self) {
+        for entry in &mut self.entries {
+            let Some(name) = entry.audio.clone() else {
+                continue;
+            };
+            let path = self.audio_dir.join(&name);
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(_) => continue, // the ghost-ref pass above already handled it
+            };
+            // an artifact already in the envelope shape is a sealed wav
+            // (a partial migration): skip the wrap, never double-seal
+            let is_envelope = std::str::from_utf8(&bytes)
+                .ok()
+                .map(|t| crypt::open_envelope(self.keys.as_ref(), t))
+                .is_some_and(|o| !matches!(o, OpenEnvelope::NotEnvelope));
+            if is_envelope {
+                continue;
+            }
+            if let Some(envelope) = crypt::encrypt_bytes(self.keys.as_ref(), &bytes) {
+                let wrapped = write_audio_bytes(&self.audio_dir, &name, envelope.as_bytes());
+                if wrapped.is_err() {
+                    log::warn!("dictation audio migration rewrite failed for {name}");
+                }
+            }
         }
     }
 
@@ -228,10 +377,7 @@ impl DictationStore {
         };
         self.next_id += 1;
         if let Some(wav) = take.wav {
-            match self.write_audio(entry.id, entry.created_ms, &wav) {
-                Ok(name) => entry.audio = Some(name),
-                Err(e) => log::error!("dictation audio save failed: {e}"),
-            }
+            entry.audio = self.write_audio(entry.id, entry.created_ms, &wav);
         }
         self.entries.push(entry.clone());
         self.save();
@@ -240,21 +386,23 @@ impl DictationStore {
     }
 
     /// Writes the take's WAV into the audio dir under its own name,
-    /// atomic (temp + rename) like the store file so no half-written wav
-    /// ever sits under a committed entry's reference.
-    fn write_audio(&self, id: u64, created_ms: u64, wav: &[u8]) -> std::io::Result<String> {
+    /// encrypted (envelope JSON, `crypt::encrypt_bytes`) and atomic
+    /// (temp + rename) like the store file so no half-written wav ever
+    /// sits under a committed entry's reference — and no plaintext wav
+    /// ever lands at all. A key unavailable resolves to no reference:
+    /// encrypted or never written.
+    fn write_audio(&self, id: u64, created_ms: u64, wav: &[u8]) -> Option<String> {
         let name = format!("dictation-{id}-{created_ms}.wav");
-        let path = self.audio_dir.join(&name);
-        let tmp = self.audio_dir.join(format!("{name}.tmp"));
-        fs::create_dir_all(&self.audio_dir)?;
-        {
-            let mut file = fs::File::create(&tmp)?;
-            file.write_all(wav)?;
-            file.sync_all()?;
+        // persistence pause: no usable key means the in-memory take
+        // continues and nothing lands on disk (`?` returns None here)
+        let envelope = crypt::encrypt_bytes(self.keys.as_ref(), wav)?;
+        match write_audio_bytes(&self.audio_dir, &name, envelope.as_bytes()) {
+            Ok(()) => Some(name),
+            Err(e) => {
+                log::error!("dictation audio save failed: {e}");
+                None
+            }
         }
-        set_private_mode(&tmp)?;
-        fs::rename(&tmp, &path)?;
-        Ok(name)
     }
 
     /// The retention pass (#199): clears `entry.audio` and deletes the
@@ -453,10 +601,45 @@ impl DictationStore {
                 AudioRefusal::NoEntry(id)
             });
         };
-        match fs::read(self.audio_dir.join(&name)) {
-            Ok(bytes) => Ok(bytes),
+        let path = self.audio_dir.join(&name);
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
             Err(e) => {
+                // the file is really gone: the dead reference drops (and
+                // is persisted) so the next reader hears it
                 log::warn!("dictation audio read failed for {name}: {e}");
+                if let Some(entry) = self
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.audio.as_deref() == Some(name.as_str()))
+                {
+                    entry.audio = None;
+                    self.save();
+                }
+                return Err(AudioRefusal::FileGone(id));
+            }
+        };
+        // envelope-shaped bytes decrypt; legacy plaintext bytes (a
+        // pre-encryption install the migration pass misses) wrap in place
+        // and read back — the plaintext form never survives the read
+        let opened = std::str::from_utf8(&bytes)
+            .ok()
+            .map(|text| crypt::open_envelope(self.keys.as_ref(), text));
+        match opened {
+            Some(OpenEnvelope::Plain(wav)) => Ok(wav),
+            // the payload likely survived untouched: the audio reference
+            // stays, a keyful later read decrypts it — same posture as
+            // the store file's locked parking, never a ref drop
+            Some(OpenEnvelope::Locked) => Err(AudioRefusal::Locked(
+                id,
+                "keychain unavailable (locked away; reads back on a later run)".to_string(),
+            )),
+            // proven unreadable through any key: dead reference, dropped
+            // like the vanished-file case
+            Some(OpenEnvelope::Corrupt) => {
+                log::warn!(
+                    "dictation audio artifact for {name} is undecryptable; dropping its reference"
+                );
                 if let Some(entry) = self
                     .entries
                     .iter_mut()
@@ -467,6 +650,32 @@ impl DictationStore {
                 }
                 Err(AudioRefusal::FileGone(id))
             }
+            // not envelope-shaped (raw wav bytes, or non-utf8 raw bytes):
+            // the legacy plain audio — encrypt it at once, wrapped in
+            // place, and hand back the take's own bytes. A failed wrap
+            // keeps the reference (the plain bytes are still there and a
+            // later read retries); an unavailable key keeps it too, the
+            // same locked posture as an envelope.
+            _ => match crypt::encrypt_bytes(self.keys.as_ref(), &bytes) {
+                Some(wrapped) => {
+                    match write_audio_bytes(&self.audio_dir, &name, wrapped.as_bytes()) {
+                        Ok(()) => Ok(bytes),
+                        Err(e) => {
+                            log::warn!(
+                                "dictation audio wrap rewrite failed for {name}: {e}; the reference stays"
+                            );
+                            Err(AudioRefusal::Locked(
+                                id,
+                                format!("wrap rewrite failed: {e}"),
+                            ))
+                        }
+                    }
+                }
+                None => Err(AudioRefusal::Locked(
+                    id,
+                    "no usable key (plain audio wraps on a later run)".to_string(),
+                )),
+            },
         }
     }
 
@@ -498,6 +707,12 @@ impl DictationStore {
                 return;
             }
         };
+        // required encryption, shared with the clipboard store: no usable
+        // key means nothing is written — the store is encrypted or never
+        // written, and durability resumes on a later save
+        let Some(encrypted) = crypt::encrypt_bytes(self.keys.as_ref(), &body) else {
+            return;
+        };
         // the parent dir may not exist yet (first text-only take on a
         // fresh profile skips write_audio): create it before the temp
         // write or every save fails silently
@@ -508,7 +723,7 @@ impl DictationStore {
         let tmp = tmp_path(&self.path);
         let write = fs::File::create(&tmp)
             .and_then(|mut f| {
-                f.write_all(&body)?;
+                f.write_all(encrypted.as_bytes())?;
                 f.sync_all()
             })
             .and_then(|()| set_private_mode(&tmp))
@@ -518,6 +733,22 @@ impl DictationStore {
             log::error!("dictation store save failed: {e}");
         }
     }
+}
+
+/// One audio artifact's atomic write: envelope bytes in, temp + rename +
+/// `0600` out, so no half-written wav ever sits under a committed
+/// entry's reference.
+fn write_audio_bytes(audio_dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let path = audio_dir.join(name);
+    let tmp = audio_dir.join(format!("{name}.tmp"));
+    fs::create_dir_all(audio_dir)?;
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    set_private_mode(&tmp)?;
+    fs::rename(&tmp, &path)
 }
 
 fn tmp_path(path: &Path) -> PathBuf {
@@ -554,15 +785,22 @@ fn now_ms() -> u64 {
 
 /// Same-corrupt-sidecar posture as the storefile module's parking.
 fn park(path: &Path) {
-    let mut sidecar = path.to_path_buf();
-    let name = sidecar
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "dictations.json".into());
-    sidecar.set_file_name(format!("{name}.corrupt"));
-    if let Err(e) = fs::rename(path, &sidecar) {
+    if let Err(e) = fs::rename(path, parked_path(path, "corrupt")) {
         log::error!("dictation store park failed: {e}");
     }
+}
+
+/// The parked sibling of the store file: `dictations.json` keeps its full
+/// name and gains a suffix (`dictations.json.corrupt`,
+/// `dictations.json.locked`).
+fn parked_path(path: &Path, suffix: &str) -> PathBuf {
+    let name = path.file_name().map_or_else(
+        || "dictations.json".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let mut parked = path.to_path_buf();
+    parked.set_file_name(format!("{name}.{suffix}"));
+    parked
 }
 
 #[cfg(unix)]
@@ -585,7 +823,7 @@ mod tests {
     use crate::dictation::wav::encode_wav_pcm16;
 
     fn store(dir: &Path) -> DictationStore {
-        DictationStore::new(dir.join("dictations.json"))
+        DictationStore::for_tests(dir.join("dictations.json"))
     }
 
     fn fresh() -> (tempfile::TempDir, DictationStore) {
@@ -643,10 +881,10 @@ mod tests {
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("dictations.json");
             {
-                let mut s = DictationStore::new(path.clone());
+                let mut s = DictationStore::for_tests(path.clone());
                 s.record_take(take(&format!("take-{round}"), 42));
             }
-            let mut again = DictationStore::new(path);
+            let mut again = DictationStore::for_tests(path);
             let last = again.last().expect("slot after reopen");
             assert_eq!(last.text, format!("take-{round}"));
             assert_eq!(last.created_ms, 42);
@@ -658,13 +896,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("dictations.json");
         fs::write(&path, b"{not json").expect("seed corrupt file");
-        let mut s = DictationStore::new(path.clone());
+        let mut s = DictationStore::for_tests(path.clone());
         assert!(s.last().is_none());
         assert!(!path.exists(), "corrupt file parked out of the way");
         assert!(dir.path().join("dictations.json.corrupt").exists());
         // and a later record rewrites a healthy file over the empty start
         s.record_take(take("after", 1));
-        let mut reopen = DictationStore::new(path);
+        let mut reopen = DictationStore::for_tests(path);
         assert_eq!(reopen.last().expect("slot").text, "after");
     }
 
@@ -675,7 +913,7 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("dictations.json");
-            let mut s = DictationStore::new(path.clone());
+            let mut s = DictationStore::for_tests(path.clone());
             s.record_take(take("private", 1));
             let mode = fs::metadata(&path).expect("meta").permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "store file must be 0600");
@@ -690,7 +928,7 @@ mod tests {
     fn tmp_sidecar_is_cleaned_after_save() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("dictations.json");
-        let mut s = DictationStore::new(path.clone());
+        let mut s = DictationStore::for_tests(path.clone());
         s.record_take(take("clean", 1));
         assert!(path.exists());
         assert!(!dir.path().join("dictations.json.tmp").exists());
@@ -711,7 +949,18 @@ mod tests {
         let audio_dir = dir.path().join("dictations.json.audio");
         let path = audio_dir.join(entry.audio.as_deref().expect("audio name"));
         assert!(path.exists(), "the wav lives in the audio dir: {path:?}");
-        assert_eq!(fs::read(&path).expect("read"), wav_bytes());
+        let on_disk = fs::read(&path).expect("read");
+        assert!(
+            std::str::from_utf8(&on_disk)
+                .map(|t| t.contains(r#""enc":"aes-256-gcm""#))
+                .unwrap_or(false),
+            "the audio artifact is an envelope, never plaintext wav"
+        );
+        assert_eq!(
+            s.saved_audio(entry.id).expect("audio bytes"),
+            wav_bytes(),
+            "the store decrypts its own envelope"
+        );
     }
 
     #[test]
@@ -720,7 +969,7 @@ mod tests {
         let path = dir.path().join("dictations.json");
         let (mut name, expected) = (String::new(), wav_bytes());
         {
-            let mut s = DictationStore::new(path.clone());
+            let mut s = DictationStore::for_tests(path.clone());
             if let Some(entry) = s.record_take(TakeRecord {
                 wav: Some(expected.clone()),
                 ..take("audio across reopen", now_ms())
@@ -728,12 +977,13 @@ mod tests {
                 name = entry.audio.expect("audio name");
             }
         }
-        let mut again = DictationStore::new(path);
+        let mut again = DictationStore::for_tests(path);
         let head = again.last().expect("slot");
         assert_eq!(head.audio.as_deref(), Some(name.as_str()));
         assert_eq!(
-            fs::read(dir.path().join("dictations.json.audio").join(&name)).unwrap(),
-            expected
+            again.saved_audio(head.id).expect("decrypted wav"),
+            expected,
+            "the envelope decrypts back to the take's own wav"
         );
     }
 
@@ -808,14 +1058,14 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("dictations.json");
         {
-            let mut s = DictationStore::new(path.clone());
+            let mut s = DictationStore::for_tests(path.clone());
             s.record_take(TakeRecord {
                 discarded: true,
                 note: Some("cancelled".into()),
                 ..take("", 5)
             });
         }
-        let mut again = DictationStore::new(path);
+        let mut again = DictationStore::for_tests(path);
         let head = again
             .history()
             .into_iter()
@@ -827,7 +1077,7 @@ mod tests {
         // the resend slot skips discards entirely
         assert!(again.last().is_none());
         // and an ordinary take reads through the same format with no flags
-        let mut fresh_store = DictationStore::new(dir.path().join("dictations.json"));
+        let mut fresh_store = DictationStore::for_tests(dir.path().join("dictations.json"));
         fresh_store.record_take(take("plain", 10));
         if let Some(plain) = fresh_store.history().last() {
             assert!(!plain.discarded);
@@ -913,8 +1163,11 @@ mod tests {
         let cell = std::sync::Arc::new(AtomicU64::new(at));
         let read = cell.clone();
         (
-            DictationStore::with_now(
+            DictationStore::with_keys_and_clock(
                 dir.join("dictations.json"),
+                std::sync::Arc::new(FakeKey::with(FakeKey::derived_from(
+                    dir.join("dictations.json").to_string_lossy().as_ref(),
+                ))),
                 std::sync::Arc::new(move || read.load(Ordering::Relaxed)),
             ),
             cell,
@@ -949,7 +1202,7 @@ mod tests {
         assert!(audio_path.exists());
         // a fresh instance loads, prunes expired audio by age, and keeps
         // the entry itself
-        let mut again = DictationStore::new(path);
+        let mut again = DictationStore::for_tests(path);
         let entries = again.history();
         assert_eq!(entries.len(), 1);
         assert!(entries[0].audio.is_none());
@@ -968,7 +1221,7 @@ mod tests {
         let orphan = audio_dir.join("dictation-99-1.wav");
         fs::write(&orphan, wav_bytes()).unwrap();
         set_orphan_mtime(&orphan, now_ms().saturating_sub(RETENTION + 10_000));
-        let mut s = DictationStore::new(path);
+        let mut s = DictationStore::for_tests(path);
         let pruned = s.prune_audio(now_ms());
         assert_eq!(pruned, 1);
         assert!(!orphan.exists());
@@ -980,7 +1233,7 @@ mod tests {
         let path = dir.path().join("dictations.json");
         let audio_dir = dir.path().join("dictations.json.audio");
         {
-            let mut s = DictationStore::new(path.clone());
+            let mut s = DictationStore::for_tests(path.clone());
             s.record_take(TakeRecord {
                 wav: Some(wav_bytes()),
                 ..take("referenced", now_ms())
@@ -988,7 +1241,7 @@ mod tests {
         }
         // no sweep touch: only .wav names unreferenced go; the store's own
         // committed file survives even when freshly written
-        let mut s = DictationStore::new(path);
+        let mut s = DictationStore::for_tests(path);
         let pruned = s.prune_audio(now_ms());
         assert_eq!(pruned, 0);
         assert!(std::fs::read_dir(&audio_dir).unwrap().next().is_some());
@@ -1004,7 +1257,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("dictations.json");
         {
-            let mut s = DictationStore::new(path.clone());
+            let mut s = DictationStore::for_tests(path.clone());
             s.record_take(TakeRecord {
                 wav: Some(wav_bytes()),
                 ..take("committed", now_ms())
@@ -1014,7 +1267,7 @@ mod tests {
         let audio_dir = dir.path().join("dictations.json.audio");
         let fresh = audio_dir.join("dictation-77-2.wav");
         fs::write(&fresh, wav_bytes()).unwrap();
-        let mut s = DictationStore::new(path);
+        let mut s = DictationStore::for_tests(path);
         assert_eq!(s.prune_audio(now_ms()), 0, "young orphan stays");
         assert!(fresh.exists(), "nothing mid-record was destroyed");
         assert!(s.history().iter().any(|e| e.audio.is_some()));
@@ -1027,7 +1280,7 @@ mod tests {
         // ordering guarantees this; the test pins the observable outcome)
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("dictations.json");
-        let mut s = DictationStore::new(path);
+        let mut s = DictationStore::for_tests(path);
         s.record_take(TakeRecord {
             wav: Some(wav_bytes()),
             ..take("a", now_ms().saturating_sub(1_000))
@@ -1061,7 +1314,7 @@ mod tests {
         let sidecar = audio_dir.join("dictation-5-6.wav.tmp");
         fs::write(&sidecar, wav_bytes()).unwrap();
         set_orphan_mtime(&sidecar, now_ms().saturating_sub(RETENTION + 10_000));
-        let mut s = DictationStore::new(dir.path().join("dictations.json"));
+        let mut s = DictationStore::for_tests(dir.path().join("dictations.json"));
         assert_eq!(s.prune_audio(now_ms()), 1);
         assert!(!sidecar.exists());
     }
@@ -1073,7 +1326,7 @@ mod tests {
         fs::create_dir_all(&audio_dir).unwrap();
         let sidecar = audio_dir.join("dictation-6-7.wav.tmp");
         fs::write(&sidecar, wav_bytes()).unwrap();
-        let mut s = DictationStore::new(dir.path().join("dictations.json"));
+        let mut s = DictationStore::for_tests(dir.path().join("dictations.json"));
         assert_eq!(s.prune_audio(now_ms()), 0, "a live write's sidecar stays");
         assert!(sidecar.exists());
     }
@@ -1098,7 +1351,7 @@ mod tests {
         assert!(entries[0].audio.is_none(), "the ghost ref is dropped");
         assert_eq!(entries[0].text, "lost audio take");
         // and the cleared ref is persisted, not recomputed on every load
-        let mut again = DictationStore::new(dir.path().join("dictations.json"));
+        let mut again = DictationStore::for_tests(dir.path().join("dictations.json"));
         assert!(again.history()[0].audio.is_none());
     }
 
@@ -1111,13 +1364,279 @@ mod tests {
                 ..take("kept audio", now_ms())
             })
             .expect("stored");
-        let mut again = DictationStore::new(dir.path().join("dictations.json"));
+        let mut again = DictationStore::for_tests(dir.path().join("dictations.json"));
         let head = again.last().expect("slot");
         assert_eq!(
             head.audio.as_deref(),
             entry.audio.as_deref(),
             "real refs stay"
         );
+    }
+
+    // ——— encryption (shared crypt envelope, #enc-dictation) ———
+
+    #[test]
+    fn encrypted_store_saves_and_loads_with_the_plaintext_never_on_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dictations.json");
+        let (mut s, audio) = (store(dir.path()), wav_bytes());
+        s.record_take(TakeRecord {
+            wav: Some(audio.clone()),
+            raw: Some("secret raw variant".into()),
+            ..take("secret whisper", now_ms())
+        });
+        s.record_take(take("secret text", 2));
+        let on_disk = fs::read_to_string(&path).unwrap();
+        assert!(
+            on_disk.contains(r#""enc":"aes-256-gcm""#),
+            "envelope on disk"
+        );
+        for secret in ["secret whisper", "secret raw variant", "secret text"] {
+            assert!(
+                !on_disk.contains(secret),
+                "plaintext leaked to disk: {secret}"
+            );
+        }
+        // the audio dir's artifact is an envelope too (checked per-file in
+        // the_take_wav_is_saved_and_referenced; here the store file only)
+        let mut reopen = DictationStore::for_tests(path);
+        let entries = reopen.history();
+        assert_eq!(entries[0].text, "secret whisper");
+        assert_eq!(entries[0].raw.as_deref(), Some("secret raw variant"));
+        assert_eq!(
+            reopen.saved_audio(entries[0].id).expect("audio"),
+            audio,
+            "the wav decrypts to its own bytes"
+        );
+        assert_eq!(entries[1].text, "secret text");
+    }
+
+    #[test]
+    fn legacy_plaintext_store_migrates_to_an_envelope_on_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dictations.json");
+        let created = now_ms().saturating_sub(1_000);
+        let audio_dir = dir.path().join("dictations.json.audio");
+        fs::create_dir_all(&audio_dir).unwrap();
+        fs::write(audio_dir.join("dictation-1-1.wav"), wav_bytes()).unwrap();
+        fs::write(
+            &path,
+            format!(
+                r#"[[{{"id":1,"created_ms":{created},"text":"old plain take","audio":"dictation-1-1.wav"}}],2]"#
+            ),
+        )
+        .unwrap();
+        let mut s = store(dir.path());
+        let entries = s.history();
+        assert_eq!(entries[0].text, "old plain take");
+        // the plaintext store file is gone: the envelope took its place
+        let on_disk = fs::read_to_string(&path).unwrap();
+        assert!(on_disk.contains(r#""enc":"aes-256-gcm""#));
+        assert!(!on_disk.contains("old plain take"));
+        // the plaintext wav is wrapped in place, and reads back
+        let artifact = fs::read_to_string(audio_dir.join("dictation-1-1.wav")).unwrap();
+        assert!(artifact.contains(r#""enc":"aes-256-gcm""#));
+        assert_eq!(s.saved_audio(entries[0].id).unwrap(), wav_bytes());
+    }
+
+    #[test]
+    fn legacy_plain_audio_wraps_lazily_when_the_migration_pass_misses_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dictations.json");
+        let mut s = store(dir.path());
+        let entry = s
+            .record_take(TakeRecord {
+                wav: Some(wav_bytes()),
+                ..take("audio across the wrap", now_ms())
+            })
+            .expect("stored");
+        let artifact_name = entry.audio.expect("audio name");
+        let artifact = dir
+            .path()
+            .join("dictations.json.audio")
+            .join(&artifact_name);
+        // simulate a file the migration pass missed: the plaintext bytes
+        // replaced the envelope (an external copy, an interrupted write)
+        fs::write(&artifact, wav_bytes()).unwrap();
+        let mut again = DictationStore::for_tests(path);
+        assert_eq!(
+            again.saved_audio(entry.id).expect("wrapped readback"),
+            wav_bytes(),
+            "the plain legacy bytes read back as the take's audio"
+        );
+        assert!(
+            fs::read_to_string(&artifact)
+                .unwrap()
+                .contains(r#""enc":"aes-256-gcm""#),
+            "the lazy wrap replaced the plaintext artifact"
+        );
+    }
+
+    #[test]
+    fn a_keyless_store_persists_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dictations.json");
+        let mut s = DictationStore::with_keys(path.clone(), std::sync::Arc::new(FakeKey::gone()));
+        s.record_take(TakeRecord {
+            wav: Some(wav_bytes()),
+            ..take("guarded", now_ms())
+        });
+        assert!(!path.exists(), "no store written without a key");
+        let audio_dir = dir.path().join("dictations.json.audio");
+        let wavs = fs::read_dir(&audio_dir)
+            .map(|names| names.flatten().count())
+            .unwrap_or(0);
+        assert_eq!(wavs, 0, "no plaintext wav lands without a key");
+        assert_eq!(s.last().expect("in-memory head").text, "guarded");
+    }
+
+    #[test]
+    fn a_locked_encrypted_store_parks_and_restores() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dictations.json");
+        let mut s = DictationStore::with_keys(
+            path.clone(),
+            std::sync::Arc::new(FakeKey::with(FakeKey::derived_from("locked-test"))),
+        );
+        s.record_take(take("precious take", 1));
+        // keyless load: the file parks to .locked, the store starts empty
+        let mut gone =
+            DictationStore::with_keys(path.clone(), std::sync::Arc::new(FakeKey::gone()));
+        assert!(gone.last().is_none());
+        assert!(!path.exists(), "live file parked");
+        assert!(dir.path().join("dictations.json.locked").exists());
+        // key back: the parked file restores
+        let mut back = DictationStore::with_keys(
+            path.clone(),
+            std::sync::Arc::new(FakeKey::with(FakeKey::derived_from("locked-test"))),
+        );
+        assert_eq!(back.last().expect("restored slot").text, "precious take");
+        assert!(!dir.path().join("dictations.json.locked").exists());
+    }
+
+    #[test]
+    fn a_crashed_store_sidecar_is_dropped_on_load() {
+        // a crash mid-save leaves the .tmp sidecar behind; the next load
+        // drops it before reading anything (storefile parity)
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::write(dir.path().join("dictations.json.tmp"), b"stale").unwrap();
+        let _ = store(dir.path()).last();
+        assert!(!dir.path().join("dictations.json.tmp").exists());
+    }
+
+    #[test]
+    fn an_undecryptable_store_parks_corrupt() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dictations.json");
+        fs::write(&path, r#"{"v":1,"enc":"aes-256-gcm","data":"AAAA"}"#).unwrap();
+        let mut s = store(dir.path());
+        assert!(s.last().is_none());
+        assert!(!path.exists(), "undecryptable file parked");
+        assert!(dir.path().join("dictations.json.corrupt").exists());
+    }
+
+    #[test]
+    fn a_locked_audio_envelope_keeps_the_reference() {
+        // R1's posture: an audio artifact whose key is away refuses as
+        // Locked and keeps its entry's audio slot — the payload reads
+        // back on a keyful run, the same parking semantics as the store
+        // file (the store file here stays legacy plaintext, so the load
+        // itself succeeds; only the artifact is sealed)
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dictations.json");
+        let artifact_dir = dir.path().join("dictations.json.audio");
+        fs::create_dir_all(&artifact_dir).unwrap();
+        let wrapped_name = "dictation-9-9.wav";
+        let sealed_wav = crypt::encrypt_bytes(
+            &FakeKey::with(FakeKey::derived_from("sealed-wav")),
+            &wav_bytes(),
+        )
+        .expect("sealed wav");
+        fs::write(artifact_dir.join(wrapped_name), sealed_wav.as_bytes()).unwrap();
+        let created = now_ms().saturating_sub(1_000);
+        fs::write(
+            &path,
+            format!(
+                r#"[[{{"id":1,"created_ms":{created},"text":"plain store, sealed audio","audio":"{wrapped_name}"}}],2]"#
+            ),
+        )
+        .unwrap();
+        let mut s = DictationStore::with_keys(path, std::sync::Arc::new(FakeKey::gone()));
+        assert!(
+            matches!(s.saved_audio(1), Err(AudioRefusal::Locked(..))),
+            "a sealed artifact behind a missing key refuses as Locked"
+        );
+        assert!(
+            s.history()[0].audio.as_deref() == Some(wrapped_name),
+            "the reference was never dropped"
+        );
+        // and the keyful read decrypts the untouched envelope
+        let mut back = DictationStore::with_keys(
+            dir.path().join("dictations.json"),
+            std::sync::Arc::new(FakeKey::with(FakeKey::derived_from("sealed-wav"))),
+        );
+        assert_eq!(back.saved_audio(1).unwrap(), wav_bytes());
+    }
+
+    #[test]
+    fn a_failed_audio_wrap_keeps_the_reference() {
+        // R2's posture: a transient wrap-failure (an unwritable audio dir)
+        // refuses the read without erasing the entry's audio slot — the
+        // plain bytes are untouched on disk and a later read retries
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut s = store(dir.path());
+        let entry = s
+            .record_take(TakeRecord {
+                wav: Some(wav_bytes()),
+                ..take("wrap me", now_ms())
+            })
+            .expect("stored");
+        let artifact = dir
+            .path()
+            .join("dictations.json.audio")
+            .join(entry.audio.as_deref().expect("audio name"));
+        // the envelope is stripped back to plain bytes: as if the
+        // migration pass missed this file
+        fs::write(&artifact, wav_bytes()).unwrap();
+        // and the dir refuses writes: the wrap's temp file cannot land
+        let audio_dir = dir.path().join("dictations.json.audio");
+        fs::set_permissions(&audio_dir, fs::Permissions::from_mode(0o500)).unwrap();
+        let refused = match s.saved_audio(entry.id) {
+            Err(AudioRefusal::Locked(..)) => true,
+            other => {
+                fs::set_permissions(&audio_dir, fs::Permissions::from_mode(0o700)).unwrap();
+                panic!("expected Locked, got {other:?}")
+            }
+        };
+        fs::set_permissions(&audio_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(refused);
+        assert_eq!(
+            s.history()[0].audio.as_deref(),
+            entry.audio.as_deref(),
+            "the reference was never dropped"
+        );
+        // a retry after the dir is writable wraps and reads
+        assert_eq!(s.saved_audio(entry.id).unwrap(), wav_bytes());
+    }
+
+    #[test]
+    fn a_wrong_key_store_parks_corrupt_not_crash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("dictations.json");
+        {
+            let mut s = DictationStore::with_keys(
+                path.clone(),
+                std::sync::Arc::new(FakeKey::with(FakeKey::derived_from("key-a"))),
+            );
+            s.record_take(take("from another key", 1));
+        }
+        let mut wrong = DictationStore::with_keys(
+            path.clone(),
+            std::sync::Arc::new(FakeKey::with(FakeKey::derived_from("key-b"))),
+        );
+        assert!(wrong.last().is_none());
+        assert!(dir.path().join("dictations.json.corrupt").exists());
     }
 
     // ——— the panel's mutations (#200) ———
@@ -1146,7 +1665,7 @@ mod tests {
         assert_eq!(rows[0].id, kept.id, "the untouched take stays");
         // the removal is persisted, not just in-memory
         assert_eq!(
-            DictationStore::new(dir.path().join("dictations.json"))
+            DictationStore::for_tests(dir.path().join("dictations.json"))
                 .history()
                 .len(),
             1
@@ -1189,7 +1708,7 @@ mod tests {
         );
         // the drain is persisted
         assert!(
-            DictationStore::new(dir.path().join("dictations.json"))
+            DictationStore::for_tests(dir.path().join("dictations.json"))
                 .history()
                 .is_empty()
         );
@@ -1226,7 +1745,7 @@ mod tests {
         assert_eq!(updated.audio, entry.audio, "the audio reference stays");
         assert_eq!(updated.text, "after polish");
         assert_eq!(updated.chain.as_deref(), Some("pipeline:redone"));
-        let reopened = DictationStore::new(dir.path().join("dictations.json"))
+        let reopened = DictationStore::for_tests(dir.path().join("dictations.json"))
             .last()
             .expect("slot");
         assert_eq!(reopened.text, "after polish", "the rewording is persisted");
@@ -1305,7 +1824,7 @@ mod tests {
             "the dead ref is dropped at the refusal"
         );
         assert!(
-            DictationStore::new(dir.path().join("dictations.json")).history()[0]
+            DictationStore::for_tests(dir.path().join("dictations.json")).history()[0]
                 .audio
                 .is_none(),
             "the cleared dead ref is persisted"

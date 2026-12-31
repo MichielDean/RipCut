@@ -17,6 +17,7 @@ mod acl_guard;
 mod axpanel;
 mod capture;
 mod clippings;
+mod crypt;
 mod diag;
 pub mod dictation;
 mod imagestore;

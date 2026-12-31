@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import dns from 'node:process';
 import { pollUntil } from '../lib/poll.mjs';
+import { decodeStoreText } from '../../store_read.js';
 import { startDictationServer } from '../lib/dictation-server.mjs';
 
 const verdict = (ok) => (ok ? 'pass' : 'fail');
@@ -235,7 +236,10 @@ export async function runWayland(ctx) {
       : `the transcript never reached the target ('${os.readTarget().slice(-80)}'); ${mechanism}`);
     const slotOk = await pollUntil(() => {
       try {
-        const [entries] = JSON.parse(fs.readFileSync(os.dictationsPath(), 'utf8'));
+        const [entries] = decodeStoreText(
+          fs.readFileSync(os.dictationsPath(), 'utf8'),
+          'dictations store',
+        );
         const head = entries[entries.length - 1] ?? null;
         return head && head.text?.trim() === TRANSCRIPT;
       } catch {
