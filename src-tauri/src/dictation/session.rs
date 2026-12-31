@@ -88,37 +88,52 @@ pub fn release(app: &AppHandle<Wry>) {
         }
         let token = state.live_token();
         paint(&handle, token, TakeStage::Stopping, None);
-        match crate::dictation::release_take_and_deliver(&handle, &state).await {
-            Ok(crate::dictation::TakeOutcome::Delivered(_)) => {
-                paint(&handle, token, TakeStage::Delivered, None);
-            }
-            Ok(crate::dictation::TakeOutcome::Discarded {
-                reason,
-                capture_failure,
-            }) => {
-                // a broken capture route (stream error) is an error the
-                // user must see — especially when the default device is
-                // the route that broke; a silent take stays the quiet
-                // discard it is
-                if capture_failure {
-                    log::error!("dictation capture failed: {reason}");
-                    paint(&handle, token, TakeStage::Error, Some(&reason));
-                } else {
-                    log::info!("dictation take discarded ({reason})");
-                    paint(&handle, token, TakeStage::Discarded, None);
-                }
-            }
-            Err(e) => {
-                log::error!("dictation stop/transcribe failed: {e}");
-                let stage = if crate::dictation::transport::server_unavailable(&e) {
-                    TakeStage::Unavailable
-                } else {
-                    TakeStage::Error
-                };
-                paint(&handle, token, stage, Some(&e));
+        let outcome = crate::dictation::release_take_and_deliver(&handle, &state).await;
+        let _ = report_outcome(&handle, token, outcome).await;
+    });
+}
+
+/// The outcome → terminal-stage leg both stop paths share (the hotkey
+/// release and the 5-minute auto-stop): the take's result paints across
+/// the same seam, token-tagged, and an error maps to its own stage.
+/// Returned to the caller so `auto_stop`'s command surface keeps its
+/// `Result<(), String>` read.
+pub async fn report_outcome(
+    app: &AppHandle<Wry>,
+    token: Option<u64>,
+    outcome: Result<crate::dictation::TakeOutcome, String>,
+) -> Result<(), String> {
+    match outcome {
+        Ok(crate::dictation::TakeOutcome::Delivered(_)) => {
+            paint(app, token, TakeStage::Delivered, None);
+        }
+        Ok(crate::dictation::TakeOutcome::Discarded {
+            reason,
+            capture_failure,
+        }) => {
+            // a broken capture route (stream error) is an error the
+            // user must see — especially when the default device is
+            // the route that broke; a silent take stays the quiet
+            // discard it is
+            if capture_failure {
+                log::error!("dictation capture failed: {reason}");
+                paint(app, token, TakeStage::Error, Some(&reason));
+            } else {
+                log::info!("dictation take discarded ({reason})");
+                paint(app, token, TakeStage::Discarded, None);
             }
         }
-    });
+        Err(e) => {
+            log::error!("dictation stop/transcribe failed: {e}");
+            let stage = if crate::dictation::transport::server_unavailable(&e) {
+                TakeStage::Unavailable
+            } else {
+                TakeStage::Error
+            };
+            paint(app, token, stage, Some(&e));
+        }
+    }
+    Ok(())
 }
 
 /// The cancel execution: the discard gesture the pill's ✕ and the hotkey
