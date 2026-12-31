@@ -44,7 +44,7 @@ verified them live 9/9 — see #197 comment 8061988029):
 | pill-dismiss | the pill window unmapped on the stage timer |
 | pill-cancel-x | `stage=cancelled` receipt through `dictate_cancel` |
 | pill-click-stop | `stage=stopping` receipt through `dictate_pill_stop` (the hotkey's release path) |
-| pill-drag-persist | the pill window's rect moves and `pill-geometry.json` is written |
+| pill-drag | the pill window's rect moves for the take; no geometry file is written |
 
 Dictation dev-wav beats (`scripts/e2e/dictation-beats.mjs`) run right
 after the pill beats on all three OSes — they replace the two dedicated

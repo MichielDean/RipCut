@@ -42,10 +42,8 @@ let webviewLabel = "main";
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
   getCurrentWebviewWindow: () => ({
     label: webviewLabel,
-    // the pill's drag path needs these; the settled position is what the
-    // remember_position contract test asserts against
+    // the pill's drag path calls startDragging only
     startDragging: () => Promise.resolve(),
-    outerPosition: () => Promise.resolve({ x: 100, y: 200 }),
   }),
 }));
 

@@ -13,7 +13,6 @@
 //! (a pill that traps clicks is worse than one that never blocks) and the
 //! on-pill stop remains the dependable cancel (decision #185).
 
-use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,15 +25,18 @@ pub const PILL_LABEL: &str = "pill";
 /// position recompute that has mis-anchored the pill across monitors).
 /// The pill body is rendered inset by PADDING_PX so the frame
 /// edges stay click-through; the frontend draws with the same constant.
-pub const PILL_FULL_WIDTH: f64 = 320.0;
-pub const PILL_HEIGHT: f64 = 72.0;
+pub const PILL_FULL_WIDTH: f64 = 208.0;
+pub const PILL_HEIGHT: f64 = 64.0;
 /// The default pill_placement value, shared by settings defaults, the
 /// validation fallback, and the settings-state fallback so the copies
 /// cannot drift.
 pub const PILL_PLACEMENT_DEFAULT: &str = "bottom-center";
-/// Interactive-body inset from the window frame, logical pixels. Keep both
-/// sides (Rust + `src/Pill.tsx`) on this one value.
-pub const PADDING_PX: i32 = 12;
+/// Interactive-body inset from the window frame, logical pixels. Keep
+/// both (Rust + `src/Pill.tsx`) on this one value: on macOS the body is
+/// invisible padding around the drawn pill; on Windows/Linux (opaque
+/// windows) it is the visible square ring, so it stays lean (6px) and
+/// Windows asks DWM for rounded corners over it.
+pub const PADDING_PX: i32 = 6;
 
 /// How often the click-through poll re-evaluates the cursor: fast enough
 /// that a hover on the pill feels instant. The pill lives only during
@@ -50,16 +52,6 @@ const DISMISS_ERROR: Duration = Duration::from_millis(4000);
 /// retry/backoff ran, and this is the cooldown the user sees (#187).
 const DISMISS_UNAVAILABLE: Duration = Duration::from_millis(8000);
 const DISMISS_DISCARDED: Duration = Duration::from_millis(250);
-
-/// Persisted drag destination: the monitor name it landed on plus the
-/// absolute physical position. Restored whenever the pill appears on that
-/// monitor (launches included).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PillPosition {
-    pub monitor: String,
-    pub x: i32,
-    pub y: i32,
-}
 
 /// Monitor-independent screen geometry for the unit tests: one monitor's
 /// frame in physical pixels plus its name.
@@ -85,8 +77,8 @@ fn monitor_for(monitors: &[MonitorRect], cx: i32, cy: i32) -> Option<usize> {
 
 /// The pill's configurable spots (pill_placement): bottom-center is the
 /// default — the take's HUD sits where the eyes already are; the middle
-/// and corners are the classic HUD docks. A remembered drag position
-/// overrides all five until the pill comes back somewhere else.
+/// and corners are the classic HUD docks. Dragging only moves the pill
+/// for the current take; every take anchors at the placement.
 fn anchor_center(m: &MonitorRect, pill_w: i32, pill_h: i32) -> (i32, i32) {
     (m.x + (m.width - pill_w) / 2, m.y + (m.height - pill_h) / 2)
 }
@@ -117,48 +109,6 @@ fn anchor_for(placement: &str, m: &MonitorRect, pill_w: i32, pill_h: i32) -> (i3
         "bottom-left" => anchor_bottom_left(m, pill_w, pill_h),
         "bottom-right" => anchor_bottom_right(m, pill_w, pill_h),
         _ => anchor_bottom_center(m, pill_w, pill_h),
-    }
-}
-
-/// Clamp a point so the pill stays fully on the monitor.
-fn clamp_into(x: i32, y: i32, pill_w: i32, pill_h: i32, m: &MonitorRect) -> (i32, i32) {
-    (
-        (x).clamp(m.x, m.x + m.width - pill_w),
-        (y).clamp(m.y, m.y + m.height - pill_h),
-    )
-}
-
-pub fn position_path(app: &AppHandle<Wry>) -> Option<std::path::PathBuf> {
-    app.path()
-        .app_data_dir()
-        .ok()
-        .map(|dir| dir.join("pill-geometry.json"))
-}
-
-fn load_position(app: &AppHandle<Wry>) -> Option<PillPosition> {
-    let path = position_path(app)?;
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|body| serde_json::from_str(&body).ok())
-}
-
-fn save_position(app: &AppHandle<Wry>, position: &PillPosition) {
-    let path = match position_path(app) {
-        Some(path) => path,
-        None => return,
-    };
-    if let Some(dir) = path.parent().map(|d| d.to_path_buf())
-        && let Err(e) = std::fs::create_dir_all(dir)
-    {
-        log::warn!("pill geometry dir create failed: {e}");
-    }
-    match serde_json::to_string(position) {
-        Ok(body) => {
-            if let Err(e) = std::fs::write(path, body) {
-                log::warn!("pill geometry persist failed: {e}");
-            }
-        }
-        Err(e) => log::error!("pill position serialize failed: {e}"),
     }
 }
 
@@ -209,6 +159,42 @@ pub fn create(app: &AppHandle<Wry>) {
     if let Err(e) = window.hide() {
         log::error!("pill initial hide failed: {e}");
     }
+    // Windows-only rounding: DWM draws the corner preference over the
+    // opaque window's square corners, so the pill reads as its capsule.
+    // tauri's HWND comes from its own windows-crate version, so the
+    // pointer crosses to ours by construction.
+    #[cfg(target_os = "windows")]
+    if let Ok(raw) = window.hwnd() {
+        if let Err(e) = unsafe {
+            windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+                windows::Win32::Foundation::HWND(raw.0 as *mut core::ffi::c_void),
+                windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE,
+                &windows::Win32::Graphics::Dwm::DWMWCP_ROUND as *const _
+                    as *const core::ffi::c_void,
+                core::mem::size_of::<windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE>()
+                    as u32,
+            )
+        } {
+            log::warn!("pill dwm corner preference failed: {e}");
+        }
+    }
+    // The removed drag memory leaves stale geometry files on every
+    // install that ever dragged the pill: sweep it once here — idempotent,
+    // cheap, and gone for good after this build runs once.
+    let stale = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .map(|dir| dir.join("pill-geometry.json"));
+    if let Some(stale) = stale {
+        match std::fs::remove_file(&stale) {
+            Ok(()) => log::info!("stale pill geometry removed: {}", stale.display()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                log::warn!("stale pill geometry sweep failed: {e}")
+            }
+            Err(_) => {}
+        }
+    }
     // Click-through starts in the poll below — and only while the window
     // is mapped. Calling set_ignore_cursor_events on an unrealized
     // (hidden) window panics tao's event loop (an input-shape request on
@@ -217,10 +203,10 @@ pub fn create(app: &AppHandle<Wry>) {
     spawn_click_through_poll(app.clone());
 }
 
-/// Places the pill for a take and shows it: the remembered position when
-/// the cursor's monitor is where it was last dragged, otherwise the
-/// monitor's center anchor (user stories 7/8: remembered start
-/// position, cursor's monitor).
+/// Places the pill for a take and shows it, anchored at the placement
+/// setting on the cursor's monitor. Dragging moves the pill for the
+/// running take only; every take anchors fresh (user stories 7/8:
+/// cursor's monitor).
 pub fn show_for_take(app: &AppHandle<Wry>) {
     let Some(window) = app.get_webview_window(PILL_LABEL) else {
         crate::diag::app_log(app, "pill: no pill window handle at take start");
@@ -272,22 +258,14 @@ pub fn show_for_take(app: &AppHandle<Wry>) {
         .collect();
     let target = monitor_for(&monitors, cx, cy).and_then(|idx| monitors.get(idx).cloned());
     let placement = target.map(|monitor| {
-        let restored = load_position(app);
-        match restored {
-            // restore only against named monitors: a name-less record or a
-            // name-less real monitor can match the wrong screen
-            Some(position) if !position.monitor.is_empty() && position.monitor == monitor.name => {
-                clamp_into(position.x, position.y, pill_w, pill_h, &monitor)
-            }
-            _ => anchor_for(
-                &app.try_state::<crate::settings::SettingsCell>()
-                    .map(|cell| cell.with(|s| s.pill_placement.clone()))
-                    .unwrap_or_else(|| PILL_PLACEMENT_DEFAULT.to_string()),
-                &monitor,
-                pill_w,
-                pill_h,
-            ),
-        }
+        anchor_for(
+            &app.try_state::<crate::settings::SettingsCell>()
+                .map(|cell| cell.with(|s| s.pill_placement.clone()))
+                .unwrap_or_else(|| PILL_PLACEMENT_DEFAULT.to_string()),
+            &monitor,
+            pill_w,
+            pill_h,
+        )
     });
     // The show and every stale dismissal serialize (lock held only for
     // the epoch bump and the fire-and-forget dispatches): a dismissal's
@@ -416,48 +394,6 @@ pub fn pill_log(app: AppHandle, message: String) {
     crate::diag::app_log(&app, &message);
 }
 
-/// Command target (lib.rs): the frontend reports its settled physical
-/// position after a drag so the next take restores it. The pill's center
-/// (not its drag corner) attributes the monitor, so a pill straddling a
-/// boundary remembers the monitor it is visually on.
-#[tauri::command]
-pub fn remember_position(app: AppHandle<Wry>, x: i32, y: i32) -> Result<(), String> {
-    let w = app.get_webview_window(PILL_LABEL);
-    let (width, height) = w
-        .and_then(|w| w.outer_size().ok())
-        .map(|s| (s.width as i32, s.height as i32))
-        .unwrap_or((PILL_FULL_WIDTH as i32, PILL_HEIGHT as i32));
-    let center_x = x + width / 2;
-    let center_y = y + height / 2;
-    let monitors: Vec<MonitorRect> = app
-        .available_monitors()
-        .map_err(|e| format!("monitors unavailable: {e}"))?
-        .into_iter()
-        .map(|m| MonitorRect {
-            name: m.name().map_or_else(String::new, |v| v.clone()),
-            x: m.position().x,
-            y: m.position().y,
-            width: m.size().width as i32,
-            height: m.size().height as i32,
-        })
-        .collect();
-    let monitor =
-        monitor_for(&monitors, center_x, center_y).and_then(|idx| monitors.get(idx).cloned());
-    // A name-less monitor can never be matched back at restore time (Linux
-    // can report empty names): record the position under an empty name and
-    // restore treats it as "anchor fresh" instead of trusting wrong
-    // coordinates.
-    save_position(
-        &app,
-        &PillPosition {
-            monitor: monitor.map(|m| m.name).unwrap_or_default(),
-            x,
-            y,
-        },
-    );
-    Ok(())
-}
-
 /// The click-through poll: while the pill is visible, the cursor is either
 /// over the pill's body (interactive) or not (click-through). The pill
 /// body is the window frame inset by PADDING_PX logical pixels on each
@@ -578,7 +514,7 @@ fn spawn_click_through_poll(app: AppHandle<Wry>) {
 mod tests {
     use super::*;
 
-    const PILL: (i32, i32) = (280, 72);
+    const PILL: (i32, i32) = (PILL_FULL_WIDTH as i32, PILL_HEIGHT as i32);
 
     fn monitor(x: i32, y: i32, w: i32, h: i32, name: &str) -> MonitorRect {
         MonitorRect {
@@ -609,20 +545,20 @@ mod tests {
         let m = monitor(0, 0, 1920, 1080, "main");
         // top-center: centered x, the safety margin from the top
         let (x, y) = anchor_for("top-center", &m, PILL.0, PILL.1);
-        assert_eq!(x, (1920 - 280) / 2);
+        assert_eq!(x, (1920 - 208) / 2);
         assert_eq!(y, 24);
         // bottom-center (the default): centered x, off the bottom edge
         let (x, y) = anchor_for("bottom-center", &m, PILL.0, PILL.1);
-        assert_eq!(x, (1920 - 280) / 2);
-        assert_eq!(y, 1080 - 72 - 24);
+        assert_eq!(x, (1920 - 208) / 2);
+        assert_eq!(y, 1080 - 64 - 24);
         // bottom-left: the left corner dock, off the edges
         let (x, y) = anchor_for("bottom-left", &m, PILL.0, PILL.1);
         assert_eq!(x, 24);
-        assert_eq!(y, 1080 - 72 - 24);
+        assert_eq!(y, 1080 - 64 - 24);
         // bottom-right: the classic corner dock, off the edges
         let (x, y) = anchor_for("bottom-right", &m, PILL.0, PILL.1);
-        assert_eq!(x, 1920 - 280 - 24);
-        assert_eq!(y, 1080 - 72 - 24);
+        assert_eq!(x, 1920 - 208 - 24);
+        assert_eq!(y, 1080 - 64 - 24);
         // unknown values fall to the bottom-center
         assert_eq!(
             anchor_for("banana", &m, PILL.0, PILL.1),
@@ -634,26 +570,13 @@ mod tests {
     fn anchor_lands_centered_on_the_monitor() {
         let m = monitor(0, 0, 1920, 1080, "main");
         let (x, y) = anchor_center(&m, PILL.0, PILL.1);
-        assert_eq!(x, (1920 - 280) / 2);
-        assert_eq!(y, (1080 - 72) / 2);
+        assert_eq!(x, (1920 - 208) / 2);
+        assert_eq!(y, (1080 - 64) / 2);
         // negative-origin monitors center the same way
         let west = monitor(-2560, 0, 2560, 1440, "west");
         let (x, y) = anchor_center(&west, PILL.0, PILL.1);
-        assert_eq!(x, -2560 + (2560 - 280) / 2);
-        assert_eq!(y, (1440 - 72) / 2);
-    }
-
-    #[test]
-    fn clamp_keeps_pill_on_monitor() {
-        let m = monitor(0, 0, 1000, 800, "m");
-        let (x, y) = clamp_into(2000, 5000, PILL.0, PILL.1, &m);
-        assert_eq!(x, 1000 - 280);
-        assert_eq!(y, 800 - 72);
-        // negative screens (monitor left of origin)
-        let west = monitor(-2560, 0, 2560, 1440, "west");
-        let (x, y) = clamp_into(-9999, -1, PILL.0, PILL.1, &west);
-        assert_eq!(x, -2560);
-        assert_eq!(y, 0);
+        assert_eq!(x, -2560 + (2560 - 208) / 2);
+        assert_eq!(y, (1440 - 64) / 2);
     }
 
     #[test]
@@ -664,17 +587,5 @@ mod tests {
         assert_eq!(stage_dismissal("error"), Some(DISMISS_ERROR));
         assert_eq!(stage_dismissal("discarded"), Some(DISMISS_DISCARDED));
         assert_eq!(stage_dismissal("cancelled"), Some(DISMISS_DISCARDED));
-    }
-
-    #[test]
-    fn position_round_trips_through_json() {
-        let pos = PillPosition {
-            monitor: "DVI-0".into(),
-            x: 1600,
-            y: 990,
-        };
-        let json = serde_json::to_string(&pos).expect("serialize");
-        let back: PillPosition = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back, pos);
     }
 }
