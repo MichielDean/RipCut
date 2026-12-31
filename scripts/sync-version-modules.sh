@@ -80,7 +80,11 @@ fi
 # pass the bot identity inline: a `git config user.name` here persists in the
 # shared local config and would silently rebrand every later commit (seen
 # 2026-12-24: agent commits landed as "noreply" after a version sync)
-if ! git -c user.name="ripcut-release-bot" -c user.email="noreply@users.noreply.github.com" commit -m "chore: sync version modules to $TAG [skip release-tag]" --no-verify; then
+# [skip ci] is GitHub's skip directive: every workflow (pipeline and codeql)
+# skips the push entirely, so the sync commit spawns no runs on main. The
+# "sync version modules" phrase stays in the subject so pipeline.yml's
+# taggate still recognizes it on any explicit rerun of such a push.
+if ! git -c user.name="ripcut-release-bot" -c user.email="noreply@users.noreply.github.com" commit -m "chore: sync version modules to $TAG [skip release-tag] [skip ci]" --no-verify; then
   echo "error: version sync commit failed"; exit 1
 fi
 
