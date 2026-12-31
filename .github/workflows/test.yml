@@ -33,12 +33,12 @@ jobs:
         run: echo "week=$(date -u +'%g-w%V')" >> "$GITHUB_OUTPUT"
       - name: cache apt packages
         # one fresh entry per week; keyed with the build jobs' dev set so both
-        # stages share it
+        # stages share it. archives only: /var/lib/apt/lists breaks the cache
+        # save (tar exit 2 on mutating state); apt-get update re-populates it
         if: inputs.heavy != 'false'
         uses: actions/cache@v4
         with:
           path: |
-            /var/lib/apt/lists
             /var/cache/apt/archives
           key: apt-linux-dev-${{ steps.aptweek.outputs.week }}
           restore-keys: apt-linux-dev-
