@@ -39,8 +39,11 @@ without a time budget waits forever.
      post-cleanup).
    - `2` rerun budget exhausted — reruns were tried and the run still failed;
      same treatment as 1.
-   - `3` unresolvable merge block — human decision: resolve the conflicts
-     yourself, then call again.
+   - `3` unresolvable merge block — two shapes, both needing a human: a
+     conflicted `origin/main` merge (resolve the conflicts yourself, push,
+     then call again), or a green merge BLOCKED with auto-merge disarmed
+     (re-arm the squash auto-merge / satisfy approvals or branch rules),
+     then re-run the watch.
    - `4` time budget exhausted — CI is still in flight; rerun the call or
      scale `[max-minutes]` to the pipeline's real duration (the pipeline's
      slowest leg sets it — on this repo Windows e2e runs ~10 min, so 25-30 is
@@ -80,8 +83,12 @@ so the two bounded scripts stay single-purpose.
   unmerged PR re-arms the squash auto-merge (GitHub clears it whenever the
   head moves) — both watched live in #206/#211 before the behavior landed.
 - `BEHIND` is left to the branch bot (it owns those updates); `DIRTY` gets
-  exactly one `origin/main` merge-in and push, and a conflicting merge aborts
-  with exit 3 — the script resolves nothing by hand and never force-pushes.
+  exactly one `origin/main` merge-in and push per poll. A conflicted merge
+  or a push refusal is unresolvable and aborts the watch with exit 3
+  immediately, with the conflicting output in the verdict; transient fix
+  failures (fetch/checkout flake, lock contention) retry on the next poll,
+  bounded — five consecutive transient failures abort with exit 3. The
+  script resolves nothing by hand and never force-pushes.
 - Flake-shaped failures (the failing job's log ends in the artifact-upload /
   post-cleanup class) rerun the failed jobs up to `[flake-reruns]` times; one
   rerun budget per watch, not per job.
