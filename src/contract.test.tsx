@@ -66,6 +66,7 @@ function sampleSettings() {
     move_pasted_to_top: true,
     dictation_endpoint: "",
     dictation_device: "",
+    dictation_model: "",
     dictation_keep_in_history: false,
   };
 }

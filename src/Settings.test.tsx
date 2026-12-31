@@ -18,6 +18,7 @@ const savedSettings = {
   move_pasted_to_top: false,
   dictation_endpoint: "http://127.0.0.1:11435",
   dictation_device: "",
+  dictation_model: "",
   dictation_keep_in_history: false,
 };
 
@@ -263,6 +264,86 @@ describe("dictation settings (slice #201)", () => {
         patch: { field: "dictation_keep_in_history", value: true },
       }),
     );
+  });
+
+  it("a successful probe fills the model picker with the endpoint's models", async () => {
+    await renderLoaded();
+    await openDictation();
+    await userEvent.click(
+      screen.getByRole("button", { name: /Test dictation connection/i }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("option", { name: "parakeet" }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("option", { name: "whisper-small" })).toBeInTheDocument();
+    // empty = the server's own default; the picker starts there
+    const select = screen.getByLabelText(/Dictation model/i) as HTMLSelectElement;
+    expect(select.value).toBe("");
+  });
+
+  it("selecting a committed model sends the dictation_model field patch", async () => {
+    await renderLoaded();
+    await openDictation();
+    await userEvent.click(
+      screen.getByRole("button", { name: /Test dictation connection/i }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("option", { name: "whisper-small" })).toBeInTheDocument(),
+    );
+    await userEvent.selectOptions(
+      screen.getByLabelText(/Dictation model/i),
+      screen.getByRole("option", { name: "whisper-small" }),
+    );
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: { field: "dictation_model", value: "whisper-small" },
+      }),
+    );
+  });
+
+  it("a saved model missing from the endpoint's list renders as unavailable and stays selectable", async () => {
+    mockedInvoke.mockReset().mockImplementation((cmd: string) => {
+      if (cmd === "get_settings")
+        return Promise.resolve({ ...savedSettings, dictation_model: "parakeet" });
+      if (cmd === "update_settings")
+        return Promise.resolve({ ...savedSettings, dictation_model: "parakeet" });
+      if (cmd === "dictation_test_connection")
+        return Promise.resolve({
+          ok: true,
+          ready: true,
+          model: "whisper-small",
+          models: ["whisper-small"],
+          error: null,
+        });
+      return Promise.resolve(undefined);
+    });
+    render(<SettingsPage />);
+    await openDictation();
+    const select = (await screen.findByLabelText(/Dictation model/i)) as HTMLSelectElement;
+    expect(screen.getByRole("option", { name: /parakeet \(unavailable\)/ })).toBeInTheDocument();
+    expect(select.value).toBe("parakeet");
+    // recommitting the saved value still works: it sends the exact name
+    await userEvent.selectOptions(
+      select,
+      screen.getByRole("option", { name: /parakeet \(unavailable\)/ }),
+    );
+    await waitFor(() =>
+      expect(mockedInvoke).toHaveBeenCalledWith("update_settings", {
+        patch: { field: "dictation_model", value: "parakeet" },
+      }),
+    );
+  });
+
+  it("an empty saved model before any probe shows the server default only", async () => {
+    await renderLoaded();
+    await openDictation();
+    const select = screen.getByLabelText(/Dictation model/i) as HTMLSelectElement;
+    expect(select.value).toBe("");
+    expect(screen.queryByRole("option", { name: /unavailable/ })).toBeNull();
+    expect(screen.getByRole("option", { name: "Server default" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "parakeet" })).toBeNull();
   });
 });
 

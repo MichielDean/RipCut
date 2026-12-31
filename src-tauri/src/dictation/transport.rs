@@ -200,6 +200,10 @@ pub struct HttpTransport {
     endpoint: String,
     client: reqwest::Client,
     retry: RetryPolicy,
+    /// The model to request, `Some` only when the user named one; a None
+    /// (or empty) string leaves the form byte-identical to pre-model
+    /// behavior — the server serves its own default.
+    model: Option<String>,
 }
 
 impl HttpTransport {
@@ -224,7 +228,17 @@ impl HttpTransport {
             endpoint,
             client: default_client(&DEFAULT_TIMEOUT),
             retry: RetryPolicy::default(),
+            model: None,
         })
+    }
+
+    /// Builds the transport with the remembered dictation model: a
+    /// non-empty name uploads the multipart `model` field, empty keeps
+    /// the field absent (server default, the pre-model wire shape).
+    pub fn with_model(endpoint_base: &str, model: &str) -> Result<Self, TransportError> {
+        let mut transport = Self::new(endpoint_base)?;
+        transport.model = Some(model.trim().to_string()).filter(|m| !m.is_empty());
+        Ok(transport)
     }
 
     pub fn with_retry(
@@ -267,6 +281,17 @@ impl DictationTransport for HttpTransport {
                     .mime_str("audio/wav")
                     .expect("static mime type");
                 let mut form = Form::new().part("file", part);
+                if let Some(model) = &self.model {
+                    // the remembered model: a server without the model
+                    // contract ignores the field; one serving several
+                    // models picks the requested one
+                    form = form.part(
+                        "model",
+                        Part::text(model.clone())
+                            .mime_str("text/plain; charset=utf-8")
+                            .expect("static mime type"),
+                    );
+                }
                 if let Some(context) = &context {
                     // decision #190: the optional context multipart field;
                     // a server without the v2 contract simply ignores it
@@ -535,6 +560,66 @@ mod tests {
             body.contains("app=Visual Studio Code"),
             "the context part must carry the built value"
         );
+    }
+
+    #[tokio::test]
+    async fn posts_the_model_field_when_a_model_is_set() {
+        let server = StubServer::spawn(&[200]);
+        let transport =
+            HttpTransport::with_model(&stub_url(&server), "whisper-small").expect("transport");
+        transport
+            .transcribe(encode_wav_pcm16(&[100, -100, 300], PCM16_SAMPLE_RATE), None)
+            .await
+            .expect("transcribe ok");
+        let body = server
+            .bodies
+            .lock()
+            .expect("bodies")
+            .pop()
+            .expect("request seen");
+        assert!(
+            body.contains("name=\"model\"") && body.contains("whisper-small"),
+            "the multipart form must carry the model part, got: {body:.400}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_model_keeps_the_wire_without_the_model_field() {
+        let server = StubServer::spawn(&[200]);
+        let transport = HttpTransport::with_model(&stub_url(&server), "  ").expect("transport");
+        let wav = encode_wav_pcm16(&[100, -100, 300], PCM16_SAMPLE_RATE);
+        transport
+            .transcribe(wav, None)
+            .await
+            .expect("transcribe ok");
+        let body = server
+            .bodies
+            .lock()
+            .expect("bodies")
+            .pop()
+            .expect("request seen");
+        assert!(
+            !body.contains("name=\"model\""),
+            "empty model = server default, no model part: {body:.400}"
+        );
+    }
+
+    #[tokio::test]
+    async fn retries_carry_the_identical_model_field() {
+        let server = StubServer::spawn(&[503, 200]);
+        let transport =
+            HttpTransport::with_model(&stub_url(&server), "parakeet").expect("transport");
+        let text = transport
+            .transcribe(encode_wav_pcm16(&[1], PCM16_SAMPLE_RATE), None)
+            .await
+            .expect("503 retried to success");
+        assert_eq!(text, "hello from the stub");
+        for body in server.bodies.lock().expect("bodies").iter() {
+            assert!(
+                body.contains("name=\"model\"") && body.contains("parakeet"),
+                "every retry attempt must carry the same model part"
+            );
+        }
     }
 
     #[tokio::test]

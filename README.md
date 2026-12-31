@@ -161,6 +161,12 @@ Dictation tab settings:
   System default preselected; picking a device pre-warms its route so
   the next take skips the cold-start stall; the choice persists. A
   device that disappears errors honestly at the next take.
+- **Dictation model** — the transcription model the takes request, from
+  the server's model list. Server default (empty) until you pick one;
+  running **Test dictation connection** fills the picker from the
+  server's models. A model that vanishes from the list still shows as
+  unavailable (its name stays selectable) and the server reports it at
+  the next take.
 - **Keep dictation takes in clipboard history** — off by default (a take
   is a concealed write the capture poller skips); on, takes land in
   history like any paste.

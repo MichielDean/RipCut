@@ -118,6 +118,7 @@ export default function SettingsPage() {
     cancel_key: "escape",
     dictation_trigger_mode: "hold",
     dictation_device: "",
+    dictation_model: "",
     dictation_endpoint: "",
     dictation_keep_in_history: false,
     dictation_save_discarded: false,
@@ -129,6 +130,9 @@ export default function SettingsPage() {
   const [devices, setDevices] = useState<DeviceOption[]>([]);
   const [devicesError, setDevicesError] = useState("");
   const [devicesLoaded, setDevicesLoaded] = useState(false);
+  // The model picker's list: filled by the test-connection probe (the
+  // endpoint's /models), the only discovery surface for a server's models.
+  const [models, setModels] = useState<string[]>([]);
   // Test-connection state: a one-shot probe per click, never on change.
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [testInFlight, runTest] = useSingleFlight();
@@ -173,6 +177,12 @@ export default function SettingsPage() {
   // restores this in an unusable field, rather than committing a value that
   // would silently wipe history
   const historyCommitted = useRef(100);
+  // The saved model is honest in the picker: when the endpoint's list
+  // doesn't carry it (unprobed, swapped on the server), it renders as an
+  // (unavailable) option instead of silently reading as the server
+  // default — the value stays selectable, so recommitting still works.
+  const knownSavedModel =
+    draft.dictation_model === "" || models.includes(draft.dictation_model);
 
   useEffect(() => {
     document.body.classList.add("settings-open");
@@ -193,6 +203,7 @@ export default function SettingsPage() {
         hotkey_resend: loaded.hotkey_resend ?? "",
         dictation_endpoint: loaded.dictation_endpoint ?? "",
         dictation_device: loaded.dictation_device ?? "",
+        dictation_model: loaded.dictation_model ?? "",
         dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
         dictation_save_discarded: loaded.dictation_save_discarded ?? false,
         exclusionsText: exclusionsToText(exclusions ?? []),
@@ -252,11 +263,14 @@ export default function SettingsPage() {
     runTest(async () => {
       setTestResult(null);
       try {
-        setTestResult(
-          await invoke<TestConnectionResult>(commands.dictationTest, {
-            endpoint: draft.dictation_endpoint.trim(),
-          }),
-        );
+        const result = await invoke<TestConnectionResult>(commands.dictationTest, {
+          endpoint: draft.dictation_endpoint.trim(),
+        });
+        setTestResult(result);
+        // a successful probe is also the model picker's discovery: the
+        // endpoint's /models feeds the select (empty list = a server
+        // without the models contract — the picker stays default-only)
+        if (Array.isArray(result.models)) setModels(result.models);
       } catch (error) {
         setTestResult({
           ok: false,
@@ -356,6 +370,7 @@ export default function SettingsPage() {
             hotkey_resend: loaded.hotkey_resend ?? "",
             dictation_endpoint: loaded.dictation_endpoint ?? "",
             dictation_device: loaded.dictation_device ?? "",
+            dictation_model: loaded.dictation_model ?? "",
             dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
             dictation_save_discarded: loaded.dictation_save_discarded ?? false,
             exclusionsText: d.exclusionsText,
@@ -543,6 +558,37 @@ export default function SettingsPage() {
           </span>
         )}
       </div>
+
+      <label>
+        Dictation model{" "}
+        <span className="hint">
+          (from the server's model list; empty = server default — run the
+          test to discover the models)
+        </span>
+        <select
+          value={draft.dictation_model}
+          onChange={(e) => {
+            const v = e.target.value;
+            setDraft((d) => ({ ...d, dictation_model: v }));
+            void applyField("dictation_model", v);
+          }}
+        >
+          {/* the saved model can be absent from the endpoint's list (not
+              probed yet, swapped servers): render it honestly instead of
+              silently reading as the server default */}
+          {!knownSavedModel && (
+            <option value={draft.dictation_model}>
+              {draft.dictation_model} (unavailable)
+            </option>
+          )}
+          <option value="">Server default</option>
+          {models.map((model) => (
+            <option key={model} value={model}>
+              {model}
+            </option>
+          ))}
+        </select>
+      </label>
 
       <label>
         Microphone{" "}
