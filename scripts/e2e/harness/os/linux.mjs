@@ -659,8 +659,14 @@ const panelRect = () => {
 
 // focus the panel window for the keyboard routes: activate + one click on
 // the title area (no control there), so the following key beats land in
-// the panel webview even if another window took focus meanwhile
-const panelFocus = async () => {
+// the panel webview even if another window took focus meanwhile.
+// kick: after a dead press attempt, WM activation alone is not enough —
+// the top-level window can verify as active while the WebKitGTK widget
+// inside never (re)grabbed keyboard, so the keys die silently. A click
+// into the panel body's empty lower region is the widget-focus gesture a
+// real user makes; the list's rows sit at the top, so the bottom margin
+// is inert (a row click would move the selection).
+const panelFocus = async (kick = false) => {
   const id = panelWindowId();
   if (!id) return false;
   // activate only: a titlebar click arms the WM's move state and swallows
@@ -673,6 +679,13 @@ const panelFocus = async () => {
     const name = xdotool(['getwindowname', active], { loud: true }).stdout.trim();
     console.error(`e2e: panel focus: active window '${name}' (${active}) is not the panel (${id})`);
     return false;
+  }
+  if (kick) {
+    xdotool(['windowfocus', id], { loud: true });
+    const rect = panelRect();
+    if (rect && rect.w > 0 && rect.h > 60) {
+      xdotool(['mousemove', '--sync', String(rect.x + Math.floor(rect.w / 2)), String(rect.y + rect.h - 25), 'click', '--window', id, '1'], { loud: true });
+    }
   }
   return true;
 };

@@ -71,17 +71,25 @@ const pressUntil = async (
 ) => {
   let base = countOf(os, receiptNeedle);
   const deadline = Date.now() + timeoutMs;
+  let attempts = 0;
   for (;;) {
-    await os.panelFocus?.();
+    // the first attempt rides WM activation alone; once a press died,
+    // every retry kicks the webview widget into keyboard focus (activate
+    // + windowfocus + a body click — see the panelFocus comment)
+    await os.panelFocus?.(attempts > 0);
     if (pre) os.panelKey(pre);
     os.panelKey(key);
+    attempts += 1;
     base += 1; // this press may land; its gesture receipt is the poll
     const landed = await pollUntil(
       () => countOf(os, receiptNeedle) >= base,
       { timeoutMs: 1_500, intervalMs: 150 },
     );
     if (landed) return true;
-    if (Date.now() >= deadline) return false;
+    if (Date.now() >= deadline) {
+      os.pillDump?.() && console.error(`e2e: press '${key}' windows: ${os.pillDump()} (receipt '${receiptNeedle}')`);
+      return false;
+    }
     base = countOf(os, receiptNeedle); // the press was lost; re-arm
   }
 };
