@@ -3,17 +3,23 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { commands, events } from "./commands";
+import type { TakeStage } from "./stages";
 
 /**
  * The Dictation Pill (ticket #197): a dedicated pill window view, driven
  * entirely by the backend's "dictation-state" events (the same stages the
- * executor emits) and the throttled "dictation-level" RMS samples for the
- * waveform. State language (spec #193): one coffee capsule whose accent
+ * take session paints) and the throttled "dictation-level" RMS samples
+ * for the waveform. State language (spec #193): one coffee capsule whose
+ * accent
  * carries the state — recording is deliberately chrome-quiet (the
  * parchment waveform is the feedback), transcribing shows the walnut
  * spinner orb, delivered the parchment check orb, error/unavailable
  * their own warm accents (unavailable goes dashed) — with self-dismiss
  * managed Rust-side. The pill window exists only while a take is live.
+ *
+ * Every stage received renders: the take session guarantees the stream
+ * is current (a stale take's late stage is suppressed Rust-side), so the
+ * frontend mirrors no token and re-checks nothing.
  *
  * Every rendered stage reports a `report_pill` receipt — the e2e
  * view-receipt chain for pill states (ripcut-debug.log). The stop button
@@ -22,25 +28,20 @@ import { commands, events } from "./commands";
  * no pill-specific cancel machinery.
  */
 
-export type PillStage =
-  | "idle"
-  | "recording"
-  | "stopping"
-  | "transcribing"
-  | "delivered"
-  | "discarded"
-  | "cancelled"
-  | "unavailable"
-  | "error";
+/** The render stages: the take stages, plus the two pre/post beats the
+ * pill shows between events (idle at window open, the busy orb reads
+ * the stopping stage). */
+export type PillStage = "idle" | TakeStage;
 
 interface DictationStatePayload {
-  stage: PillStage;
+  stage: TakeStage;
   error?: string;
-  /** The take's generation token (newer schema). A token-bearing stage
-   * that is not the take the pill currently shows is a late result from
-   * an older take — dropped, never rendered (the Rust emit guard and the
-   * dismissal epoch are the backend-side belts). */
+  /** The take's generation token (nullable): which take reported the
+   * stage. Staleness is decided Rust-side in the take session, so this
+   * mirrors for observability only. */
   token?: number | null;
+  /** The stage closes the take (reloads land here). */
+  terminal?: boolean;
 }
 
 /** Waveform bars live in the pill: one level sample per bar. The lane is
@@ -63,10 +64,6 @@ const LEVEL_EXPONENT = 0.68;
 export default function Pill() {
   const [stage, setStage] = useState<PillStage>("idle");
   const [error, setError] = useState<string | null>(null);
-  // The token of the take the pill currently shows: the latest
-  // token-bearing stage accepted. A token-bearing event with a different
-  // token is a stale take's late result and drops.
-  const shownToken = useRef<number | null>(null);
   // Ref-based waveform buffers render through one force-updating level
   // state; the sample rate (~30/s) is too fast for a state update each.
   const levels = useRef<number[]>([]);
@@ -78,20 +75,6 @@ export default function Pill() {
     const wire = async () => {
       unlisteners.push(
         await listen<DictationStatePayload>(events.dictationState, (event) => {
-          const token = event.payload.token ?? null;
-          if (token !== null) {
-            if (event.payload.stage === "recording") {
-              // a fresh take claims the pill identity: its results own
-              // the pill until the next recording event
-              shownToken.current = token;
-            } else if (
-              shownToken.current !== null &&
-              token !== shownToken.current
-            ) {
-              // someone else's take: its late stage is dropped entirely
-              return;
-            }
-          }
           setError(event.payload.error ?? null);
           setStage(event.payload.stage);
           if (event.payload.stage === "recording") {
@@ -249,7 +232,7 @@ export default function Pill() {
     );
   }
 
-  if (stage === "stopping" || stage === "transcribing") {
+  if (stage === "stopping") {
     // the busy beat: a small orb with a spinner — the upload is in flight
     // and the take cannot be cancelled by the pill; a click dismisses the
     // window early. macOS floats the orb alone; elsewhere the dark window

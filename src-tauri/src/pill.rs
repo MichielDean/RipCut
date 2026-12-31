@@ -43,16 +43,6 @@ pub const PADDING_PX: i32 = 6;
 /// takes, so the loop idles whenever the window is hidden.
 const POLL_INTERVAL: Duration = Duration::from_millis(30);
 
-/// How long each non-live stage stays on screen before the window hides.
-/// Delivered deserves a beat; an error is worth reading; a discard or
-/// cancel vanishes at once.
-const DISMISS_DELIVERED: Duration = Duration::from_millis(1300);
-const DISMISS_ERROR: Duration = Duration::from_millis(4000);
-/// The server-not-responding state stays past the error window: the
-/// retry/backoff ran, and this is the cooldown the user sees (#187).
-const DISMISS_UNAVAILABLE: Duration = Duration::from_millis(8000);
-const DISMISS_DISCARDED: Duration = Duration::from_millis(250);
-
 /// Monitor-independent screen geometry for the unit tests: one monitor's
 /// frame in physical pixels plus its name.
 #[derive(Debug, Clone, PartialEq)]
@@ -341,25 +331,13 @@ fn hide_soon(app: &AppHandle<Wry>, delay: Duration) {
     });
 }
 
-/// The dismissal the terminal stages share: stage → how long the pill
-/// stays visible. `recording`/`stopping`/`transcribing` keep it up (the
-/// take itself is the lifetime), so the caller passes only terminal ones.
-pub fn stage_dismissal(stage: &str) -> Option<Duration> {
-    match stage {
-        "delivered" => Some(DISMISS_DELIVERED),
-        "error" => Some(DISMISS_ERROR),
-        // the server-unavailable state's cooldown is visible longer: the
-        // backoff ran inside the transport, the pill is its face
-        "unavailable" => Some(DISMISS_UNAVAILABLE),
-        "discarded" | "cancelled" => Some(DISMISS_DISCARDED),
-        _ => None,
-    }
-}
-
-/// Schedules the hide for a terminal dictation stage, if one applies —
-/// the window's footprint never changes, so this only decides timing.
-pub fn dismiss_on_stage(app: &AppHandle<Wry>, stage: &str) {
-    if let Some(delay) = stage_dismissal(stage) {
+/// Schedules the hide for a dictation stage, if one applies — the
+/// window's footprint never changes, so this only decides timing. The
+/// dismissal windows are the stage enum's own; the live stages carry no
+/// dismissal (the take itself is the lifetime), so only terminal ones
+/// hide here.
+pub fn dismiss_on_stage(app: &AppHandle<Wry>, stage: crate::dictation::stage::TakeStage) {
+    if let Some(delay) = stage.dismissal() {
         hide_soon(app, delay);
     }
 }
@@ -577,15 +555,5 @@ mod tests {
         let (x, y) = anchor_center(&west, PILL.0, PILL.1);
         assert_eq!(x, -2560 + (2560 - 208) / 2);
         assert_eq!(y, (1440 - 64) / 2);
-    }
-
-    #[test]
-    fn dismissal_windows_match_stage_semantics() {
-        assert_eq!(stage_dismissal("recording"), None);
-        assert_eq!(stage_dismissal("stopping"), None);
-        assert_eq!(stage_dismissal("delivered"), Some(DISMISS_DELIVERED));
-        assert_eq!(stage_dismissal("error"), Some(DISMISS_ERROR));
-        assert_eq!(stage_dismissal("discarded"), Some(DISMISS_DISCARDED));
-        assert_eq!(stage_dismissal("cancelled"), Some(DISMISS_DISCARDED));
     }
 }
