@@ -86,6 +86,7 @@ impl DictationState {
             text: String::new(),
             raw: None,
             chain: None,
+            flow: None,
             created_ms: now_ms(),
             duration_ms,
             wav: Some(normalized_audio(samples, rate)),
@@ -156,11 +157,15 @@ impl DictationState {
             let wire = context::wire_from_receipt(chain.as_deref());
             (store.saved_audio(id).map_err(|e| e.to_string())?, wire)
         };
+        // the redo is its own pipeline run: its own trace id, replacing the
+        // entry's (the entry's flow then names the run its text came from)
+        let flow = transport::new_flow_id();
+        log::info!("retranscribe: entry={id}, flow={flow}");
         transport
-            .transcribe(wav, ctx.clone())
+            .transcribe_with_flow(wav, ctx.clone(), &flow)
             .await
             .map_err(|e| e.to_string())
-            .and_then(|text| self.after_retranscribe(id, text, ctx))
+            .and_then(|text| self.after_retranscribe(id, text, ctx, flow))
     }
 
     /// The success tail (factored for the transport error to fall straight
@@ -173,12 +178,13 @@ impl DictationState {
         id: u64,
         text: String,
         ctx: Option<String>,
+        flow: String,
     ) -> Result<String, String> {
         let receipt = format!("pipeline:redone;{}", context::ctx_receipt(ctx.as_deref()));
         let mut store = self.store.lock().expect("dictation state poisoned");
         match store
             .as_mut()
-            .and_then(|s| s.update_transcript(id, text.clone(), Some(receipt)))
+            .and_then(|s| s.update_transcript(id, text.clone(), Some(receipt), Some(flow)))
         {
             Some(_) => Ok(text),
             // the entry vanished while the upload ran (another mutation
@@ -527,7 +533,9 @@ async fn transcribe_taken(
             // field and the store receipt name the same app (#230)
             let ctx = context::transcription_context();
             let receipt = context::ctx_receipt(ctx.as_deref());
-            let (wav, upload) = transcribe_prepared(transport, take, ctx);
+            let flow = transport::new_flow_id();
+            log::info!("dictation take: flow={flow}");
+            let (wav, upload) = transcribe_prepared(transport, take, ctx, &flow);
             let text = upload.await.map_err(|e| {
                 state.record_discarded(
                     duration_ms,
@@ -543,6 +551,7 @@ async fn transcribe_taken(
                 text: text.clone(),
                 raw: None,
                 chain: Some(format!("pipeline:gate=open;{receipt}")),
+                flow: Some(flow),
                 created_ms: now_ms(),
                 duration_ms,
                 wav: Some(wav),
@@ -740,8 +749,14 @@ pub fn run_dev_wav(
         HttpTransport::with_model(&endpoint, &model).map_err(|e| e.to_string())?
     };
     let ctx = context::transcription_context();
-    let text = tauri::async_runtime::block_on(transport.transcribe(wav.clone(), ctx.clone()))
-        .map_err(|e| e.to_string())?;
+    let flow = transport::new_flow_id();
+    log::info!("dev dictate: flow={flow}");
+    let text = tauri::async_runtime::block_on(transport.transcribe_with_flow(
+        wav.clone(),
+        ctx.clone(),
+        &flow,
+    ))
+    .map_err(|e| e.to_string())?;
     log::info!(
         "dictation upload: {} µs",
         delivery_start.elapsed().as_micros()
@@ -757,6 +772,7 @@ pub fn run_dev_wav(
             "pipeline:gate=open,source=dev-wav;{}",
             context::ctx_receipt(ctx.as_deref())
         )),
+        flow: Some(flow),
         created_ms: now_ms(),
         duration_ms,
         wav: Some(wav),
@@ -769,13 +785,14 @@ pub fn run_dev_wav(
     Ok(())
 }
 
-fn transcribe_prepared(
-    transport: &dyn DictationTransport,
+fn transcribe_prepared<'a>(
+    transport: &'a dyn DictationTransport,
     take: capture::FinalizedTake,
     context: Option<String>,
+    flow: &'a str,
 ) -> (
     Vec<u8>,
-    impl std::future::Future<Output = Result<String, String>> + '_,
+    impl std::future::Future<Output = Result<String, String>> + 'a,
 ) {
     let resample_start = Instant::now();
     let samples = resample::resample_to_16k(&take.samples, take.device_sample_rate);
@@ -799,7 +816,7 @@ fn transcribe_prepared(
         let wav = wav.clone();
         async move {
             let text = transport
-                .transcribe(wav, context)
+                .transcribe_with_flow(wav, context, flow)
                 .await
                 .map_err(|e| e.to_string())?;
             log::info!(
@@ -842,7 +859,12 @@ mod tests {
             .expect("entry recorded")
             .id;
         state
-            .after_retranscribe(id, "new".into(), Some("app=Code".into()))
+            .after_retranscribe(
+                id,
+                "new".into(),
+                Some("app=Code".into()),
+                "rc-test999999".into(),
+            )
             .expect("first redo");
         let chain1 = state
             .store
@@ -854,7 +876,12 @@ mod tests {
         assert_eq!(chain1, "pipeline:redone;ctx=Code");
         // a redo of the redo replays the same receipt shape — no stack-up
         state
-            .after_retranscribe(id, "newer".into(), Some("app=Code".into()))
+            .after_retranscribe(
+                id,
+                "newer".into(),
+                Some("app=Code".into()),
+                "rc-test888888".into(),
+            )
             .expect("second redo");
         let chain2 = state
             .store
