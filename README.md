@@ -94,9 +94,10 @@ the update button in Settings.
   reveals the takes that did not deliver (silence-gated, capture
   errors, the discard gesture), with the reason shown as the note.
 
-- While a take is live a small **dictation pill** floats in the
-  bottom-right of your cursor's monitor: it pulses blue with a live
-  waveform while you speak, turns orange the instant you release
+- While a take is live a small **dictation pill** floats centered on
+  your cursor's monitor: it starts compact — a pulsing mic — and grows
+  into a live waveform the moment the mic produces audio, pulses blue
+  while you speak, turns orange the instant you release
   (microseconds-to-tens-of-milliseconds after the keyup), flashes on
   delivery, turns red with a dismiss ✕ if the mic or server failed, and
   turns red longer when the server is not responding (the retry backoff

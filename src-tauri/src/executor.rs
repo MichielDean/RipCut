@@ -366,7 +366,12 @@ fn perform_dictate_start(app: &AppHandle<tauri::Wry>) {
             crate::events::DICTATION_LEVEL_EVENT,
             serde_json::json!({ "level": level }),
         );
+        // the first audible sample grows the pill: compact start, live
+        // waveform once the mic actually produces audio
         let n = sample_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n == 0 {
+            crate::pill::expand_to_full(&level_app);
+        }
         if n.is_multiple_of(30) {
             crate::diag::app_log(
                 &level_app,
