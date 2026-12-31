@@ -1,5 +1,7 @@
 # RipCut Repo Instructions
 
+> **Push strategy:** MichielDean/RipCut is a **shared repo**. Every change — however small — lands through a branch + PR + auto-merge (see the `branch-strategy` skill). The direct-to-main path applies only to personal repos, and this is one.
+
 Tauri 2 desktop clipboard manager (Rust backend, React/TS frontend, Vite).
 
 ## Signing Key Handling
