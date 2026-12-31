@@ -270,9 +270,12 @@ jobs:
     secrets: inherit
 
   e2e-linux:
-    # starts when the linux build lands
+    # needs version too: the tag input resolves needs.version.outputs.tag,
+    # and a caller without version in needs silently evaluates it to the
+    # empty string — e2e then checks out the trigger SHA and its version
+    # checks skew behind the built binary (run 52998657995)
     name: e2e
-    needs: [build-linux, classify]
+    needs: [version, build-linux, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
@@ -283,7 +286,7 @@ jobs:
 
   e2e-macos:
     name: e2e
-    needs: [build-macos, classify]
+    needs: [version, build-macos, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
@@ -294,7 +297,7 @@ jobs:
 
   e2e-windows:
     name: e2e
-    needs: [build-windows, classify]
+    needs: [version, build-windows, classify]
     uses: ./.github/workflows/e2e.yml
     with:
       heavy: ${{ needs.classify.outputs.heavy }}
