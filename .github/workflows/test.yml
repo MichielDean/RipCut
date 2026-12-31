@@ -37,7 +37,7 @@ jobs:
         # inside the archives directory block the save; the cleanup step
         # removes them (apt-get update re-populates lists cheaply)
         if: inputs.heavy != 'false'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             /var/cache/apt/archives

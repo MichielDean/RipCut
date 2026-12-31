@@ -86,7 +86,7 @@ jobs:
       - name: cache apt packages
         # one fresh entry per week; restore-keys reuse the previous entry
         if: inputs.heavy != 'false' && (runner.os == 'Linux')
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           # archives only: the root-owned lock/partial files inside the
           # archives directory block the save; the cleanup step removes them
