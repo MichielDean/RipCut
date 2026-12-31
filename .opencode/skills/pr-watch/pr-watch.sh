@@ -5,7 +5,7 @@
 # Usage: pr-watch.sh <pr-number> [max-minutes] [flake-reruns]
 # Exit codes: 0 merged, 1 hard CI failure, 2 flake rerun budget
 # exhausted, 3 unresolvable merge block, 4 time budget exhausted,
-# 5 PR closed/rejected.
+# 5 PR closed/rejected, 6 green checks on a stale branch.
 set -u
 
 PR="${1:?usage: pr-watch.sh <pr-number> [max-minutes] [flake-reruns]}"
@@ -28,7 +28,7 @@ function say() {
   if [ -n "${PR_WATCH_LOG:-}" ]; then
     echo "$line" >> "$PR_WATCH_LOG"
   else
-    echo "$line" >> /tmp/pr-watch-${PR}.log
+    echo "$line" >> "/tmp/pr-watch-${PR}.log"
   fi
   echo "$line"
 }
@@ -71,22 +71,25 @@ rerun_failed() {
   gh run rerun --repo "$REPO" "$1" --failed 2>/dev/null
 }
 
+# fix_conflict: 0 = fixed and pushed, 1 = unresolvable (exit 3),
+# 2 = transient (retry on the next poll, bounded by DIRTY_RETRIES).
+# Failure stderr is captured into the verdict so exit 3 is diagnosable.
 fix_conflict() {
-  local br; br="$(branch)"
-  case "$(echo "$S" | cut -d'|' -f3)" in
-    BEHIND) return 0 ;; # branch updates are the bot's job; merge proceeds
-  esac
+  local br err; br="$(branch)"
+  if [ -z "$br" ]; then say "transient: cannot read PR branch; retrying next poll"; return 2; fi
   say "branch DIRTY: merging origin/main into $br and pushing"
-  git fetch origin "$br" 2>/dev/null || return 1
-  git checkout -B "$br" "origin/$br" 2>/dev/null || return 1
-  if ! git merge origin/main --no-edit >/dev/null 2>&1; then
+  err="$(git fetch origin "$br" 2>&1)" || { say "transient: fetch of $br failed ($err); retrying next poll"; return 2; }
+  err="$(git checkout -B "$br" "origin/$br" 2>&1)" || { say "transient: checkout of $br from origin failed ($err); retrying next poll"; return 2; }
+  if ! err="$(git merge origin/main --no-edit 2>&1)"; then
     git merge --abort 2>/dev/null
-    say "merge conflicts: human decision needed"
+    say "merge conflicts with origin/main: human decision needed ($err)"
     return 1
   fi
-  git push origin "$br" >/dev/null 2>&1 && say "main merged in; CI retriggered"
+  err="$(git push origin "$br" 2>&1)" || { say "push of merged $br refused (unresolvable merge block): $err"; return 1; }
+  say "main merged in; CI retriggered"
 }
 
+DIRTY_RETRIES=0
 RETRIES_DONE=0
 LAST_GREEN=""
 S=""
@@ -101,7 +104,13 @@ while :; do
   [ "$STATE" = "CLOSED" ] && { say "PR #$PR closed without merging"; exit 5; }
 
   case "$(echo "$S" | cut -d'|' -f3)" in
-    DIRTY) fix_conflict ;;
+    DIRTY)
+      fix_conflict; RC=$?
+      if [ "$RC" -eq 1 ]; then exit 3; fi
+      if [ "$RC" -eq 2 ] && [ $((DIRTY_RETRIES++)) -ge 5 ]; then
+        say "DIRTY fix kept failing transiently; giving up (unresolvable merge block)"
+        exit 3
+      fi ;;
   esac
 
   RUN="$(latest_run)"
