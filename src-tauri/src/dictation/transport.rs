@@ -374,7 +374,7 @@ impl DictationTransport for HttpTransport {
 /// negotiates today, but rustls panics on config creation without a
 /// provider — install it before any request can happen. Re-installation
 /// attempts stay silent: whoever got there first wins.
-fn install_crypto_provider_once() {
+pub(crate) fn install_crypto_provider_once() {
     // ring lacks post-quantum TLS, which only matters the day a remote
     // HTTPS endpoint exists; the deployed server is plain HTTP (see spec
     // #193: local-first, nothing leaves the machine)
