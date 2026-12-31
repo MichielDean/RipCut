@@ -12,6 +12,8 @@ pub mod cleanup;
 pub mod context;
 pub mod gate;
 pub mod resample;
+pub mod session;
+pub mod stage;
 pub mod store;
 pub mod transport;
 pub mod wav;
