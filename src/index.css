@@ -273,8 +273,19 @@ body.win {
   padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   overflow-y: auto;
+}
+
+/* every setting sits in its own outlined card so adjacent settings read
+   as separate rows */
+.settings .fields > label,
+.settings .fields > div {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  box-sizing: border-box;
 }
 
 .settings label {
@@ -293,7 +304,7 @@ body.win {
 }
 
 .settings input {
-  background: var(--card);
+  background: var(--panel);
   color: var(--ink-strong);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -305,7 +316,7 @@ body.win {
 }
 
 .settings textarea {
-  background: var(--card);
+  background: var(--panel);
   color: var(--ink-strong);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -338,7 +349,7 @@ body.win {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  background: var(--card);
+  background: var(--panel);
   color: var(--ink-strong);
   border: 1px solid var(--border);
   border-radius: 8px;
