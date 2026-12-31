@@ -8,6 +8,7 @@
 //! configured" (decision #187: the app never calls anywhere unconfigured).
 
 pub mod capture;
+pub mod cleanup;
 pub mod context;
 pub mod gate;
 pub mod resample;
@@ -157,12 +158,15 @@ impl DictationState {
     }
 
     /// Re-transcribe (#200): the saved audio file re-runs the transport;
-    /// the entry's text is replaced in place. Refusal (no entry / no
+    /// the entry's text is replaced in place. A configured cleanup pass
+    /// runs after the upload — same fallback contract as a live take.
+    /// Refusal (no entry / no
     /// audio / toctou file-gone) is `Err` — the panel renders the failure
     /// on the item; there is no retry loop: one click is one attempt.
     pub async fn retranscribe(
         &self,
         transport: &dyn DictationTransport,
+        cleanup: &Option<cleanup::CleanupConfig>,
         id: u64,
     ) -> Result<String, String> {
         // one context snapshot for both the wire and the redo receipt,
@@ -176,11 +180,17 @@ impl DictationState {
             let wire = context::wire_from_receipt(chain.as_deref());
             (store.saved_audio(id).map_err(|e| e.to_string())?, wire)
         };
-        transport
+        let upload = transport
             .transcribe(wav, ctx.clone())
             .await
-            .map_err(|e| e.to_string())
-            .and_then(|text| self.after_retranscribe(id, text, ctx))
+            .map_err(|e| e.to_string());
+        match upload {
+            Ok(text) => {
+                let (text, _) = apply_cleanup(cleanup.clone(), text).await;
+                self.after_retranscribe(id, text, ctx)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// The success tail (factored for the transport error to fall straight
@@ -317,6 +327,39 @@ pub async fn dictation_test_connection(endpoint: String) -> Result<TestConnectio
     }
 }
 
+/// The cleanup probe behind its own settings button: GET
+/// `<base>/models` against the cleanup server (an OpenAI-compatible
+/// base). Never fired for an empty URL — the frontend guards it and
+/// this command reports the same honest refusal if it arrives.
+#[derive(serde::Serialize)]
+pub struct CleanupTestConnection {
+    pub ok: bool,
+    pub models: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn dictation_cleanup_test_connection(
+    endpoint: String,
+) -> Result<CleanupTestConnection, String> {
+    if endpoint.trim().is_empty() {
+        return Ok(CleanupTestConnection {
+            ok: false,
+            models: Vec::new(),
+            error: Some(
+                "cleanup is not configured — set the cleanup server URL in RipCut settings"
+                    .to_string(),
+            ),
+        });
+    }
+    let probe = cleanup::probe_cleanup_server(endpoint.trim()).await;
+    Ok(CleanupTestConnection {
+        ok: probe.error.is_none(),
+        models: probe.models,
+        error: probe.error,
+    })
+}
+
 impl DictationState {
     /// Starts a microphone take on the chosen input device (`None`/empty
     /// = system default). Any take already in progress is
@@ -360,6 +403,7 @@ impl DictationState {
     pub async fn stop_take(
         &self,
         transport: &dyn DictationTransport,
+        cleanup: &Option<cleanup::CleanupConfig>,
     ) -> Result<Option<String>, String> {
         let recording = self
             .recording
@@ -367,7 +411,7 @@ impl DictationState {
             .expect("dictation state poisoned")
             .take()
             .ok_or_else(|| "no dictation take in progress".to_string())?;
-        transcribe_taken(self, transport, recording).await
+        transcribe_taken(self, transport, cleanup, recording).await
     }
 
     /// The lenient stop (the hotkey-watchdog side of the race with the
@@ -376,6 +420,7 @@ impl DictationState {
     pub async fn stop_take_if_any(
         &self,
         transport: &dyn DictationTransport,
+        cleanup: &Option<cleanup::CleanupConfig>,
     ) -> Result<Option<String>, String> {
         let recording = self
             .recording
@@ -383,7 +428,7 @@ impl DictationState {
             .expect("dictation state poisoned")
             .take();
         match recording {
-            Some(recording) => transcribe_taken(self, transport, recording).await,
+            Some(recording) => transcribe_taken(self, transport, cleanup, recording).await,
             None => {
                 log::info!("dictation: stop with no live take (already ended)");
                 Ok(None)
@@ -399,11 +444,12 @@ impl DictationState {
     pub async fn stop_take_if_token(
         &self,
         transport: &dyn DictationTransport,
+        cleanup: &Option<cleanup::CleanupConfig>,
         token: u64,
     ) -> Result<Option<String>, String> {
         let recording = self.take_if_token(token);
         match recording {
-            Some(recording) => transcribe_taken(self, transport, recording).await,
+            Some(recording) => transcribe_taken(self, transport, cleanup, recording).await,
             None => {
                 log::info!("dictation: auto-stop skipped (take already ended or superseded)");
                 Ok(None)
@@ -506,10 +552,13 @@ pub async fn dictate_stop(
 /// Finalizes an already-taken recording and uploads it: normalization,
 /// wav encode, transport upload. A take the silence gate closed is a
 /// saved discards path — Ok(None) (no paste, no slot) unless
-/// save-discarded stored the flagged entry (#199).
+/// save-discarded stored the flagged entry (#199). A configured cleanup
+/// pass runs after the upload resolves; its raw input and its receipt
+/// land in the store entry.
 async fn transcribe_taken(
     state: &DictationState,
     transport: &dyn DictationTransport,
+    cleanup: &Option<cleanup::CleanupConfig>,
     recording: Recording,
 ) -> Result<Option<String>, String> {
     match recording.finalize() {
@@ -533,12 +582,29 @@ async fn transcribe_taken(
                 );
                 e
             })?;
+            let (text, raw) = apply_cleanup(cleanup.clone(), text).await;
+            // the chain receipt names the cleanup leg so the panel's
+            // audit trail says what polished the text (a pass that never
+            // ran appends nothing — the pre-cleanup receipt stands)
+            let chain = match (&raw, &cleanup) {
+                (Some(_), Some(config)) => {
+                    format!(
+                        "pipeline:gate=open,cleanup={};{receipt}",
+                        if config.model.is_empty() {
+                            "server-default"
+                        } else {
+                            &config.model
+                        }
+                    )
+                }
+                _ => format!("pipeline:gate=open;{receipt}"),
+            };
             // the completed take lands in the store with its own audio:
             // the Re-transcribe input (#199/#200)
             state.record_take(TakeRecord {
                 text: text.clone(),
-                raw: None,
-                chain: Some(format!("pipeline:gate=open;{receipt}")),
+                raw,
+                chain: Some(chain),
                 created_ms: now_ms(),
                 duration_ms,
                 wav: Some(wav),
@@ -614,6 +680,38 @@ pub fn prepare_transport(app: &tauri::AppHandle<tauri::Wry>) -> Result<HttpTrans
     HttpTransport::with_model(&endpoint, &model).map_err(|e| e.to_string())
 }
 
+/// The cleanup pass's per-take config, resolved the same way the
+/// transport is: `None` while the settings URL is empty — the pass
+/// never runs and the transcript stands as final.
+pub fn prepare_cleanup(app: &tauri::AppHandle<tauri::Wry>) -> Option<cleanup::CleanupConfig> {
+    let settings: tauri::State<crate::settings::SettingsCell> = app.state();
+    settings.with(|s| {
+        cleanup::CleanupConfig::from_settings(
+            &s.dictation_cleanup_endpoint,
+            &s.dictation_cleanup_model,
+            &s.dictation_cleanup_prompt,
+        )
+    })
+}
+
+/// One transcript's configured cleanup: runs the pass when one is
+/// configured and lands the cleaned text, or keeps the transcript when
+/// the pass is off or failed. Returns (final, raw) — `raw` is the
+/// pre-cleanup transcript, kept only when the pass actually ran, as the
+/// store entry's raw view.
+async fn apply_cleanup(
+    config: Option<cleanup::CleanupConfig>,
+    transcript: String,
+) -> (String, Option<String>) {
+    match config {
+        Some(config) => match cleanup::cleanup_transcript(&config, &transcript).await {
+            Some(cleaned) => (cleaned, Some(transcript)),
+            None => (transcript, None),
+        },
+        None => (transcript, None),
+    }
+}
+
 /// The take-ending paths, distinguished by who may end the live take:
 /// - `stop_take_and_deliver` (the dev command): strict — stopping with no
 ///   take live errors, so a mis-scripted trigger fails loudly.
@@ -627,7 +725,8 @@ pub async fn stop_take_and_deliver(
     state: &DictationState,
 ) -> Result<Option<String>, String> {
     let transport = prepare_transport(app)?;
-    let text = state.stop_take(&transport).await?;
+    let cleanup = prepare_cleanup(app);
+    let text = state.stop_take(&transport, &cleanup).await?;
     finish_take_and_deliver(app, state, text).await
 }
 
@@ -636,7 +735,8 @@ pub async fn release_take_and_deliver(
     state: &DictationState,
 ) -> Result<Option<String>, String> {
     let transport = prepare_transport(app)?;
-    let text = state.stop_take_if_any(&transport).await?;
+    let cleanup = prepare_cleanup(app);
+    let text = state.stop_take_if_any(&transport, &cleanup).await?;
     finish_take_and_deliver(app, state, text).await
 }
 
@@ -646,7 +746,10 @@ pub async fn auto_stop_take_and_deliver(
     token: u64,
 ) -> Result<Option<String>, String> {
     let transport = prepare_transport(app)?;
-    let text = state.stop_take_if_token(&transport, token).await?;
+    let cleanup = prepare_cleanup(app);
+    let text = state
+        .stop_take_if_token(&transport, &cleanup, token)
+        .await?;
     finish_take_and_deliver(app, state, text).await
 }
 
@@ -891,7 +994,7 @@ mod tests {
         let state = DictationState::default();
         let stub = RecordingStubTransport::ok("x");
         assert_eq!(
-            state.stop_take(&stub).await.unwrap_err(),
+            state.stop_take(&stub, &None).await.unwrap_err(),
             "no dictation take in progress"
         );
     }
@@ -1030,7 +1133,10 @@ mod tests {
         let (_dir, _seed, state) = panel_state();
         let id = state.history()[0].id;
         let stub = crate::dictation::transport::RecordingStubTransport::ok("polished again");
-        let text = state.retranscribe(&stub, id).await.expect("reworded");
+        let text = state
+            .retranscribe(&stub, &None, id)
+            .await
+            .expect("reworded");
         assert_eq!(text, "polished again");
         let row = state
             .history()
@@ -1062,6 +1168,7 @@ mod tests {
             state
                 .retranscribe(
                     &crate::dictation::transport::RecordingStubTransport::ok("x"),
+                    &None,
                     row.id
                 )
                 .await
@@ -1080,7 +1187,7 @@ mod tests {
             result: Err(crate::dictation::transport::TransportError::Http(500)),
         };
         assert!(
-            state.retranscribe(&failing, id).await.is_err(),
+            state.retranscribe(&failing, &None, id).await.is_err(),
             "a failing upload is a refusal"
         );
         assert_eq!(
@@ -1099,6 +1206,7 @@ mod tests {
             state
                 .retranscribe(
                     &crate::dictation::transport::RecordingStubTransport::ok("x"),
+                    &None,
                     text_only_id
                 )
                 .await

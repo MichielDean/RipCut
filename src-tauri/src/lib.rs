@@ -987,6 +987,7 @@ pub fn run() {
             dictation::dictation_list_devices,
             dictation::dictation_prewarm,
             dictation::dictation_test_connection,
+            dictation::dictation_cleanup_test_connection,
             panel::panel_log,
             panel::dictation_panel_report,
             panel::dictation_history,

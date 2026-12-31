@@ -140,6 +140,17 @@ pub struct Settings {
     /// the same wire behavior as before this field existed, so an
     /// unconfigured install uploads the identical form.
     pub dictation_model: String,
+    /// The cleanup (LLM) server root, e.g. `http://192.168.1.20:11434/v1`
+    /// (an OpenAI-compatible base — Ollama serves `/v1`, as does
+    /// api.openai.com). Empty default: the pass never runs and the
+    /// dictation server's transcript stands as final.
+    pub dictation_cleanup_endpoint: String,
+    /// The cleanup model, from the cleanup server's `/models` list.
+    /// Empty means the server's own default.
+    pub dictation_cleanup_model: String,
+    /// The cleanup system prompt. Empty = the built-in default polish
+    /// prompt (see dictation::cleanup::DEFAULT_PROMPT).
+    pub dictation_cleanup_prompt: String,
     /// Password/exclusion rules: skip capture on a content-regex match
     /// (optionally process-scoped), an excluded source process, or a
     /// do-not-monitor marker convention. Default: the major password
@@ -237,6 +248,9 @@ impl Default for Settings {
             dictation_endpoint: String::new(),
             dictation_device: String::new(),
             dictation_model: String::new(),
+            dictation_cleanup_endpoint: String::new(),
+            dictation_cleanup_model: String::new(),
+            dictation_cleanup_prompt: String::new(),
             exclusions: crate::exclusions::default_rules(),
             window_size: None,
         }
@@ -466,6 +480,14 @@ pub enum FieldPatch {
     /// first-run 'not configured' state — clearing the URL must never
     /// strand the app calling a remembered one.
     DictationEndpoint(String),
+    /// The cleanup (LLM) server root. An empty value disables the
+    /// cleanup pass entirely. Same format rules as
+    /// DictationEndpoint: a plain URL only.
+    DictationCleanupEndpoint(String),
+    /// The cleanup model name; empty = the cleanup server's default.
+    DictationCleanupModel(String),
+    /// The cleanup system prompt; empty = the built-in default.
+    DictationCleanupPrompt(String),
     /// The remembered input-device name for dictation; empty = system
     /// default. Any name is storable (a device can vanish — a mid-run
     /// disconnect); the capture side resolves and errors honestly at
@@ -703,6 +725,28 @@ fn commit(updated: &mut Settings, patch: FieldPatch) -> Result<Option<EffectKind
         }
         FieldPatch::DictationModel(model) => {
             updated.dictation_model = model.trim().to_string();
+        }
+        FieldPatch::DictationCleanupEndpoint(url) => {
+            let trimmed = url.trim().to_string();
+            if !trimmed.is_empty() {
+                // Same format authority as the dictation endpoint: an
+                // http(s) URL validated at the settings seam, never at
+                // the first take.
+                let parsed = reqwest::Url::parse(&trimmed)
+                    .map_err(|e| format!("invalid cleanup endpoint {trimmed:?}: {e}"))?;
+                if parsed.scheme() != "http" && parsed.scheme() != "https" {
+                    return Err(format!(
+                        "invalid cleanup endpoint {trimmed:?} (expected an http(s):// URL)"
+                    ));
+                }
+            }
+            updated.dictation_cleanup_endpoint = trimmed;
+        }
+        FieldPatch::DictationCleanupModel(model) => {
+            updated.dictation_cleanup_model = model.trim().to_string();
+        }
+        FieldPatch::DictationCleanupPrompt(prompt) => {
+            updated.dictation_cleanup_prompt = prompt;
         }
         FieldPatch::DictationKeepInHistory(value) => {
             updated.dictation_keep_in_history = value;
@@ -1610,6 +1654,9 @@ mod tests {
             dictation_endpoint: "http://192.168.1.20:11435".into(),
             dictation_device: "Blue Yeti".into(),
             dictation_model: "parakeet".into(),
+            dictation_cleanup_endpoint: "http://192.168.1.20:11434/v1".into(),
+            dictation_cleanup_model: "llama3.2:3b".into(),
+            dictation_cleanup_prompt: "keep it verbatim".into(),
             exclusions: vec![ExclusionRule::scoped("secret-[0-9]+", Some("Vault"))],
             window_size: Some(WindowSize {
                 width: 700,

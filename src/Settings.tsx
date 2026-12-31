@@ -76,6 +76,15 @@ export interface TestConnectionResult {
   error: string | null;
 }
 
+// The shape dictation_cleanup_test_connection answers (Rust
+// CleanupTestConnection): the cleanup probe's model list plus an honest
+// error when the server is unreachable.
+export interface CleanupTestResult {
+  ok: boolean;
+  models: string[];
+  error: string | null;
+}
+
 // One exclusion rule per editor line: `regex | process` (the process part
 // optional). Empty patterns with a process scope exclude every capture
 // from that process.
@@ -126,6 +135,9 @@ export default function SettingsPage() {
     dictation_trigger_mode: "hold",
     dictation_device: "",
     dictation_model: "",
+    dictation_cleanup_endpoint: "",
+    dictation_cleanup_model: "",
+    dictation_cleanup_prompt: "",
     dictation_endpoint: "",
     dictation_keep_in_history: false,
     dictation_save_discarded: false,
@@ -144,6 +156,11 @@ export default function SettingsPage() {
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null);
   const [testInFlight, runTest] = useSingleFlight();
   const [prewarmInFlight, runPrewarm] = useSingleFlight();
+  // Cleanup server state: its own model list and probe, discovered the
+  // same way the dictation server's models are (the button's /models).
+  const [cleanupModels, setCleanupModels] = useState<string[]>([]);
+  const [cleanupTestResult, setCleanupTestResult] = useState<CleanupTestResult | null>(null);
+  const [cleanupTestInFlight, runCleanupTest] = useSingleFlight();
   const [updateStatus, setUpdateStatus] = useState("");
   // Launch-at-login is an OS-level registration, not a settings.json field:
   // it loads from and writes to the OS directly (applies immediately, no
@@ -190,6 +207,9 @@ export default function SettingsPage() {
   // default — the value stays selectable, so recommitting still works.
   const knownSavedModel =
     draft.dictation_model === "" || models.includes(draft.dictation_model);
+  const knownSavedCleanupModel =
+    draft.dictation_cleanup_model === "" ||
+    cleanupModels.includes(draft.dictation_cleanup_model);
 
   useEffect(() => {
     document.body.classList.add("settings-open");
@@ -211,6 +231,9 @@ export default function SettingsPage() {
         dictation_endpoint: loaded.dictation_endpoint ?? "",
         dictation_device: loaded.dictation_device ?? "",
         dictation_model: loaded.dictation_model ?? "",
+        dictation_cleanup_endpoint: loaded.dictation_cleanup_endpoint ?? "",
+        dictation_cleanup_model: loaded.dictation_cleanup_model ?? "",
+        dictation_cleanup_prompt: loaded.dictation_cleanup_prompt ?? "",
         dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
         dictation_save_discarded: loaded.dictation_save_discarded ?? false,
         exclusionsText: exclusionsToText(exclusions ?? []),
@@ -283,6 +306,26 @@ export default function SettingsPage() {
           ok: false,
           ready: null,
           model: null,
+          models: [],
+          error: String(error),
+        });
+      }
+    });
+
+  const testCleanupConnection = () =>
+    runCleanupTest(async () => {
+      setCleanupTestResult(null);
+      try {
+        const result = await invoke<CleanupTestResult>(
+          commands.dictationCleanupTest,
+          { endpoint: draft.dictation_cleanup_endpoint.trim() },
+        );
+        setCleanupTestResult(result);
+        // the probe is also the cleanup model picker's discovery
+        if (Array.isArray(result.models)) setCleanupModels(result.models);
+      } catch (error) {
+        setCleanupTestResult({
+          ok: false,
           models: [],
           error: String(error),
         });
@@ -378,6 +421,9 @@ export default function SettingsPage() {
             dictation_endpoint: loaded.dictation_endpoint ?? "",
             dictation_device: loaded.dictation_device ?? "",
             dictation_model: loaded.dictation_model ?? "",
+            dictation_cleanup_endpoint: loaded.dictation_cleanup_endpoint ?? "",
+            dictation_cleanup_model: loaded.dictation_cleanup_model ?? "",
+            dictation_cleanup_prompt: loaded.dictation_cleanup_prompt ?? "",
             dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
             dictation_save_discarded: loaded.dictation_save_discarded ?? false,
             exclusionsText: d.exclusionsText,
@@ -637,6 +683,95 @@ export default function SettingsPage() {
             </option>
           ))}
         </select>
+      </label>
+
+      <label>
+        Cleanup server URL{" "}
+        <span className="hint">
+          (optional; an OpenAI-compatible LLM base, e.g.
+          http://192.168.1.20:11434/v1 — empty = the dictation server's
+          transcript stands as final)
+        </span>
+        <input
+          type="text"
+          placeholder="http://<server>:11434/v1"
+          spellCheck={false}
+          value={draft.dictation_cleanup_endpoint}
+          onChange={(e) =>
+            setDraft((d) => ({ ...d, dictation_cleanup_endpoint: e.target.value }))
+          }
+          onBlur={(e) =>
+            void applyField("dictation_cleanup_endpoint", e.target.value.trim())
+          }
+        />
+      </label>
+
+      <div className="actions-row">
+        <button
+          disabled={draft.dictation_cleanup_endpoint.trim() === "" || cleanupTestInFlight}
+          onClick={testCleanupConnection}
+        >
+          Test cleanup connection
+        </button>
+        {cleanupTestResult && (
+          <span className="hint" data-testid="dictation-cleanup-test-result">
+            {cleanupTestResult.ok
+              ? `Connected — models: ${cleanupTestResult.models.join(", ") || "(server default only)"}`
+              : `Connection failed: ${cleanupTestResult.error}`}
+          </span>
+        )}
+        {cleanupTestResult === null &&
+          draft.dictation_cleanup_endpoint.trim() === "" && (
+            <span className="hint">
+              Set the cleanup URL, then run the test — the network stays
+              quiet while it is empty.
+            </span>
+          )}
+      </div>
+
+      <label>
+        Cleanup model{" "}
+        <span className="hint">
+          (from the cleanup server's model list; empty = server default)
+        </span>
+        <select
+          value={draft.dictation_cleanup_model}
+          onChange={(e) => {
+            const v = e.target.value;
+            setDraft((d) => ({ ...d, dictation_cleanup_model: v }));
+            void applyField("dictation_cleanup_model", v);
+          }}
+        >
+          {!knownSavedCleanupModel && (
+            <option value={draft.dictation_cleanup_model}>
+              {draft.dictation_cleanup_model} (unavailable)
+            </option>
+          )}
+          <option value="">Cleanup server default</option>
+          {cleanupModels.map((model) => (
+            <option key={model} value={model}>
+              {model}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label>
+        Cleanup prompt{" "}        <span className="hint">
+          (what the cleanup does with the transcript; empty = the built-in
+          polish default — punctuation, filler removal, meaning preserved)
+        </span>
+        <textarea
+          rows={3}
+          spellCheck={false}
+          value={draft.dictation_cleanup_prompt}
+          onChange={(e) =>
+            setDraft((d) => ({ ...d, dictation_cleanup_prompt: e.target.value }))
+          }
+          onBlur={(e) =>
+            void applyField("dictation_cleanup_prompt", e.target.value)
+          }
+        />
       </label>
 
       <label>

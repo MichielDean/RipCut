@@ -32,6 +32,9 @@ export const commands = {
   dictationListDevices: "dictation_list_devices",
   dictationPrewarm: "dictation_prewarm",
   dictationTest: "dictation_test_connection",
+  // Cleanup pass (dictation settings): the OpenAI-compatible cleanup
+  // server's model probe, its own button.
+  dictationCleanupTest: "dictation_cleanup_test_connection",
   // Dictation pill (ticket #197): stop/cancel route the same paths the
   // hotkey uses (executor.rs); report_pill is the pill's render receipt,
   // remember_position persists the drag destination.

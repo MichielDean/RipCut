@@ -23,6 +23,9 @@ export interface SettingsSnapshot {
   dictation_endpoint: string;
   dictation_device: string;
   dictation_model: string;
+  dictation_cleanup_endpoint: string;
+  dictation_cleanup_model: string;
+  dictation_cleanup_prompt: string;
   dictation_keep_in_history: boolean;
   dictation_save_discarded: boolean;
   exclusions: ExclusionRuleInput[];
@@ -43,6 +46,9 @@ export interface Draft {
   dictation_endpoint: string;
   dictation_device: string;
   dictation_model: string;
+  dictation_cleanup_endpoint: string;
+  dictation_cleanup_model: string;
+  dictation_cleanup_prompt: string;
   dictation_keep_in_history: boolean;
   dictation_save_discarded: boolean;
   exclusionsText: string;
@@ -73,6 +79,9 @@ export const FIELD_PATCH_TAGS = [
   "dictation_endpoint",
   "dictation_device",
   "dictation_model",
+  "dictation_cleanup_endpoint",
+  "dictation_cleanup_model",
+  "dictation_cleanup_prompt",
   "dictation_keep_in_history",
   "dictation_save_discarded",
   "exclusions",
