@@ -113,6 +113,17 @@ jobs:
           fi
           [[ -n "$VER" ]] || { echo "no version to stamp"; exit 1; }
           printf '{"version": "%s"}\n' "$VER" > src-tauri/version-override.json
+          # the override only reaches bundle metadata; the app's own version
+          # strings (CARGO_PKG_VERSION, package.json) read the modules, and
+          # a tag cut before the version-sync commit ships stale ones — so
+          # rewrite every module to the tagged version on the build tree
+          if [[ -n "$TAG" ]]; then
+            python3 -c "import json; [json.dump({**json.load(open(p)), 'version': '$VER'}, open(p, 'w'), indent=2) or open(p, 'a').write('\n') for p in ('package.json', 'src-tauri/tauri.conf.json')]"
+            sed -i 's/^version = ".*"$/version = "'"$VER"'"/' src-tauri/Cargo.toml
+            (cd src-tauri && cargo update -p ripcut >/dev/null)
+            grep -m1 '^version = ' src-tauri/Cargo.toml | grep -q "\"$VER\"" \
+              || { echo "error: Cargo.toml stamp failed"; exit 1; }
+          fi
       # Apple-silicon only (aarch64-apple-darwin = the runner's own target, so
       # no rustup target add): the Intel slice doubled every mac build and was
       # retired deliberately — the last Intel-compatible macOS loses security
