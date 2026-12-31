@@ -70,7 +70,7 @@ impl Role {
     }
 }
 
-/// How the dictation chord's press and release nest — the donor (freeflow)
+/// How the dictation chord's press and release nest — the donor chord
 /// hold/toggle latch. The mode is a settings fact, snapshotted per
 /// dispatch like the other facts, never core state.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

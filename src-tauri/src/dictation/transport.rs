@@ -43,8 +43,33 @@ impl std::fmt::Display for TransportError {
 pub trait DictationTransport: Send + Sync + 'static {
     /// Uploads a 16 kHz mono PCM16 WAV — with the optional multipart
     /// `context` field from decision #190 (None uploads the byte-identical
-    /// pre-v2 form) — and resolves with the polished transcript.
-    fn transcribe<'a>(&'a self, wav: Vec<u8>, context: Option<String>) -> TranscribeFut<'a>;
+    /// pre-v2 form) — tagged with `flow`, the dictation's trace id
+    /// (client-generated, `X-Flow-Id` header; the server stamps it through
+    /// every pipeline stage, so `ripcut-trace --flow <id>` joins the run).
+    /// Resolve value: the polished transcript.
+    fn transcribe_with_flow<'a>(
+        &'a self,
+        wav: Vec<u8>,
+        context: Option<String>,
+        flow: &'a str,
+    ) -> TranscribeFut<'a>;
+
+    /// A caller that has no trace-id need (test stubs) still uploads: the
+    /// id is generated here and dropped after — the wire contract is the
+    /// same, only the caller's join-back is.
+    fn transcribe<'a>(&'a self, wav: Vec<u8>, context: Option<String>) -> TranscribeFut<'a> {
+        Box::pin(async move {
+            let flow = new_flow_id();
+            self.transcribe_with_flow(wav, context, &flow).await
+        })
+    }
+}
+
+/// The client-side trace id: rc-prefixed, 10 hex chars — the shape the
+/// server itself used to mint, recognizable in a proxy log full of both.
+pub fn new_flow_id() -> String {
+    let simple = uuid::Uuid::new_v4().simple().to_string();
+    format!("rc-{}", &simple[..10])
 }
 
 /// True when a stop/transcribe failure is the transport reaching for a
@@ -266,7 +291,12 @@ fn default_client(timeout: &Duration) -> reqwest::Client {
 }
 
 impl DictationTransport for HttpTransport {
-    fn transcribe<'a>(&'a self, wav: Vec<u8>, context: Option<String>) -> TranscribeFut<'a> {
+    fn transcribe_with_flow<'a>(
+        &'a self,
+        wav: Vec<u8>,
+        context: Option<String>,
+        flow: &'a str,
+    ) -> TranscribeFut<'a> {
         Box::pin(async move {
             let mut last_err: Option<TransportError> = None;
             for attempt in 0..=self.retry.max_retries {
@@ -274,7 +304,7 @@ impl DictationTransport for HttpTransport {
                     let backoff = self.retry.base_backoff * attempt;
                     tokio::time::sleep(backoff).await;
                 }
-                log::info!("dictation transport: attempt {attempt} begin");
+                log::info!("dictation transport: attempt {attempt} begin, flow={flow}");
                 let started = Instant::now();
                 let part = Part::bytes(wav.clone())
                     .file_name("dictation.wav")
@@ -305,6 +335,7 @@ impl DictationTransport for HttpTransport {
                 match self
                     .client
                     .post(&self.endpoint)
+                    .header("X-Flow-Id", flow)
                     .multipart(form)
                     .send()
                     .await
@@ -380,7 +411,12 @@ impl RecordingStubTransport {
 }
 
 impl DictationTransport for RecordingStubTransport {
-    fn transcribe<'a>(&'a self, wav: Vec<u8>, _context: Option<String>) -> TranscribeFut<'a> {
+    fn transcribe_with_flow<'a>(
+        &'a self,
+        wav: Vec<u8>,
+        _context: Option<String>,
+        _flow: &'a str,
+    ) -> TranscribeFut<'a> {
         self.log.lock().expect("stub log poisoned").push(wav);
         Box::pin(async move { self.result.clone() })
     }
@@ -400,6 +436,9 @@ mod tests {
         /// asserts inspect the exact multipart bytes); shared with the
         /// accept loop
         bodies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        /// every request's raw header block, latest first (header-contract
+        /// asserts inspect the exact wire names/values)
+        headers: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     struct CapturedRequest {
@@ -417,6 +456,8 @@ mod tests {
             let responses = responses.to_vec();
             let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let thread_bodies = bodies.clone();
+            let server_headers = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let thread_headers = server_headers.clone();
             std::thread::spawn(move || {
                 for status in responses {
                     let (mut stream, _) = listener.accept().expect("accept");
@@ -485,6 +526,10 @@ mod tests {
                         .lock()
                         .expect("stub bodies")
                         .insert(0, body_str);
+                    thread_headers
+                        .lock()
+                        .expect("stub headers")
+                        .insert(0, headers.clone());
 
                     let response = if status == 200 {
                         format!(
@@ -499,7 +544,11 @@ mod tests {
                     stream.write_all(response.as_bytes()).expect("stub write");
                 }
             });
-            Self { addr, bodies }
+            Self {
+                addr,
+                bodies,
+                headers: server_headers,
+            }
         }
     }
 
@@ -516,6 +565,42 @@ mod tests {
             max_retries: 2,
             base_backoff: Duration::from_millis(10),
         }
+    }
+
+    #[tokio::test]
+    async fn the_request_carries_the_flow_id_header() {
+        let server = StubServer::spawn(&[200]);
+        let transport =
+            HttpTransport::with_retry(&stub_url(&server), quick_retry(), Duration::from_secs(5))
+                .unwrap();
+        transport
+            .transcribe_with_flow(
+                encode_wav_pcm16(&[100, -100, 300], PCM16_SAMPLE_RATE),
+                None,
+                "rc-test123456",
+            )
+            .await
+            .expect("transcribe ok");
+        let headers = server
+            .headers
+            .lock()
+            .expect("headers")
+            .pop()
+            .expect("request seen");
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("x-flow-id: rc-test123456"),
+            "the X-Flow-Id trace header must ride every transcribe request, got: {headers:.300}"
+        );
+    }
+
+    #[tokio::test]
+    async fn generated_flow_ids_are_rc_prefixed_hex() {
+        let id = new_flow_id();
+        let trimmed = id.strip_prefix("rc-").expect("rc- prefix");
+        assert_eq!(trimmed.len(), 10);
+        assert!(trimmed.chars().all(|c| c.is_ascii_hexdigit()), "{id}");
     }
 
     #[tokio::test]
