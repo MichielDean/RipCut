@@ -44,10 +44,10 @@ Grab your installer from the
 
 ## Update
 
-Tray icon → Settings → **Check for updates**, or right-click the tray icon →
-**Check for updates…** (the result shows in the Settings window's status line;
-an available version installs itself and the app restarts). Or download the
-latest installer.
+Tray icon → Settings → General tab → **Check for updates**, or right-click the
+tray icon → **Check for updates…** (the result shows in the Settings window's
+status line; an available version installs itself and the app restarts). Or
+download the latest installer.
 
 The running version shows in the tray menu (under **RipCut v…**) and beside
 the update button in Settings.
@@ -135,11 +135,11 @@ globally (bezel open or closed).
 
 ### Settings
 
-Tray icon → preferences. The window has two tabs — **Clipboard** (paste,
-walk-back, walk-forward and resend-last hotkeys — empty means disabled, history depth, cancel key, start-minimized, move-pasted-to-top, launch-at-login,
-exclusion rules) and **Dictation** (dictation hotkey, trigger mode (hold:
+Tray icon → preferences. The window has three tabs — **General** (start-minimized, launch-at-login, check-for-updates with the app version), **Clipboard** (paste,
+walk-back, walk-forward and resend-last hotkeys — empty means disabled, history depth, cancel key,
+move-pasted-to-top, exclusion rules) and **Dictation** (dictation hotkey, trigger mode (hold:
 press to talk, release to send — default; toggle: each press flips),
-server URL, connection test, microphone, dictation history toggles).
+server URL, connection test, model, microphone, dictation history toggles).
 The dictation hotkey registers globally on every platform;
 macOS asks for microphone access the first time a take starts (denial
 degrades to a logged dictation error, not a crash). Changes apply instantly
