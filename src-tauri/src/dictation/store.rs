@@ -65,9 +65,9 @@ pub struct DictationEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<String>,
     /// A discarded take (cancelled via the discard gesture, or a
-    /// failed/empty capture), stored only when save-discarded is on. The
-    /// panel's Show-Discarded read (`#200`) picks these out; the default
-    /// history read skips them. `text` is empty for these entries.
+    /// failed/empty capture). The panel's Show-Discarded read (`#200`)
+    /// picks these out; the default history read skips them. `text` is
+    /// empty for these entries.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub discarded: bool,
     /// Why the take was discarded (the capture error or the discard
@@ -493,6 +493,13 @@ impl DictationStore {
                 return;
             }
         };
+        // the parent dir may not exist yet (first text-only take on a
+        // fresh profile skips write_audio): create it before the temp
+        // write or every save fails silently
+        if let Some(Err(e)) = self.path.parent().map(fs::create_dir_all) {
+            log::error!("dictation store dir create failed: {e}");
+            return;
+        }
         let tmp = tmp_path(&self.path);
         let write = fs::File::create(&tmp)
             .and_then(|mut f| {
@@ -763,7 +770,7 @@ mod tests {
 
     #[test]
     fn sub_second_applies_even_to_discarded_takes() {
-        // save-discarded never overrides the floor: a sub-1s discard stores
+        // the sub-second floor covers discards too: a sub-1s discard stores
         // nothing either
         let (_dir, mut s) = fresh();
         assert!(
@@ -789,7 +796,7 @@ mod tests {
                 note: Some("capture stream error: gone".into()),
                 ..take("", 1)
             })
-            .expect("save-discarded take stored");
+            .expect("discarded take stored");
         assert!(entry.discarded, "the flag the Show-Discarded read picks");
         assert!(entry.audio.is_none());
         assert!(entry.note.is_some());
