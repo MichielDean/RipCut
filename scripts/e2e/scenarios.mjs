@@ -23,7 +23,15 @@ import path from 'node:path';
 import { pollUntil, sleep } from './harness/lib/poll.mjs';
 import { makeMinimalRedPng } from './harness/lib/red-png.mjs';
 
-const uid = () => crypto.randomBytes(4).toString('hex');
+// hex-without-a/b: the search scenarios match the seeded text on a
+// single 'ab' occurrence, and a random uid that happens to carry one
+// ('3244a7ab') makes the fixture ambiguous and fails the leg (run
+// 53040108029) — every scenario seed is unique-uid only, so the charset
+// loses nothing and keeps the match counts honest
+const uid = () => crypto
+  .randomBytes(4)
+  .toString('hex')
+  .replace(/[ab]/g, (c) => (c === 'a' ? 'c' : 'd'));
 
 // ── capture ───────────────────────────────────────────────────────────
 export async function captureText(ctx) {
