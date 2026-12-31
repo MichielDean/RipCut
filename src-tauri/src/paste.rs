@@ -54,9 +54,11 @@ fn wait_for_paste_read(cap_ms: u64) {
 
     let me = std::process::id();
     let start = Instant::now();
-    // the injected chord needs a beat to land before the target may be
-    // expected to read
-    std::thread::sleep(Duration::from_millis(80));
+    // the observation starts immediately: a fast paste target reads the
+    // clipboard within milliseconds of the injected keystroke, and any
+    // grace sleep past that read is a slow restore for everyone. Foreign
+    // reads observed here are readers of the transcript itself (the
+    // paste target, or a history manager), not bystanders.
     // a clipboard read's open/close cycle can be sub-millisecond: the
     // first stretch spins without sleeping so a fast reader's open
     // window is still sampled; the tail backs off to a gentle cadence
@@ -384,12 +386,7 @@ fn write_selected_item(
                         .ok_or_else(|| "plain fallback failed".into())
                 }),
                 None => match mode {
-                    pasteplan::WriteMode::Recorded => {
-                        match app.clipboard().write_text(item.content.clone()) {
-                            Ok(()) => Ok(()),
-                            Err(e) => Err(e.to_string()),
-                        }
-                    }
+                    pasteplan::WriteMode::Recorded => write_text_retrying(app, &item.content),
                     pasteplan::WriteMode::Concealed => write_concealed_text(&item.content),
                 },
             };
@@ -432,8 +429,40 @@ fn write_selected_item(
     }
 }
 
-/// Writes a text/html + plain-text pair in one operation (macOS: set both
-/// pasteboard flavors; Windows: CF_UNICODETEXT plus the "HTML Format"
+/// windows clipboard writes fail transiently when another process holds
+/// the clipboard open at the write (the e2e beat server, the mirror
+/// target's pump, our own poller — any of them): SetClipboardData loses
+/// to the holder and the plain write reports "Could not place the
+/// specified text". A short retry sequence turns the collision into a
+/// delay; every attempt re-opens the clipboard fresh.
+fn write_text_retrying(app: &tauri::AppHandle<tauri::Wry>, text: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        let mut last_error = String::from("no write attempt");
+        for attempt in 0..4 {
+            match app.clipboard().write_text(text.to_owned()) {
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    last_error = e.to_string();
+                    if attempt < 3 {
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                    }
+                }
+            }
+        }
+        Err(last_error)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard()
+            .write_text(text.to_owned())
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Writes a text/html + plain-text pair in one operation (macOS: set both/// pasteboard flavors; Windows: CF_UNICODETEXT plus the "HTML Format"
 /// registered format; Linux: the text/html MIME beside plain text). Used
 /// for paste-back of HTML-flavored captures.
 fn write_rich_clipboard(text: &str, html: &str) -> Result<(), String> {

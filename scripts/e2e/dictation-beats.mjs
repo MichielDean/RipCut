@@ -34,7 +34,7 @@ const SETTINGS_TRANSCRIPT = 'e2e settings-endpoint dictation transcript take';
 
 // the pre-dictation clipboard sentinel: the restore leg keys on this
 // exact text being back on the system clipboard after delivery
-const PRE_CLIP = 'e2e pre-dictation clipboard sentinel';
+const PRE_CLIP = 'e2e-pre-dictation-clipboard-sentinel';
 
 const readIf = (p) => {
   try {
