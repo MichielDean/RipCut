@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { commands } from "./commands";
+import { listen } from "@tauri-apps/api/event";
+import { commands, events } from "./commands";
 
 /**
  * The dictation history panel (ticket #200): the tray-opened window
@@ -97,6 +98,10 @@ export default function Panel() {
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
+    // Load again whenever the panel window regains focus (the window is
+    // kept alive, so opening it after a dictation must not read stale
+    // state) and whenever a dictation take reaches a terminal stage on
+    // the shared dictation-state channel (delivered, discarded, error…).
     const load = async () => {
       try {
         const rows = await invoke<DictationEntryView[]>(commands.dictationHistory);
@@ -107,7 +112,27 @@ export default function Panel() {
       // even on error the read settled (the receipt gate keys off loaded)
       setLoaded(true);
     };
+    const onWindowFocus = () => void load();
+    window.addEventListener("focus", onWindowFocus);
     void load();
+    let offState: (() => void) | null = null;
+    void listen<{ stage: string }>(events.dictationState, (event) => {
+      if (
+        ["delivered", "discarded", "cancelled", "unavailable", "error"].includes(
+          event.payload.stage,
+        )
+      ) {
+        void load();
+      }
+    })
+      .then((off) => {
+        offState = off;
+      })
+      .catch(() => {});
+    return () => {
+      window.removeEventListener("focus", onWindowFocus);
+      offState?.();
+    };
   }, []);
 
   const visible = useMemo(

@@ -18,13 +18,13 @@ export interface SettingsSnapshot {
   history_limit: number;
   cancel_key: string;
   dictation_trigger_mode: string;
+  pill_placement: string;
   start_minimized: boolean;
   move_pasted_to_top: boolean;
   dictation_endpoint: string;
   dictation_device: string;
   dictation_model: string;
   dictation_keep_in_history: boolean;
-  dictation_save_discarded: boolean;
   exclusions: ExclusionRuleInput[];
   window_size?: { width: number; height: number };
 }
@@ -38,13 +38,13 @@ export interface Draft {
   history_limit: number;
   cancel_key: string;
   dictation_trigger_mode: string;
+  pill_placement: string;
   start_minimized: boolean;
   move_pasted_to_top: boolean;
   dictation_endpoint: string;
   dictation_device: string;
   dictation_model: string;
   dictation_keep_in_history: boolean;
-  dictation_save_discarded: boolean;
   exclusionsText: string;
 }
 
@@ -66,6 +66,7 @@ export const FIELD_PATCH_TAGS = [
   "hotkey_dictate",
   "hotkey_resend",
   "dictation_trigger_mode",
+  "pill_placement",
   "history_limit",
   "cancel_key",
   "start_minimized",
@@ -74,7 +75,6 @@ export const FIELD_PATCH_TAGS = [
   "dictation_device",
   "dictation_model",
   "dictation_keep_in_history",
-  "dictation_save_discarded",
   "exclusions",
   "window_size",
 ] as const;
