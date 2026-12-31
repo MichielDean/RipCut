@@ -139,6 +139,8 @@ export default function SettingsPage() {
     dictation_cleanup_endpoint: "",
     dictation_cleanup_model: "",
     dictation_cleanup_prompt: "",
+    dictation_custom_names: "",
+    dictation_custom_dictionary: "",
     dictation_endpoint: "",
     dictation_keep_in_history: false,
     exclusionsText: "",
@@ -234,6 +236,8 @@ export default function SettingsPage() {
         dictation_cleanup_endpoint: loaded.dictation_cleanup_endpoint ?? "",
         dictation_cleanup_model: loaded.dictation_cleanup_model ?? "",
         dictation_cleanup_prompt: loaded.dictation_cleanup_prompt ?? "",
+        dictation_custom_names: loaded.dictation_custom_names ?? "",
+        dictation_custom_dictionary: loaded.dictation_custom_dictionary ?? "",
         pill_placement: loaded.pill_placement ?? "bottom-center",
         dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
         exclusionsText: exclusionsToText(exclusions ?? []),
@@ -424,6 +428,8 @@ export default function SettingsPage() {
             dictation_cleanup_endpoint: loaded.dictation_cleanup_endpoint ?? "",
             dictation_cleanup_model: loaded.dictation_cleanup_model ?? "",
             dictation_cleanup_prompt: loaded.dictation_cleanup_prompt ?? "",
+            dictation_custom_names: loaded.dictation_custom_names ?? "",
+            dictation_custom_dictionary: loaded.dictation_custom_dictionary ?? "",
             pill_placement: loaded.pill_placement ?? "bottom-center",
             dictation_keep_in_history: loaded.dictation_keep_in_history ?? false,
             exclusionsText: d.exclusionsText,
@@ -793,6 +799,50 @@ export default function SettingsPage() {
           onBlur={(e) =>
             void applyField("dictation_cleanup_prompt", e.target.value)
           }
+        />
+      </label>
+
+      <label>
+        Custom names{" "}
+        <span className="hint">
+          (names the cleanup corrects to their exact spelling when it
+          hears a phonetic near-miss, e.g. "cron thee" → Kranthi; one
+          per line, commas/semicolons also separate; empty = none sent)
+        </span>
+        <textarea
+          rows={2}
+          spellCheck={false}
+          value={draft.dictation_custom_names}
+          onChange={(e) =>
+            setDraft((d) => ({ ...d, dictation_custom_names: e.target.value }))
+          }
+          onBlur={(e) =>
+            void applyField("dictation_custom_names", e.target.value)
+          }
+          placeholder={"Kranthi\nMichiel"}
+        />
+      </label>
+
+      <label>
+        Custom dictionary{" "}
+        <span className="hint">
+          (corrections the cleanup applies anywhere it sees them; one
+          per line: wrong → right; empty = none sent)
+        </span>
+        <textarea
+          rows={2}
+          spellCheck={false}
+          value={draft.dictation_custom_dictionary}
+          onChange={(e) =>
+            setDraft((d) => ({
+              ...d,
+              dictation_custom_dictionary: e.target.value,
+            }))
+          }
+          onBlur={(e) =>
+            void applyField("dictation_custom_dictionary", e.target.value)
+          }
+          placeholder="olama -> Ollama"
         />
       </label>
 
