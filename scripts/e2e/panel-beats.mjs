@@ -86,7 +86,7 @@ const pressUntil = async (
     // the first attempts ride WM activation; from the attempt after that,
     // kicks add windowfocus + a pointer click for the widget focus race
     await os.panelFocus?.(attempts === 1);
-    if (pre) os.panelKey(pre);
+    if (pre) os.panelKey(pre, { pre: true });
     os.panelKey(key);
     attempts += 1;
     base += 1; // this press may land; its gesture receipt is the poll

@@ -410,32 +410,57 @@ fn e2e_watch_release(app: &tauri::App) {
                 if let Some(p) = panel_key_trigger.as_ref()
                     && p.exists()
                 {
-                    let key = std::fs::read_to_string(p).unwrap_or_default();
-                    let _ = std::fs::remove_file(p);
-                    let name = key.trim();
-                    // strict whitelist: only keys the panel's handlers
-                    // know, nothing that could smuggle script into the
-                    // eval below
-                    if name.len() <= 12 && name.chars().all(|c| c.is_ascii_alphabetic()) {
-                        match app_handle.get_webview_window(crate::panel::PANEL_LABEL) {
-                            Some(w) => {
-                                let js = format!(
-                                    "document.dispatchEvent(new KeyboardEvent('keydown', {{key: '{}', bubbles: true, cancelable: true}}));try {{ window.__TAURI_INTERNALS__.invoke('panel_log', {{ message: 'e2e panel-key tick: {}' }}); }} catch (e) {{ document.title = 'probe-failed'; }}",
-                                    name, name
-                                );
-                                let ok = w.eval(&js).is_ok();
-                                diag::app_log(
+                    // the file holds a press's key names (comma-separated,
+                    // whitelisted). The driver writes both of a mutation's
+                    // keys (arrow, then the gesture); the snippet dispatches
+                    // them with a frame between so React commits the arrow's
+                    // selection before the gesture's own dispatch arrives
+                    if let Ok(body) = std::fs::read_to_string(p) {
+                        let _ = std::fs::remove_file(p);
+                        let keys: Vec<&str> = body
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|k| {
+                                !k.is_empty()
+                                    && k.len() <= 12
+                                    && k.chars().all(|c| c.is_ascii_alphabetic())
+                            })
+                            .collect();
+                        if !keys.is_empty() {
+                            let stmts: String = keys
+                                .iter()
+                                .map(|name| {
+                                    format!(
+                                        "document.dispatchEvent(new KeyboardEvent('keydown', {{key: '{}', bubbles: true, cancelable: true}}));",
+                                        name
+                                    )
+                                })
+                                .collect::<Vec<String>>()
+                                .join("await new Promise((resolve) => requestAnimationFrame(resolve));\n");
+                            let js = format!(
+                                "(async () => {{\n{stmts}\ntry {{ await window.__TAURI_INTERNALS__.invoke('panel_log', {{ message: 'e2e panel-key tick: {}' }}); }} catch (e) {{ document.title = 'probe-failed'; }}\n}})();",
+                                keys.join("+")
+                            );
+                            match app_handle.get_webview_window(crate::panel::PANEL_LABEL) {
+                                Some(w) => {
+                                    let ok = w.eval(&js).is_ok();
+                                    diag::app_log(
+                                        &app_handle,
+                                        &format!(
+                                            "e2e panel-key dispatch: {} eval={}",
+                                            keys.join("+"),
+                                            ok
+                                        ),
+                                    );
+                                }
+                                None => diag::app_log(
                                     &app_handle,
-                                    &format!("e2e panel-key dispatch: key={} eval={}", name, ok),
-                                );
+                                    "e2e panel-key dispatch: panel window missing",
+                                ),
                             }
-                            None => diag::app_log(
-                                &app_handle,
-                                "e2e panel-key dispatch: panel window missing",
-                            ),
+                        } else {
+                            diag::app_log(&app_handle, "e2e panel-key dispatch: key rejected");
                         }
-                    } else {
-                        diag::app_log(&app_handle, "e2e panel-key dispatch: key rejected");
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
