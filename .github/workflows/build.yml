@@ -123,13 +123,15 @@ jobs:
       # no rustup target add): the Intel slice doubled every mac build and was
       # retired deliberately — the last Intel-compatible macOS loses security
       # support well before anyone would want this update.
-      - name: set up macOS code-signing identity
+      - name: verify macOS code-signing secrets exist
         # tauri's bundler imports this p12 (base64 pkcs12) into its own
         # temporary keychain from APPLE_CERTIFICATE / APPLE_CERTIFICATE_
         # PASSWORD and refuses to sign when the identity does not match
         # bundle.macOS.signingIdentity — CI never touches a keychain
-        # directly. macOS-only so the secret is not exported to the
-        # linux/windows build environments.
+        # directly. The secrets ride the build step's env (writing them
+        # through $GITHUB_ENV fails: the runner replaces secret values
+        # with *** in the env file). The vars are inert on the
+        # linux/windows runners — the bundler only reads them on macOS.
         if: inputs.heavy != 'false' && runner.os == 'macOS' && inputs.bundles != 'none'
         shell: bash
         env:
@@ -140,9 +142,7 @@ jobs:
             echo "error: MACOS_SIGNING_CERT_P12_B64 / MACOS_SIGNING_CERT_PASSWORD secrets are not configured" >&2
             exit 1
           fi
-          # GITHUB_ENV does not log its contents; the values stay masked
-          echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE" >> "$GITHUB_ENV"
-          echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
+          echo "macOS code-signing secrets present; identity RipCut Release will be applied"
       - name: build + sign release bundles
         if: inputs.heavy != 'false'
         working-directory: src-tauri
@@ -151,6 +151,11 @@ jobs:
           BUNDLES: ${{ inputs.bundles }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # macOS-only consumers: tauri's bundler imports this certificate
+          # into a temporary keychain before signing the app bundle; inert
+          # for the linux/windows steps of this same shared job
+          APPLE_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERT_P12_B64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
         run: |
           # "none" = --no-bundle: PR/dispatch runs need only the bins
           # for e2e; installers (and the signing they trigger) are built
