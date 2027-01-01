@@ -26,8 +26,13 @@ pub fn accessibility_prompt() {
 
     let key = CFString::new("AXTrustedCheckOptionPrompt");
     let options = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value())]);
+    // AXIsProcessTrustedWithOptions takes a CFDictionaryRef. `&options`
+    // points at the Rust wrapper struct, whose first field is the ref —
+    // passing it made HIServices read the wrapper as an objc object and
+    // segfault realizing a bogus class (macOS 26/27 crash reports).
+    let options_ref = options.as_concrete_TypeRef();
     unsafe {
-        let _ = AXIsProcessTrustedWithOptions(&options as *const _ as *const std::ffi::c_void);
+        let _ = AXIsProcessTrustedWithOptions(options_ref as *const std::ffi::c_void);
     }
 }
 

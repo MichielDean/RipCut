@@ -470,10 +470,9 @@ fn load_settings(app: &tauri::App) -> settings::Settings {
     settings
 }
 
-/// Logs the macOS Accessibility trust state. The grant is raised via System
-/// Settings (+ > /Applications/RipCut.app). The in-process
-/// AXIsProcessTrustedWithOptions prompt crashes inside
-/// HIServices/objc in this Tauri context — don't call it.
+/// Logs the macOS Accessibility trust state. The grant is raised via the
+/// short-lived child prompt (`--accessibility-prompt`) or the System
+/// Settings pane; see axpanel.rs module docs.
 #[cfg(target_os = "macos")]
 fn ensure_accessibility(app_handle: &tauri::AppHandle<tauri::Wry>) {
     let trusted = unsafe { AXIsProcessTrusted() };

@@ -4,9 +4,7 @@
 //! card it renders explains the permission, deep-links straight to the
 //! Accessibility pane and can raise the native macOS prompt. The prompt is
 //! raised by relaunching this binary with `--accessibility-prompt` (a
-//! short-lived child of the app bundle): the in-process
-//! `AXIsProcessTrustedWithOptions` call segfaults inside HIServices/objc in
-//! this Tauri context, and a same-bundle child keeps TCC
+//! short-lived child of the app bundle). A same-bundle child keeps TCC
 //! attribution on RipCut itself — prompting from a separate helper binary
 //! would register the grant under the helper and leave RipCut missing from
 //! the Accessibility list.
