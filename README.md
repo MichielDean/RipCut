@@ -40,7 +40,9 @@ in [Use it](#use-it).
 Grab your installer from the
 [releases page](https://github.com/MichielDean/RipCut/releases):
 
-- **macOS:** open the `.dmg`, drag RipCut to Applications. The installer is
+- **macOS:** open the `.dmg`, drag RipCut to Applications, then eject the
+  disk image — while it stays mounted its volume icon sits on the desktop.
+  The installer is
   self-signed; Gatekeeper asks once on first launch (right-click → Open).
   Grant Accessibility permission: RipCut shows a first-run card with a
   **Grant** button that raises the macOS prompt. If the prompt leads to an
