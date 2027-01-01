@@ -154,9 +154,9 @@ Esc — discards the take silently, globally (bezel open or closed).
 ### Settings
 
 Tray icon → preferences. The window has three tabs — **General** (start-minimized, launch-at-login, check-for-updates with the app version), **Clipboard** (paste,
-walk-back, walk-forward and resend-last hotkeys — empty means disabled;
+walk-back and walk-forward hotkeys —
 single keys without modifiers are valid binds, e.g. plain <kbd>F5</kbd> — history depth, cancel key,
-move-pasted-to-top, exclusion rules) and **Dictation** (dictation hotkey, trigger mode (hold:
+move-pasted-to-top, exclusion rules) and **Dictation** (dictation hotkey, resend-last hotkey — empty means disabled — trigger mode (hold:
 press to talk, release to send — default; toggle: each press flips),
 server URL, connection test, model, microphone, dictation history toggle).
 The dictation hotkey registers globally on every platform;
