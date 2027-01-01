@@ -11,6 +11,8 @@
 //! of the pane links. Permission raising is a job for System Settings.
 
 #[cfg(target_os = "macos")]
+use crate::diag;
+#[cfg(target_os = "macos")]
 use crate::keyhook;
 use serde::Serialize;
 
@@ -47,11 +49,27 @@ fn trusted_now() -> bool {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
+    fn CGRequestListenEventAccess() -> bool;
 }
 
 #[cfg(not(target_os = "macos"))]
 fn trusted_now() -> bool {
     true
+}
+
+/// Whether startup should fire the Input Monitoring registration request.
+///
+/// Contract (System Settings → Privacy & Security → Input Monitoring): the
+/// pane lists an app only after it has called
+/// `CGRequestListenEventAccess` at least once — preflight alone never
+/// registers it (reproduced on macOS 27.2.1: v1.33.8 preflights on every
+/// launch yet never appears in the pane, only Terminal's request is
+/// listed). So the request fires exactly when the cheap preflight says
+/// access is not yet granted; already-trusted startups never call it.
+// only the macos caller exists; linux keeps the fn for the contract tests
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn should_request_input_monitoring(preflight_trusted: bool) -> bool {
+    !preflight_trusted
 }
 
 /// Trust summary used at startup, before the webview exists: whether the
@@ -61,6 +79,33 @@ fn trusted_now() -> bool {
 pub fn initially_trusted() -> bool {
     trusted_now()
 }
+
+/// Fire the Input Monitoring registration request once per launch when
+/// access is not already granted. The request both flags macOS to list
+/// RipCut in the Input Monitoring pane and (macOS 27) raises the one-time
+/// system notice pointing at that pane; the in-app card keeps deep-linking
+/// there via ax_open_input_pane while the existing trust polling sees the
+/// grant and dismisses the card. Idempotent at the decision level: the
+/// call happens only on launches that start untrusted.
+#[cfg(target_os = "macos")]
+pub fn register_input_monitoring(app_handle: &tauri::AppHandle<tauri::Wry>) {
+    let preflight = unsafe { CGPreflightListenEventAccess() };
+    if should_request_input_monitoring(preflight) {
+        let granted = unsafe { CGRequestListenEventAccess() };
+        diag::app_log(
+            app_handle,
+            &format!("input monitoring: preflight={preflight} -> requested (granted={granted})"),
+        );
+    } else {
+        diag::app_log(
+            app_handle,
+            &format!("input monitoring: preflight={preflight}; no request"),
+        );
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn register_input_monitoring(_app_handle: &tauri::AppHandle<tauri::Wry>) {}
 
 /// Current Accessibility trust plus the location facts the panel needs to
 /// explain a grant that will not stick.
@@ -114,6 +159,20 @@ mod tests {
         );
         assert!(!s.in_applications);
         assert!(!s.translocated);
+    }
+
+    #[test]
+    fn untrusted_preflight_requests_input_monitoring_registration() {
+        // contract: without CGRequestListenEventAccess the app never
+        // appears in the Input Monitoring pane, so an ungranted preflight
+        // must lead to a request call
+        assert!(should_request_input_monitoring(false));
+    }
+
+    #[test]
+    fn trusted_preflight_skips_input_monitoring_request() {
+        // already registered+granted: no repeat request on a fast launch
+        assert!(!should_request_input_monitoring(true));
     }
 
     #[test]
