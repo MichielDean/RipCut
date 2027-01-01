@@ -25,6 +25,7 @@ import os
 import struct
 import subprocess
 import sys
+import time
 import tempfile
 import zlib
 
@@ -37,12 +38,28 @@ def run(cmd: list[str], **kw) -> str:
 
 
 def attach(dmg: str, readonly: bool = False) -> str:
+    # runner sandboxes intermittently refuse hdiutil attach with
+    # "Operation not permitted" and no stderr detail — the same step can
+    # pass minutes apart in the same tree. A bounded retry rides the
+    # transient refusal out instead of failing the release stage
     options = ["hdiutil", "attach"]
     if readonly:
         options += ["-readonly", "-nobrowse"]
     else:
         options += ["-readwrite", "-noverify", "-noautoopen"]
-    out = run(options + [dmg])
+    out = ""
+    for attempt in range(1, 4):
+        try:
+            out = run(options + [dmg])
+            break
+        except RuntimeError as e:
+            if "Operation not permitted" not in (e.args[0] or ""):
+                raise
+            print(f"attach attempt {attempt}/3 refused by the sandbox, retrying in 5s: {e}", file=sys.stderr)
+            if attempt < 3:
+                time.sleep(5)
+    else:
+        raise RuntimeError("hdiutil attach refused 3/3 times (sandbox)")
     # lines end with "<blockdevice>\t<fs>\t/volumes/<name>"
     for line in out.strip().splitlines():
         parts = line.split("\t")
