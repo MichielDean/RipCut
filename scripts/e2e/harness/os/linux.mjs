@@ -538,8 +538,14 @@ async function startXvfb() {
     throw new Error('Xvfb did not come up');
   }
   // a real window manager so global key grabs, focus return and the
-  // overlay behave as in real use
-  spawn('/usr/bin/openbox', [], { stdio: 'ignore', env: { ...dns.env, DISPLAY } }).unref();
+  // overlay behave as in real use. E2E_WM swaps in the nightly
+  // DE-parity runner (gnome-shell under software rendering exercises
+  // the DE clipboard/portal/WM-protocol layer openbox never starts);
+  // E2E_WM_ARGS carries its argument words (dbus-run-session needs
+  // its '--' separator)
+  const wmBin = dns.env.E2E_WM || '/usr/bin/openbox';
+  const wmArgs = dns.env.E2E_WM_ARGS ? dns.env.E2E_WM_ARGS.split(' ').filter(Boolean) : [];
+  spawn(wmBin, wmArgs, { stdio: 'ignore', env: { ...dns.env, DISPLAY } }).unref();
   // observable: a window manager is advertising itself on the root window
   await pollUntil(() => {
     const r = spawnSync('/usr/bin/xprop', ['-root', '-notype', '_NET_SUPPORTING_WM_CHECK'], { encoding: 'utf8', env: { ...dns.env, DISPLAY } });

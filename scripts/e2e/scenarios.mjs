@@ -83,20 +83,69 @@ export async function captureText(ctx) {
 export async function uiRenders(ctx) {
   const { lastViewLine, appVersionFromPackage, store } = ctx.os;
   const expectedLen = store.length();
+  // Content receipt: the rendered selection's text must equal the store's
+  // front item (truncated to the 16-char receipt preview) — a count-only
+  // assertion once shipped a UI that rendered nothing while the store was
+  // full (the '0/0' class, 2026-12-19).
+  const expectedFront = (store.frontText() || "").slice(0, 16);
   const ok = await pollUntil(() => {
     const line = lastViewLine();
-    return line.includes(`counter=1/${expectedLen} `) || (line.endsWith(`counter=1/${expectedLen}`) && expectedLen >= 10);
+    return (
+      (line.includes(`counter=1/${expectedLen} `) ||
+        (line.endsWith(`counter=1/${expectedLen}`) && expectedLen >= 10)) &&
+      line.includes(`front="${expectedFront}"`)
+    );
   }, { timeoutMs: 5000, intervalMs: 250 });
   const line = lastViewLine();
   const got = (line.match(/app=([0-9.]+)/) || [])[1];
   if (ok && got === appVersionFromPackage()) {
     ctx.record('ui-renders', 'pass', `webview rendered v${got} store view: ${line.replace(/^.*view rendered: /, '')}`);
   } else if (!ok) {
-    ctx.record('ui-renders', 'fail', `no render receipt for ${expectedLen} items; last receipt: '${line}' (view never reached the frontend — check capabilities/IPC)`);
+    ctx.record('ui-renders', 'fail', `no render receipt for ${expectedLen} items with front="${expectedFront}"; last receipt: '${line}' (view never reached the frontend, or rendered content diverged from the store — check capabilities/IPC)`);
   } else {
     ctx.record('ui-renders', 'fail', `receipt app=${got} but the built package is ${appVersionFromPackage()} (stale frontend suspect): ${line}`);
   }
   return ok && got === appVersionFromPackage();
+}
+
+// ── fresh-install tier ────────────────────────────────────────────────
+// Cold state: the adapter's per-run dirs are wiped and the app restarts
+// from nothing — asserting the class the warm harness cannot reach:
+// dictations_path resolved under a dir that never existed (2026-12-31
+// Windows session) — store attach failed, takes silently dropped.
+// Contract: a fresh install materializes its own config/data dirs, writes
+// default settings, and captures from a cold first start.
+export async function freshInstall(ctx) {
+  const os = ctx.os;
+  const settingsFile = os.settingsPath?.();
+  const dataDir = os.appDataDir?.();
+  if (!settingsFile || !dataDir) {
+    ctx.record('fresh-install', 'fail', "adapter must expose settingsPath() and appDataDir() before wiring this leg");
+    return false;
+  }
+  const settingsDir = path.dirname(settingsFile);
+  await os.killApp();
+  fs.rmSync(settingsDir, { recursive: true, force: true });
+  fs.rmSync(dataDir, { recursive: true, force: true });
+  // startApp already asserts the app's own readiness receipts (settings
+  // materialized, watcher online) — a fresh-start failure fails here with
+  // its tail in the error
+  await os.startApp();
+  const dirsOk = fs.existsSync(settingsDir) && fs.existsSync(dataDir);
+  if (!dirsOk) {
+    ctx.record('fresh-install', 'fail', `dirs missing after fresh start: settingsDir=${fs.existsSync(settingsDir)} dataDir=${fs.existsSync(dataDir)}`);
+    return false;
+  }
+  // cold capture: seeds only arrive if the watcher re-armed from zero
+  const text = `e2e-fresh-${uid()}`;
+  const ok = await pollUntil(() => {
+    if (os.clipRead() !== text) os.clipWrite(text);
+    return ctx.store.frontText() === text;
+  }, { timeoutMs: 15000, intervalMs: 300 });
+  ctx.record('fresh-install', ok ? 'pass' : 'fail', ok
+    ? `cold start recreated dirs, wrote settings, and captured from zero: ${text}`
+    : `cold capture never arrived (front=${JSON.stringify(ctx.store.frontText())}); store-init-from-fresh-state suspect`);
+  return ok && dirsOk;
 }
 
 // ── duplicate launch guard ────────────────────────────────────────────
