@@ -266,13 +266,33 @@ async function selfPasteGuard(ctx) {
     ctx.record('self-paste-guard', 'fail', `setup: phase2-reset never captured (front=${store.frontText()})`);
     return false;
   }
-  for (const c of ['a', 'b', 'c', 'd']) {
-    const text = `e2e-selfp-${c}`;
+  // the seed phase rides two levels, mirroring captureText's shape: one
+  // full pass over the seeds, then — when the capture watcher lost a
+  // clip under the rapid re-seed churn (run 53158019245: 'e2e-selfp-c'
+  // never captured, third in the sequence) — an app restart clears the
+  // watcher state and the whole set re-seeds from scratch
+  const seedSet = ['a', 'b', 'c', 'd'].map((c) => `e2e-selfp-${c}`);
+  let seeded = true;
+  for (const text of seedSet) {
     clipWrite(text);
     const ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 5000, intervalMs: 250 });
     if (!ok) {
-      ctx.record('self-paste-guard', 'fail', `setup: '${text}' never captured (front=${store.frontText()})`);
-      return false;
+      seeded = false;
+      console.error(`e2e: self-paste guard: re-seeding from scratch ('${text}' never captured; front=${store.frontText()})`);
+      break;
+    }
+  }
+  if (!seeded) {
+    await killApp();
+    await startApp();
+    for (const c of ['a', 'b', 'c', 'd']) {
+      const text = `e2e-selfp-${c}`;
+      clipWrite(text);
+      const ok = await pollUntil(() => store.frontText() === text, { timeoutMs: 5000, intervalMs: 250 });
+      if (!ok) {
+        ctx.record('self-paste-guard', 'fail', `setup: '${text}' never captured after a restart (front=${store.frontText()})`);
+        return false;
+      }
     }
   }
   const expected = store.textAt(2);
