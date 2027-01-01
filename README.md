@@ -250,8 +250,13 @@ Ctrl+R…) are untouched.
 ## Platform notes
 
 - **macOS:** Accessibility permission enables paste-into-app. Dev builds are
-  unsigned; expect Gatekeeper friction.
-- **Windows:** SmartScreen may warn on unsigned installers.
+  unsigned; expect Gatekeeper friction. The bezel keeps macOS traffic lights
+  (top-left, over an invisible title bar) so an open bezel is always closable
+  with the standard controls or <kbd>Cmd</kbd>-<kbd>W</kbd>, even when the
+  app is stuck.
+- **Windows:** SmartScreen may warn on unsigned installers. The borderless
+  bezel closes with <kbd>Alt</kbd>+<kbd>F4</kbd>; <kbd>Esc</kbd> hides it
+  while the app is responsive.
 - **Linux:** X11 is first-class and runs the full chord flow — the bezel
   taps and the release-to-paste behave like the other desktops. Keys reach
   the app through X11's RECORD channel: the chord keeps its global
