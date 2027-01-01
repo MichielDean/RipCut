@@ -31,7 +31,6 @@ body {
 body.win {
   background: var(--panel);
 }
-
 #root {
   height: 100%;
   display: flex;
@@ -54,6 +53,16 @@ body.win {
   font-size: 13px;
   letter-spacing: 0.04em;
   color: var(--ink-muted);
+}
+
+/* mac: the window now carries overlay traffic lights (the stuck-window
+ * close path) — keep the title row and axcard headline clear of them. */
+body.mac .bezel-title {
+  padding-left: 84px;
+}
+
+body.mac .bezel-axcard-title {
+  padding-left: 84px;
 }
 
 .bezel-title-name {
