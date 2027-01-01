@@ -123,6 +123,26 @@ jobs:
       # no rustup target add): the Intel slice doubled every mac build and was
       # retired deliberately — the last Intel-compatible macOS loses security
       # support well before anyone would want this update.
+      - name: set up macOS code-signing identity
+        # tauri's bundler imports this p12 (base64 pkcs12) into its own
+        # temporary keychain from APPLE_CERTIFICATE / APPLE_CERTIFICATE_
+        # PASSWORD and refuses to sign when the identity does not match
+        # bundle.macOS.signingIdentity — CI never touches a keychain
+        # directly. macOS-only so the secret is not exported to the
+        # linux/windows build environments.
+        if: inputs.heavy != 'false' && runner.os == 'macOS' && inputs.bundles != 'none'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERT_P12_B64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+        run: |
+          if [[ -z "${APPLE_CERTIFICATE:-}" || -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]]; then
+            echo "error: MACOS_SIGNING_CERT_P12_B64 / MACOS_SIGNING_CERT_PASSWORD secrets are not configured" >&2
+            exit 1
+          fi
+          # GITHUB_ENV does not log its contents; the values stay masked
+          echo "APPLE_CERTIFICATE=$APPLE_CERTIFICATE" >> "$GITHUB_ENV"
+          echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
       - name: build + sign release bundles
         if: inputs.heavy != 'false'
         working-directory: src-tauri
@@ -137,6 +157,13 @@ jobs:
           # only where they ship (push to main)
           if [[ "$BUNDLES" == "none" ]]; then
             npm run tauri -- build --no-bundle --config "$(cat version-override.json)"
+          elif [[ "$RUNNER_OS" == "macOS" ]]; then
+            # self-signed identity in the committed config; CI merges the
+            # certificate identity on top so TCC attributes permissions
+            # to a stable signing identity instead of an ad-hoc cdhash
+            # (multiple --config flags merge in the order given)
+            npm run tauri -- build --bundles "$BUNDLES" --config "$(cat version-override.json)" \
+              --config '{"bundle":{"macOS":{"signingIdentity":"RipCut Release"}}}'
           else
             npm run tauri -- build --bundles "$BUNDLES" --config "$(cat version-override.json)"
           fi
@@ -156,6 +183,15 @@ jobs:
           for bin in target/release/mirror-target*; do
             cp -f "$bin" ../src-tauri/target/release/
           done
+      - name: verify the shipped app is certificate-signed
+        # regression guard for the TCC fix: ad-hoc signature means
+        # macOS refuses to attribute the Input Monitoring registration
+        if: inputs.heavy != 'false' && runner.os == 'macOS' && inputs.bundles != 'none'
+        shell: bash
+        run: |
+          bash scripts/verify-macos-codesign.sh \
+            src-tauri/target/release/bundle/macos/RipCut.app \
+            src-tauri/target/release/bundle/macos/RipCut.app.tar.gz
       - uses: actions/upload-artifact@v7
         if: inputs.heavy != 'false'
         with:
