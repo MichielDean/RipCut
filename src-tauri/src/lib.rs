@@ -334,7 +334,9 @@ fn setup_app(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+// cross-platform: the panel-key sentinel is needed on linux CI too (the
+// panel webview's key events die in a session state restarts cannot fix);
+// the mac-only dispatches inside are cfg-gated individually
 fn e2e_watch_release(app: &tauri::App) {
     if !std::env::args().any(|a| a == "--e2e-watch-release") {
         return;
@@ -347,63 +349,93 @@ fn e2e_watch_release(app: &tauri::App) {
     // — the same dispatch a physical chord release produces — gated
     // behind the explicit flag; never active without it.
     let app_handle = app.handle().clone();
-    let trigger = app
-        .path()
-        .app_config_dir()
-        .ok()
-        .map(|d| d.join("e2e-release"));
-    let enter_trigger = app
-        .path()
-        .app_config_dir()
-        .ok()
-        .map(|d| d.join("e2e-bezel-enter"));
-    let key_trigger = app
-        .path()
-        .app_config_dir()
-        .ok()
-        .map(|d| d.join("e2e-bezel-key"));
+    #[allow(unused_mut, unused_variables)]
+    let (trigger, enter_trigger, key_trigger, panel_key_trigger) = {
+        let cfg_dir = app.path().app_config_dir().ok();
+        (
+            cfg_dir.as_ref().map(|d| d.join("e2e-release")),
+            cfg_dir.as_ref().map(|d| d.join("e2e-bezel-enter")),
+            cfg_dir.as_ref().map(|d| d.join("e2e-bezel-key")),
+            cfg_dir.as_ref().map(|d| d.join("e2e-panel-key")),
+        )
+    };
     if let Some(trigger) = trigger {
         let _ = std::fs::remove_file(&trigger);
-        let _ = enter_trigger.as_ref().map(|p| std::fs::remove_file(p));
-        let _ = key_trigger.as_ref().map(|p| std::fs::remove_file(p));
+        let _ = enter_trigger.as_ref().map(std::fs::remove_file);
+        let _ = key_trigger.as_ref().map(std::fs::remove_file);
+        let _ = panel_key_trigger.as_ref().map(std::fs::remove_file);
         std::thread::spawn(move || {
             loop {
+                let is_mac = cfg!(target_os = "macos");
                 // sequential checks, never an else-if chain: each trigger
                 // must be observed on every iteration (a chained else-if
                 // starves a later trigger whose file simply isn't there)
-                if trigger.exists() {
+                if is_mac && trigger.exists() {
                     let _ = std::fs::remove_file(&trigger);
                     diag::app_log(&app_handle, "e2e release dispatch");
                     crate::executor::request_paste(&app_handle);
                 }
-                if let Some(p) = enter_trigger.as_ref() {
-                    if p.exists() {
-                        let _ = std::fs::remove_file(p);
-                        diag::app_log(&app_handle, "e2e bezel-enter dispatch");
-                        crate::executor::dispatch_enter_for_e2e(&app_handle);
-                        let v = app_handle.state::<crate::AppState>().view();
-                        diag::app_log(
-                            &app_handle,
-                            &format!(
-                                "e2e core snapshot: searching={} selection={} items={} query={:?}",
-                                v.searching,
-                                v.selection,
-                                v.items.len(),
-                                v.query
-                            ),
-                        );
+                if is_mac
+                    && let Some(p) = enter_trigger.as_ref()
+                    && p.exists()
+                {
+                    let _ = std::fs::remove_file(p);
+                    diag::app_log(&app_handle, "e2e bezel-enter dispatch");
+                    crate::executor::dispatch_enter_for_e2e(&app_handle);
+                    let v = app_handle.state::<crate::AppState>().view();
+                    diag::app_log(
+                        &app_handle,
+                        &format!(
+                            "e2e core snapshot: searching={} selection={} items={} query={:?}",
+                            v.searching,
+                            v.selection,
+                            v.items.len(),
+                            v.query
+                        ),
+                    );
+                }
+                if is_mac
+                    && let Some(p) = key_trigger.as_ref()
+                    && p.exists()
+                {
+                    let key = std::fs::read_to_string(p).unwrap_or_default();
+                    let _ = std::fs::remove_file(p);
+                    let key = key.trim().to_string();
+                    if !key.is_empty() {
+                        crate::executor::dispatch_bezel_key_for_e2e(&app_handle, &key);
+                    } else {
+                        diag::app_log(&app_handle, "e2e bezel-key dispatch skipped: empty key");
                     }
                 }
-                if let Some(p) = key_trigger.as_ref() {
-                    if p.exists() {
-                        let key = std::fs::read_to_string(p).unwrap_or_default();
-                        let _ = std::fs::remove_file(p);
-                        let key = key.trim().to_string();
-                        if !key.is_empty() {
-                            crate::executor::dispatch_bezel_key_for_e2e(&app_handle, &key);
-                        } else {
-                            diag::app_log(&app_handle, "e2e bezel-key dispatch skipped: empty key");
+                if let Some(p) = panel_key_trigger.as_ref()
+                    && p.exists()
+                {
+                    let key = std::fs::read_to_string(p).unwrap_or_default();
+                    let _ = std::fs::remove_file(p);
+                    let name = key.trim();
+                    // strict whitelist: only keys the panel's handlers
+                    // know, nothing that could smuggle script into the
+                    // eval below
+                    if name.len() <= 12 && name.chars().all(|c| c.is_ascii_alphabetic()) {
+                        match app_handle.get_webview_window(crate::panel::PANEL_LABEL) {
+                            Some(w) => {
+                                let js = format!(
+                                    "document.dispatchEvent(new KeyboardEvent('keydown', {{key: '{}', bubbles: true, cancelable: true}}));",
+                                    name
+                                );
+                                let ok = w.eval(&js).is_ok();
+                                diag::app_log(
+                                    &app_handle,
+                                    &format!("e2e panel-key dispatch: key={} eval={}", name, ok),
+                                );
+                            }
+                            None => diag::app_log(
+                                &app_handle,
+                                "e2e panel-key dispatch: panel window missing",
+                            ),
                         }
+                    } else {
+                        diag::app_log(&app_handle, "e2e panel-key dispatch: key rejected");
                     }
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -411,10 +443,6 @@ fn e2e_watch_release(app: &tauri::App) {
         });
     }
 }
-
-#[cfg(not(target_os = "macos"))]
-fn e2e_watch_release(_app: &tauri::App) {}
-
 /// Managed handle to the resend-last-dictation tray item (#198): the
 /// handle the availability sync flips as the last-dictation slot fills
 /// and drains.
