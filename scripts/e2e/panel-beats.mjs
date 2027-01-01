@@ -74,6 +74,7 @@ const pressUntil = async (
 ) => {
   let base = countOf(os, receiptNeedle);
   const deadline = Date.now() + timeoutMs;
+  const legStart = Date.now();
   let attempts = 0;
   let appRestarts = 0;
   let sessionRestarts = 0;
@@ -93,12 +94,19 @@ const pressUntil = async (
       { timeoutMs: 1_500, intervalMs: 150 },
     );
     if (landed) return true;
-    // escalation comes BEFORE the deadline check: the tiers have their
-    // own thresholds (8 presses -> app restart, 20 -> display session)
-    // and each restart re-arms the press budget, so an expiring timeout
-    // must never preempt a recovery that is one attempt away
-    const appRestarted = attempts >= 8 && appRestarts < 1 && os.panelKeyRestart;
-    const sessionRestarted = attempts >= 20 && sessionRestarts < 1 && os.panelSessionRestart;
+// tier sequencing beats the press budget: keys on elapsed leg time, not
+// press count — with the kick overhead each attempt costs ~2s and a 12s
+// budget can expire before an attempt-count threshold is ever reached
+// (PR #321's run wedged exactly there)
+const elapsed = Date.now() - legStart;
+const appRestarted = elapsed >= 8_000 && appRestarts < 1 && os.panelKeyRestart;
+const sessionRestarted = appRestarts >= 1 && elapsed >= 25_000 && sessionRestarts < 1 && os.panelSessionRestart;
+if (Date.now() >= deadline
+    && appRestarts >= 1
+    && (sessionRestarts >= 1 || !os.panelSessionRestart)) {
+  os.pillDump?.() && console.error(`e2e: press '${key}' windows: ${os.pillDump()} (receipt '${receiptNeedle}')`);
+  return false;
+}
     if (appRestarted || sessionRestarted) {
       console.error(`e2e: panel keys dead after ${attempts} kicked presses; ${sessionRestarted ? 'recreating the display session' : 'restarting the app'}`);
       try {
@@ -121,7 +129,6 @@ const pressUntil = async (
       // rearm the caller's absolute-count bases to the fresh log
       os.phaseCountRebase?.();
       base = rebased;
-      attempts = 0;
       continue;
     }
     base = countOf(os, receiptNeedle); // the press was lost; re-arm
