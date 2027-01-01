@@ -248,6 +248,87 @@ export function DictionaryField({
   );
 }
 
+// One name per editor row. The persisted field keeps its free-text format
+// (newlines, commas and semicolons all separate) so the cleanup pass and
+// older installs read it unchanged.
+export function textToNames(text: string): string[] {
+  return text
+    .split(/[\n,;]/)
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0);
+}
+
+export function namesToText(names: string[]): string {
+  return names
+    .map((name) => name.trim())
+    .filter((name) => name.length > 0)
+    .join("\n");
+}
+
+export function NamesField({
+  value,
+  onCommit,
+}: {
+  value: string;
+  onCommit: (text: string) => void;
+}) {
+  const [rows, setRows] = useState<string[]>(() => textToNames(value));
+  const seen = useRef(value);
+  useEffect(() => {
+    if (value !== seen.current) {
+      setRows(textToNames(value));
+      seen.current = value;
+    }
+  }, [value]);
+
+  const commit = (next: string[]) => {
+    setRows(next);
+    const text = namesToText(next);
+    seen.current = text;
+    onCommit(text);
+  };
+  const update = (index: number, next: string) => {
+    setRows((rows) => rows.map((row, i) => (i === index ? next : row)));
+  };
+
+  return (
+    <div className="dictionary-field">
+      {rows.map((name, i) => (
+        <div className="dictionary-row" key={i}>
+          <input
+            spellCheck={false}
+            aria-label={`Custom name ${i + 1}`}
+            placeholder="exact spelling"
+            value={name}
+            onChange={(e) => update(i, e.target.value)}
+            onBlur={() => commit(rows)}
+          />
+          <button
+            type="button"
+            className="dictionary-remove"
+            aria-label={`Custom name ${i + 1} remove`}
+            title="Remove this name"
+            onClick={() => {
+              commit(rows.filter((_, j) => j !== i));
+            }}
+          >
+            ×
+          </button>
+        </div>
+      ))}
+      <div className="dictionary-row">
+        <button
+          type="button"
+          className="dictionary-add"
+          onClick={() => commit([...rows, ""])}
+        >
+          Add name
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export default function SettingsPage() {
   const [draft, setDraft] = useState<Draft>({
     hotkey: "Ctrl+Shift+V",
@@ -930,26 +1011,19 @@ export default function SettingsPage() {
         />
       </label>
 
-      <label>
-        Custom names{" "}
+      <div>
+        <span>Custom names</span>{" "}
         <span className="hint">
           (the cleanup corrects a word to one of these names only when it
-          is clearly a phonetic near-miss of the name; one
-          per line, commas/semicolons also separate; empty = none sent)
+          is clearly a phonetic near-miss of the name; empty = none sent)
         </span>
-        <textarea
-          rows={2}
-          spellCheck={false}
+        <NamesField
           value={draft.dictation_custom_names}
-          onChange={(e) =>
-            setDraft((d) => ({ ...d, dictation_custom_names: e.target.value }))
+          onCommit={(text) =>
+            void applyField("dictation_custom_names", text)
           }
-          onBlur={(e) =>
-            void applyField("dictation_custom_names", e.target.value)
-          }
-          placeholder={"one name per line"}
         />
-      </label>
+      </div>
 
       <div>
         <span>Custom dictionary</span>{" "}
