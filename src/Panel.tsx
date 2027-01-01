@@ -160,6 +160,14 @@ export default function Panel() {
     );
   };
 
+  // Showing the panel must leave its page keyboard-ready: the window's
+  // own focus does not imply the webview page claims it, and on a busy
+  // X session the keys a real user sends land in a page that never
+  // claimed focus and vanish. A load-time window.focus() is the claim.
+  useEffect(() => {
+    window.focus();
+  }, [loaded]);
+
   const copyItem = async (entry: DictationEntryView, text: string) => {
     fire(`panel gesture: copy id=${entry.id}`);
     try {
