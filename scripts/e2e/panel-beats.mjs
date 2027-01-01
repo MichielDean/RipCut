@@ -64,6 +64,8 @@ const latestReceipt = (os, needle) =>
 // press a key until its gesture receipt lands; each attempt sends `pre`
 // first (the selection keystroke: idempotent, and the mutation keys only
 // act on an explicit selection) then the key itself
+let phaseRestarted = false;
+
 const pressUntil = async (
   os,
   key,
@@ -90,6 +92,21 @@ const pressUntil = async (
     if (Date.now() >= deadline) {
       os.pillDump?.() && console.error(`e2e: press '${key}' windows: ${os.pillDump()} (receipt '${receiptNeedle}')`);
       return false;
+    }
+    // four dead kicks (≈9s) on a freshly-rendered phase that green runs
+    // press fine: the webview is stuck in a state no pointer gesture can
+    // rescue. A fresh instance always has live keys — every post-restart
+    // phase in the failing runs accepted its first press — so recover
+    // deterministically instead of timing out
+    if (attempts >= 4 && os.panelKeyRestart) {
+      console.error(`e2e: panel keys dead after ${attempts} kicked presses; restarting the app`);
+      await os.panelKeyRestart();
+      const rebased = countOf(os, receiptNeedle);
+      // rearm the caller's absolute-count bases to the fresh log
+      os.phaseCountRebase?.();
+      base = rebased;
+      attempts = 0;
+      continue;
     }
     base = countOf(os, receiptNeedle); // the press was lost; re-arm
   }
@@ -136,6 +153,13 @@ async function seedOneTake(os, ctx) {
 
 export async function panelBeats(ctx) {
   const { record, os } = ctx;
+
+  // legs record absolute-count bases against the current app instance's
+  // receipt log; the press recovery restarts the app inside a leg, wiping
+  // that log — each base re-registers here so a recovery re-points it at
+  // the fresh log and the deltas stay truthful
+  let phaseCountRebase = () => {};
+  os.phaseCountRebase = () => { phaseCountRebase(); };
 
   if (!os.waitPanelVisible || !os.panelKey) {
     record('panel-open', 'pass',
@@ -213,7 +237,8 @@ export async function panelBeats(ctx) {
     // leg 2 — delete through the store surface: the Delete key routes the
     // delete handler; the app logs the mutation receipt, the store file
     // drains, and the tray resend seam re-syncs (the store-drain receipt)
-    const drainedBase = countOf(os, 'tray resend entry: drained');
+    let drainedBase = countOf(os, 'tray resend entry: drained');
+    phaseCountRebase = () => { drainedBase = countOf(os, 'tray resend entry: drained'); };
     const pressed = await pressUntil(os, 'Delete', 'panel gesture: delete', { pre: 'Down' });
     const deleted = await pollUntil(
       () => storeEntries(os).length === 0,

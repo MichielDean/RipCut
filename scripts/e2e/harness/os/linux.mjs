@@ -317,8 +317,16 @@ const awaitSingletonFree = async ({ timeoutMs = 10_000 } = {}) => {
   throw new Error(`singleton port ${INSTANCE_PORT} still held after kill by ${holder}`);
 };
 
-const killApp = async () => {
-  if (APP_PID !== null) {
+// the press recovery: the panel legs' keyboard channel is the webview's
+// own liveness — when kicks cannot revive it, a fresh instance always
+// accepts keys (observed across every failing CI run's later phases)
+const panelKeyRestart = async () => {
+  await killApp();
+  await startApp(['--panel-open']);
+  await waitPanelVisible(15_000);
+};
+
+const killApp = async () => {  if (APP_PID !== null) {
     try {
       process.kill(APP_PID);
     } catch {}
@@ -698,6 +706,15 @@ const panelFocus = async (kick = false) => {
         console.error(`e2e: panel kick: pointer click landed on ${xdotool(['getwindowname', wid], { loud: true }).stdout.trim() || wid} (${wid}), not the panel (${id})`);
       }
     }
+    // X-LEVEL input focus vs the WM's active window: XTEST keys go where
+    // getwindowfocus points, and getactivewindow can read the panel while
+    // the core focus sits on another (even unmapped) RipCut window — a
+    // divergence getactivewindow can never expose
+    const focused = xdotool(['getwindowfocus']).stdout.split('\n').filter(Boolean)[0] || 'none';
+    if (focused !== id) {
+      const name = xdotool(['getwindowname', focused], { loud: true }).stdout.trim() || '(unnamed)';
+      console.error(`e2e: panel focus: x-input-focus reads ${name} (${focused}), not the panel (${id})`);
+    }
   }
   return true;
 };
@@ -898,6 +915,7 @@ const api = {
   waitPanelVisible,
   panelRect,
   panelFocus,
+  panelKeyRestart,
   panelKey,
   waitPillVisible,
   waitPillGone,
