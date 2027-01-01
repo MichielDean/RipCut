@@ -149,15 +149,25 @@ jobs:
           [[ -f "$KC" ]] || security create-keychain -p "$KCP" "$KC"
           security unlock-keychain -p "$KCP" "$KC"
           security set-keychain-settings -t 3600 -u "$KC"
-          CERT=$(mktemp /tmp/ripcut-cert-XXXXXX.p12)
+          CERT=$(mktemp /tmp/ripcut-cert-XXXXXX)
           # never echoed or logged: the b64 and its decoded bytes exist
           # only between these two lines
           printf '%s' "$P12_B64" | /usr/bin/openssl base64 -d -A > "$CERT"
-          security import "$CERT" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign > /dev/null 2>&1
+          echo "decoded certificate bundle: $(wc -c < "$CERT") bytes"
+          # tauri detects PEM vs pkcs12 by content for the same reason:
+          # security import with -P treats every file as pkcs12, which
+          # fails silently on a PEM (private key + cert) bundle
+          if head -c 11 "$CERT" | grep -q "-----BEGIN"; then
+            echo "certificate bundle format: PEM"
+            security import "$CERT" -k "$KC" -P "$P12_PASSWORD" -f PEM -T /usr/bin/codesign
+          else
+            echo "certificate bundle format: pkcs12"
+            security import "$CERT" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign
+          fi
+          rm -f "$CERT"
           # -T grants codesign access without a GUI partition prompt;
           # -s re-encrypts the partition list so codesign can use the key
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCP" "$KC" > /dev/null 2>&1
-          rm -f "$CERT"
           # prepend to the user search path, keeping every existing keychain
           security list-keychain -d user -s "$KC" \
             $(security list-keychain -d user | tr -d '"' | grep -v ripcut-sign.keychain || true)
