@@ -927,9 +927,8 @@ export default function SettingsPage() {
       <label>
         Custom names{" "}
         <span className="hint">
-          (names the cleanup corrects to their exact spelling when it
-          hears a phonetic near-miss, correct it to its exact listed
-          spelling; one
+          (the cleanup corrects a word to one of these names only when it
+          is clearly a phonetic near-miss of the name; one
           per line, commas/semicolons also separate; empty = none sent)
         </span>
         <textarea
