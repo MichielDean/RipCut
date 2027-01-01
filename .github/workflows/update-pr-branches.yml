@@ -1,0 +1,27 @@
+# Dedicated PR-branch updater: fires on every push to main and can be
+# dispatched manually (the pipeline's version job dispatches it right after
+# pushing the [skip ci] version-sync commit). Called directly instead of
+# inside the pipeline so branches are updated within seconds of a merge
+# rather than after the queued main build chain (2027-01-01: PRs sat
+# BEHIND for minutes during merge cascades because the pipeline's
+# update-branches job waited behind in-progress build runs).
+name: update-pr-branches
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# repo-level group: push-triggered and dispatched runs cover overlapping
+# main states, and the scan is cheap, so they just queue
+concurrency:
+  group: update-pr-branches
+  cancel-in-progress: false
+
+jobs:
+  update-branches:
+    uses: ./.github/workflows/auto-update-branches.yml
+    secrets: inherit

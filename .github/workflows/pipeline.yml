@@ -179,6 +179,7 @@ jobs:
           (steps.existing.outputs.tag || steps.rc.outputs.new_version)
         env:
           ACTIONS_PUSH_TOKEN: ${{ secrets.ACTIONS_PUSH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.existing.outputs.version || steps.rc.outputs.new_version }}
           TAG: ${{ steps.existing.outputs.tag || steps.rc.outputs.new_tag }}
         run: |
@@ -188,6 +189,24 @@ jobs:
           export PUSH_TOKEN="${ACTIONS_PUSH_TOKEN}"
           [[ -n "$PUSH_TOKEN" ]] || { echo "no push token available"; exit 1; }
           scripts/sync-version-modules.sh
+          # the sync commit is [skip ci], so no push event covers it: the
+          # dedicated PR-branch updater must learn about post-sync main
+          # from this dispatch (the merge commit that preceded the sync
+          # triggered a run on pre-sync main). fatal after the retries —
+          # a rerun is safe (the tag lands in the next step's idempotent
+          # flow)
+          ok=""
+          for _ in 1 2 3; do
+            if gh workflow run update-pr-branches.yml --repo "$GITHUB_REPOSITORY" --ref main < /dev/null; then
+              ok=1
+              break
+            fi
+            sleep 5
+          done
+          [[ -n "$ok" ]] || {
+            echo "fatal: could not dispatch update-pr-branches; the [skip ci] sync commit has no other coverage" >&2
+            exit 1
+          }
       - name: tag the version-bumped tree
         # annotated tag on the synced HEAD (a no-op sync leaves HEAD on the
         # already-bumped commit, so retry runs re-tag the same tree); the
@@ -322,16 +341,3 @@ jobs:
       tag: ${{ needs.version.outputs.tag }}
     secrets: inherit
 
-  update-branches:
-    # final stage: rebase behind, conflict-free PR branches onto freshly
-    # synced main — it needs only the version job (rebasing needs final main
-    # content; waiting on e2e would leave PR branches stale for the whole
-    # release chain). Runs on every main push under !cancelled(), producing
-    # the check the main ruleset's expected-checks bypass expects; PR runs
-    # skip it (a main release push already covers its tagging).
-    name: update outdated PR branches
-    needs: [version]
-    if: >-
-      ${{ !cancelled() && needs.version.outputs.is_main_push }}
-    uses: ./.github/workflows/auto-update-branches.yml
-    secrets: inherit
