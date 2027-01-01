@@ -32,11 +32,9 @@ pub const PILL_HEIGHT: f64 = 64.0;
 /// cannot drift.
 pub const PILL_PLACEMENT_DEFAULT: &str = "bottom-center";
 /// Interactive-body inset from the window frame, logical pixels. Keep
-/// both (Rust + `src/Pill.tsx`) on this one value: on macOS the body is
-/// invisible padding around the drawn pill; on Windows/Linux (opaque
-/// windows) it is the visible frame ring that reads as the pill's
-/// outline, so it stays lean (6px); Windows clips the window to the
-/// capsule region so the ring follows the pill's shape.
+/// both (Rust + `src/Pill.tsx`) on this one value: transparent windows
+/// (macOS, Windows) render the body's padding invisible; Linux's opaque
+/// window keeps it as the visible frame ring, so it stays lean (6px).
 pub const PADDING_PX: i32 = 6;
 
 /// How often the click-through poll re-evaluates the cursor: fast enough
@@ -108,14 +106,16 @@ fn anchor_for(placement: &str, m: &MonitorRect, pill_w: i32, pill_h: i32) -> (i3
 /// `app.windows` array, so a config-side window would silently lose its
 /// mac entry (or force a duplication the next editor would reintroduce).
 pub fn create(app: &AppHandle<Wry>) {
-    // WebView2 (Windows) and WebKitGTK without a compositor (the common
-    // X11 desktop) render transparent windows black — the same fact the
-    // main bezel carries (macOS-only transparency). The pill matches:
-    // transparent on macOS, opaque body everywhere else.
-    #[cfg(target_os = "macos")]
+    // Linux without a compositor (the common X11 desktop) renders
+    // transparent windows black — the same fact the main bezel carries,
+    // so Linux keeps an opaque window. macOS and Windows (WebView2
+    // supports a transparent background on current runtimes — observed
+    // live 2026-12-31) run transparent: the pill is a floating capsule
+    // with its own CSS drop-shadow, no frame ring.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     let builder =
         WebviewWindowBuilder::new(app, PILL_LABEL, WebviewUrl::default()).transparent(true);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let builder = WebviewWindowBuilder::new(app, PILL_LABEL, WebviewUrl::default());
     // Windows builds the pill hidden: a visible-then-hide build maps the
     // window for a frame before the hide lands, flashing a small empty
@@ -150,34 +150,6 @@ pub fn create(app: &AppHandle<Wry>) {
     if let Err(e) = window.hide() {
         log::error!("pill initial hide failed: {e}");
     }
-    // Windows-only rounding: DWM draws the corner preference over the
-    // opaque window's square corners, and the capsule window region clips
-    // the whole window to the pill's shape, so the 6px frame ring reads
-    // as the pill's outline rather than a rounded rectangle.
-    // tauri's HWND comes from its own windows-crate version, so the
-    // pointer crosses to ours by construction.
-    #[cfg(target_os = "windows")]
-    if let Ok(raw) = window.hwnd() {
-        if let Err(e) = unsafe {
-            windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(
-                windows::Win32::Foundation::HWND(raw.0 as *mut core::ffi::c_void),
-                windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE,
-                &windows::Win32::Graphics::Dwm::DWMWCP_ROUND as *const _
-                    as *const core::ffi::c_void,
-                core::mem::size_of::<windows::Win32::Graphics::Dwm::DWM_WINDOW_CORNER_PREFERENCE>()
-                    as u32,
-            )
-        } {
-            log::warn!("pill dwm corner preference failed: {e}");
-        }
-
-        // The window region: a true capsule (semicircular ends), not the
-        // ~8px DWM system radius — the 6px frame ring then reads as the
-        // pill's outline, not a rounded rectangle. `clip_capsule` is
-        // re-applied on every show: a creation-time clip carries the
-        // primary monitor's DPI and mis-clips on other-DPI monitors.
-        clip_capsule(&window);
-    }
     // The removed drag memory leaves stale geometry files on every
     // install that ever dragged the pill: sweep it once here — idempotent,
     // cheap, and gone for good after this build runs once.
@@ -201,46 +173,6 @@ pub fn create(app: &AppHandle<Wry>) {
     // a None gtk handle), so the poll issues toggles for a visible
     // window only.
     spawn_click_through_poll(app.clone());
-}
-
-/// Windows-only: clip the pill window to a capsule sized to its current
-/// physical pixels. The region is physical, so a window that has landed
-/// on a different-DPI monitor (Windows rescales its physical size) must
-/// re-clip here or a stale region cuts the pill partway transparent —
-/// this runs at creation and again on every show.
-#[cfg(target_os = "windows")]
-fn clip_capsule(window: &tauri::WebviewWindow<Wry>) {
-    let Ok(raw) = window.hwnd() else {
-        log::warn!("pill capsule clip skipped: no hwnd yet");
-        return;
-    };
-    // Prefer the window's actual physical size over the logical x
-    // scale-factor math: the outer size already carries whichever
-    // monitor's DPI the window currently sits on, and the scale factor
-    // can lag the move by a refresh. A pre-map window reports zeros —
-    // fall back to the logical footprint.
-    let (w, h) = match window.outer_size() {
-        Ok(size) if size.width > 0 && size.height > 0 => (size.width as i32, size.height as i32),
-        _ => {
-            let scale = window.scale_factor().unwrap_or(1.0);
-            ((PILL_FULL_WIDTH * scale) as i32, (PILL_HEIGHT * scale) as i32)
-        }
-    };
-    // CreateRoundRectRgn returns an owned HRGN (null when it fails);
-    // SetWindowRgn takes ownership of the region — no delete needed.
-    let rgn = unsafe { windows::Win32::Graphics::Gdi::CreateRoundRectRgn(0, 0, w + 1, h + 1, h, h) };
-    if rgn.0.is_null() {
-        log::warn!("pill capsule region creation failed");
-    } else if unsafe {
-        windows::Win32::Graphics::Gdi::SetWindowRgn(
-            windows::Win32::Foundation::HWND(raw.0 as *mut core::ffi::c_void),
-            Some(rgn),
-            true,
-        )
-    } == 0
-    {
-        log::warn!("pill window region failed");
-    }
 }
 
 /// Places the pill for a take and shows it, anchored at the placement
@@ -336,14 +268,10 @@ fn set_position_and_show(window: &tauri::WebviewWindow<Wry>, pos: Option<(i32, i
     // webview can keep the old scale — the body then paints smaller than
     // the window and the remainder shows the window edge. Re-assert the
     // logical footprint (a no-op when the size is already right) so the
-    // window, the webview and the capsule clip all agree on one size.
+    // window and the webview agree on one size.
     if let Err(e) = window.set_size(LogicalSize::new(PILL_FULL_WIDTH, PILL_HEIGHT)) {
         log::warn!("pill pre-show resize failed: {e}");
     }
-    // With window and webview at the target monitor's DPI, re-clip: a
-    // creation-time region carries the primary monitor's DPI.
-    #[cfg(target_os = "windows")]
-    clip_capsule(window);
     if let Err(e) = window.show() {
         // A show refusal is a real degradation: log it loudly once and
         // keep going (the app's own surfaces stay functional).
