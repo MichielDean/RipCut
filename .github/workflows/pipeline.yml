@@ -207,7 +207,7 @@ jobs:
           # ident name" exit 128) and a persisted user.name would rebrand
           # every later commit (2026-12-24: agent commits landed as noreply)
           [[ -n "${ACTIONS_PUSH_TOKEN:-}" ]] || { echo "no push token available"; exit 1; }
-          git -c user.name="ripcut-release-bot" -c user.email="noreply@users.noreply.github.com" tag -a "$TAG" -m "$TAG" HEAD
+          git -c user.name="Michiel Bugher" -c user.email="miyike@users.noreply.github.com" tag -a "$TAG" -m "$TAG" HEAD
           git push "https://x-access-token:${ACTIONS_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$TAG"
           echo "tagged $(git rev-parse HEAD) as $TAG after the version bump"
 
