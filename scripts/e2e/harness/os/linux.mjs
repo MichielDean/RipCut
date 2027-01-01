@@ -683,7 +683,20 @@ const panelFocus = async (kick = false) => {
     xdotool(['windowfocus', id], { loud: true });
     const rect = panelRect();
     if (rect && rect.w > 0 && rect.h > 60) {
-      xdotool(['mousemove', '--sync', String(rect.x + Math.floor(rect.w / 2)), String(rect.y + rect.h - 25), 'click', '--window', id, '1'], { loud: true });
+      // XTEST at the real pointer: `click --window` rides XSendEvent, and
+      // GTK webviews ignore synthetic sends (the same facts panelKey
+      // documents) — the kick's original click never landed, which is
+      // why kicks failed exactly like dead presses. Each kick then names
+      // the window under the pointer: when the bottom margin is overlaid
+      // (pill, bezel), that line reads the thief instead of leaving the
+      // press failure unexplained
+      xdotool(['mousemove', '--sync', String(rect.x + Math.floor(rect.w / 2)), String(rect.y + rect.h - 25)]);
+      xdotool(['click', '1'], { loud: true });
+      const loc = xdotool(['getmouselocation', '--shell']).stdout;
+      const wid = (loc.split('\n').find((l) => l.startsWith('WINDOW=')) || '').split('=')[1];
+      if (wid !== undefined && wid !== id) {
+        console.error(`e2e: panel kick: pointer click landed on ${xdotool(['getwindowname', wid], { loud: true }).stdout.trim() || wid} (${wid}), not the panel (${id})`);
+      }
     }
   }
   return true;
