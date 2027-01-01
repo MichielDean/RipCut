@@ -8,7 +8,13 @@
         "height": 240,
         "visible": true,
         "transparent": true,
-        "decorations": false,
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 12,
+          "y": 12
+        },
         "alwaysOnTop": true,
         "resizable": false
       }
