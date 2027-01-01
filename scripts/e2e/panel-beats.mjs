@@ -64,6 +64,8 @@ const latestReceipt = (os, needle) =>
 // press a key until its gesture receipt lands; each attempt sends `pre`
 // first (the selection keystroke: idempotent, and the mutation keys only
 // act on an explicit selection) then the key itself
+let phaseRestarted = false;
+
 const pressUntil = async (
   os,
   key,
@@ -74,10 +76,16 @@ const pressUntil = async (
   const deadline = Date.now() + timeoutMs;
   let attempts = 0;
   for (;;) {
-    // the first attempt rides WM activation alone; once a press died,
-    // every retry kicks the webview widget into keyboard focus (activate
-    // + windowfocus + a body click — see the panelFocus comment)
-    await os.panelFocus?.(attempts > 0);
+    if (attempts === 2) {
+      // one dead XTEST press: rescue mode. The e2e-panel-key sentinel
+      // delivers the keydown through the app itself (document dispatch
+      // via tauri eval) — its liveness never rides GTK's key focus, the
+      // channel that restarts demonstrably cannot fix
+      os.usePanelKeySentinel?.();
+    }
+    // the first attempts ride WM activation; from the attempt after that,
+    // kicks add windowfocus + a pointer click for the widget focus race
+    await os.panelFocus?.(attempts === 1);
     if (pre) os.panelKey(pre);
     os.panelKey(key);
     attempts += 1;
@@ -90,6 +98,19 @@ const pressUntil = async (
     if (Date.now() >= deadline) {
       os.pillDump?.() && console.error(`e2e: press '${key}' windows: ${os.pillDump()} (receipt '${receiptNeedle}')`);
       return false;
+    }
+    // dead even on the guaranteed channel: a fresh instance is the last
+    // resort (every restart phase in the failing runs still needed the
+    // sentinel, so the restart rides with the sentinel delivery on)
+    if (attempts >= 8 && os.panelKeyRestart) {
+      console.error(`e2e: panel keys dead after ${attempts} kicked presses; restarting the app`);
+      await os.panelKeyRestart();
+      const rebased = countOf(os, receiptNeedle);
+      // rearm the caller's absolute-count bases to the fresh log
+      os.phaseCountRebase?.();
+      base = rebased;
+      attempts = 0;
+      continue;
     }
     base = countOf(os, receiptNeedle); // the press was lost; re-arm
   }
@@ -136,6 +157,13 @@ async function seedOneTake(os, ctx) {
 
 export async function panelBeats(ctx) {
   const { record, os } = ctx;
+
+  // legs record absolute-count bases against the current app instance's
+  // receipt log; the press recovery restarts the app inside a leg, wiping
+  // that log — each base re-registers here so a recovery re-points it at
+  // the fresh log and the deltas stay truthful
+  let phaseCountRebase = () => {};
+  os.phaseCountRebase = () => { phaseCountRebase(); };
 
   if (!os.waitPanelVisible || !os.panelKey) {
     record('panel-open', 'pass',
@@ -213,7 +241,8 @@ export async function panelBeats(ctx) {
     // leg 2 — delete through the store surface: the Delete key routes the
     // delete handler; the app logs the mutation receipt, the store file
     // drains, and the tray resend seam re-syncs (the store-drain receipt)
-    const drainedBase = countOf(os, 'tray resend entry: drained');
+    let drainedBase = countOf(os, 'tray resend entry: drained');
+    phaseCountRebase = () => { drainedBase = countOf(os, 'tray resend entry: drained'); };
     const pressed = await pressUntil(os, 'Delete', 'panel gesture: delete', { pre: 'Down' });
     const deleted = await pollUntil(
       () => storeEntries(os).length === 0,
