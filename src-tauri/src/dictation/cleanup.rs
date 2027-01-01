@@ -91,9 +91,9 @@ fn vocabulary_block(names_raw: &str, dictionary_raw: &str) -> Option<String> {
     );
     if !names.is_empty() {
         block.push_str(
-            "Names — when a spoken word or phrase sounds like one of \
-            these names (a phonetic near-miss), correct it to the exact listed \
-            spelling, correct it to the exact listed spelling:\n",
+            "Names — correct a spoken word to one of these names only when \
+             it is clearly a misspelling of the name as heard (a phonetic \
+             near-miss); keep other words exactly as spoken:\n",
         );
         block.push_str(&names.join(", "));
         block.push('\n');
