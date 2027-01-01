@@ -36,8 +36,13 @@ def run(cmd: list[str], **kw) -> str:
     return p.stdout
 
 
-def attach(dmg: str) -> str:
-    out = run(["hdiutil", "attach", "-readwrite", "-noverify", "-noautoopen", dmg])
+def attach(dmg: str, readonly: bool = False) -> str:
+    options = ["hdiutil", "attach"]
+    if readonly:
+        options += ["-readonly", "-nobrowse"]
+    else:
+        options += ["-readwrite", "-noverify", "-noautoopen"]
+    out = run(options + [dmg])
     # lines end with "<blockdevice>\t<fs>\t/volumes/<name>"
     for line in out.strip().splitlines():
         parts = line.split("\t")
@@ -46,7 +51,10 @@ def attach(dmg: str) -> str:
     raise RuntimeError(f"could not find mount point in hdiutil attach output:\n{out}")
 
 
-def detach(volume: str) -> None:
+def detach(volume: "str | None") -> None:
+    """Detach a volume, tolerating 'never attached' on error paths."""
+    if volume is None:
+        raise RuntimeError("detach: nothing was attached")
     run(["hdiutil", "detach", "-force", volume])
 
 
@@ -258,10 +266,11 @@ def main() -> int:
         volume = attach(rw)
         build_dsstore(volume, conf, args.bg_dpi)
     finally:
-        try:
-            detach(volume)
-        except Exception as e:  # noqa: BLE001 - best effort on error teardown
-            print(f"warning: detach failed: {e}", file=sys.stderr)
+        if volume is not None:
+            try:
+                detach(volume)
+            except Exception as e:  # noqa: BLE001 - best effort on error teardown
+                print(f"warning: detach failed: {e}", file=sys.stderr)
 
     out = os.path.join(workdir, "final.dmg")
     run(["hdiutil", "convert", rw, "-format", "UDZO", "-o", out])
@@ -272,13 +281,14 @@ def main() -> int:
     # parseable, and the background carries the retina dpi
     volume = None
     try:
-        volume = attach(original)
+        volume = attach(original, readonly=True)
         store_path = os.path.join(volume, ".DS_Store")
         if not os.path.isfile(store_path):
             raise RuntimeError("final dmg has no .DS_Store")
         from ds_store import DSStore
 
-        with DSStore.open(store_path, "r+") as check:
+        # read-only mount: open the store read-only as well
+        with DSStore.open(store_path, "r") as check:
             plist = check["."]["icvp"]
             if isinstance(plist, tuple):
                 plist = plist[1]
@@ -299,10 +309,11 @@ def main() -> int:
             f"{args.bg_dpi} dpi"
         )
     finally:
-        try:
-            detach(volume)
-        except Exception as e:  # noqa: BLE001 - best effort on error teardown
-            print(f"warning: detach failed: {e}", file=sys.stderr)
+        if volume is not None:
+            try:
+                detach(volume)
+            except Exception as e:  # noqa: BLE001 - best effort on error teardown
+                print(f"warning: detach failed: {e}", file=sys.stderr)
 
     return 0
 
