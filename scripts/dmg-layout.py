@@ -21,9 +21,11 @@ import argparse
 import glob
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 
 def run(cmd: list[str], **kw) -> str:
@@ -47,7 +49,73 @@ def detach(volume: str) -> None:
     run(["hdiutil", "detach", "-force", volume])
 
 
-def build_dsstore(volume: str, conf: dict) -> bytes:
+def png_chunks(data: bytes) -> list[tuple[bytes, bytes]]:
+    pos = 8
+    out = []
+    while pos < len(data):
+        (length,) = struct.unpack(">I", data[pos : pos + 4])
+        kind = data[pos + 4 : pos + 8]
+        out.append((kind, data[pos + 8 : pos + 8 + length]))
+        pos += 12 + length
+    return out
+
+
+def build_png(chunks: list[tuple[bytes, bytes]]) -> bytes:
+    out = b"\x89PNG\r\n\x1a\n"
+    for kind, body in chunks:
+        out += (
+            struct.pack(">I", len(body))
+            + kind
+            + body
+            + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+        )
+    return out
+
+
+# pHYs stores pixels per meter; 144 dpi = 144/0.0254
+DPI_TO_PPM = lambda dpi: round(dpi / 0.0254)
+
+
+def ensure_png_dpi(path: str, dpi: int) -> str:
+    """Give a png a pHYs chunk so Finder scales it as a retina asset.
+
+    Finder assumes 72 dpi when a png has no pHYs, drawing 2x artwork at
+    1:1 (double size). Rewrites only the pHYs chunk; every other byte is
+    kept identical. Returns 'ok' when a chunk was added or fixed,
+    'present' when the file already carried the exact dpi.
+    """
+    with open(path, "rb") as f:
+        data = f.read()
+    chunks = png_chunks(data)
+    target = DPI_TO_PPM(dpi)
+    for i, (kind, body) in enumerate(chunks):
+        if kind == b"pHYs":
+            if body == struct.pack(">IIB", target, target, 1):
+                return "present"
+            chunks[i] = (kind, struct.pack(">IIB", target, target, 1))
+            break
+    else:
+        # pHYs must immediately follow IHDR and precede IDAT
+        chunks.insert(1, (b"pHYs", struct.pack(">IIB", target, target, 1)))
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(build_png(chunks))
+    os.replace(tmp, path)
+    return "ok"
+
+
+def png_dpi(path: str) -> float | None:
+    """Read dpi back from a png's pHYs chunk (None when absent)."""
+    with open(path, "rb") as f:
+        data = f.read()
+    for kind, body in png_chunks(data):
+        if kind == b"pHYs":
+            x_ppm, _, _ = struct.unpack(">IIB", body[:9])
+            return x_ppm * 0.0254
+    return None
+
+
+def build_dsstore(volume: str, conf: dict, bg_dpi: int = 144) -> None:
     from ds_store import DSStore
     from mac_alias import Alias
 
@@ -88,12 +156,19 @@ def build_dsstore(volume: str, conf: dict) -> bytes:
     }
 
     # the bundler already copied the background image into the volume
-    # (create-dmg --background); reference it via an alias record
+    # (create-dmg --background); give it a pHYs chunk first so Finder
+    # renders the 2x artwork at point size (no dpi metadata means Finder
+    # assumes 72 dpi and draws it double), then reference it via an
+    # alias record
     bg_dir = os.path.join(volume, ".background")
     background_alias = None
     if os.path.isdir(bg_dir):
         for name in sorted(os.listdir(bg_dir)):
-            background_alias = Alias.for_file(os.path.join(bg_dir, name)).to_bytes()
+            bg_path = os.path.join(bg_dir, name)
+            dpi_status = ensure_png_dpi(bg_path, bg_dpi)
+            if dpi_status == "ok":
+                print(f"background {name}: set dpi {bg_dpi} (pHYs)")
+            background_alias = Alias.for_file(bg_path).to_bytes()
             break
     if background_alias is not None:
         icvp["backgroundType"] = 2
@@ -124,18 +199,31 @@ def build_dsstore(volume: str, conf: dict) -> bytes:
         locs = {
             name: check[name]["Iloc"] for name in (app_name, "Applications")
         }
+    if background_alias is not None:
+        for name in sorted(os.listdir(bg_dir)):
+            got = png_dpi(os.path.join(bg_dir, name))
+            if got is None or abs(got - bg_dpi) > 0.5:
+                raise RuntimeError(
+                    f"background {name} dpi is {got}, expected {bg_dpi}"
+                )
     with open(path, "rb") as f:
         data = f.read()
     if not data or data[:8] != b"\x00\x00\x00\x01Bud1":
         raise RuntimeError("written .DS_Store has an unexpected header")
     print(f".DS_Store written: icvp ok, icon locations {locs}, {len(data)} bytes")
-    return data
 
 
 def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--conf", default="src-tauri/tauri.conf.json")
     p.add_argument("--dmg", default=None)
+    p.add_argument(
+        "--bg-dpi",
+        type=int,
+        default=144,
+        help="dpi stamped into the background png's pHYs chunk (default 144: "
+        "Finder renders the 2x artwork at window point size)",
+    )
     args = p.parse_args()
 
     with open(args.conf) as f:
@@ -167,7 +255,7 @@ def main() -> int:
     volume = None
     try:
         volume = attach(rw)
-        build_dsstore(volume, conf)
+        build_dsstore(volume, conf, args.bg_dpi)
     finally:
         try:
             detach(volume)
@@ -179,7 +267,8 @@ def main() -> int:
     os.replace(out, original)
 
     # validate the finished artifact end-to-end: mount the exact file
-    # that will be published and confirm .DS_Store is present and parseable
+    # that will be published and confirm .DS_Store is present and
+    # parseable, and the background carries the retina dpi
     volume = None
     try:
         volume = attach(original)
@@ -195,7 +284,19 @@ def main() -> int:
             if plist.get("backgroundType") != 2:
                 raise RuntimeError("final dmg .DS_Store lost the background alias")
             check["Applications"]["Iloc"]
-        print(f"validated {original}: .DS_Store present and parses after UDZO")
+        bg_dir = os.path.join(volume, ".background")
+        if os.path.isdir(bg_dir):
+            for name in sorted(os.listdir(bg_dir)):
+                got = png_dpi(os.path.join(bg_dir, name))
+                if got is None or abs(got - args.bg_dpi) > 0.5:
+                    raise RuntimeError(
+                        f"final dmg background {name} dpi is {got}, "
+                        f"expected {args.bg_dpi}"
+                    )
+        print(
+            f"validated {original}: .DS_Store present, background at "
+            f"{args.bg_dpi} dpi"
+        )
     finally:
         try:
             detach(volume)
