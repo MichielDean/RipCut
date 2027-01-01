@@ -498,10 +498,11 @@ fn load_settings(app: &tauri::App) -> settings::Settings {
     settings
 }
 
-/// Logs the macOS Accessibility trust state. The grant is raised via System
-/// Settings (+ > /Applications/RipCut.app). The in-process
-/// AXIsProcessTrustedWithOptions prompt crashes inside
-/// HIServices/objc in this Tauri context — don't call it.
+/// Logs the macOS Accessibility trust state. The grants are made in the
+/// System Settings panes the first-run card deep-links to (axpanel.rs);
+/// the former AXIsProcessTrustedWithOptions prompt path was removed — its
+/// segfault root cause was passing a pointer to the core-foundation
+/// CFDictionary wrapper instead of the CFDictionaryRef.
 #[cfg(target_os = "macos")]
 fn ensure_accessibility(app_handle: &tauri::AppHandle<tauri::Wry>) {
     let trusted = unsafe { AXIsProcessTrusted() };
@@ -906,14 +907,8 @@ pub fn run() {
         println!("trusted={}", trusted);
         std::process::exit(0);
     }
-    // Shows the console Accessibility prompt ("RipCut would like to control
-    // this computer") — the one grant a fresh build cannot do without a
-    // single human Allow click on the Mac.
-    #[cfg(target_os = "macos")]
-    if std::env::args().any(|arg| arg == "--accessibility-prompt") {
-        keyhook::accessibility_prompt();
-        std::process::exit(0);
-    }
+    // The Accessibility / Input Monitoring grants are made in System
+    // Settings panes, deep-linked from the first-run card (axpanel.rs).
     // SSH-testable integration mode: no GUI, no display required.
     if std::env::args().any(|arg| arg == "--selftest") {
         std::process::exit(selftest::run_selftest());
@@ -992,7 +987,7 @@ pub fn run() {
             executor::get_view,
             axpanel::ax_panel_status,
             axpanel::ax_open_pane,
-            axpanel::ax_request_trust,
+            axpanel::ax_open_input_pane,
             executor::report_view,
             settings::suspend_global_hotkeys,
             settings::resume_global_hotkeys,
