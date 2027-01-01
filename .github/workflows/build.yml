@@ -168,6 +168,19 @@ jobs:
             src-tauri/target/release/hookdaemon*
             src-tauri/target/release/mirror-target*
           if-no-files-found: error
+      - name: write dmg finder layout (.DS_Store)
+        # tauri's bundler styles the dmg by scripting Finder, which it
+        # skips on CI (--skip-jenkins) — without this the release dmg has
+        # no .DS_Store and opens with Finder's default view instead of
+        # the branded background + drag-to-Applications layout
+        if: inputs.heavy != 'false' && runner.os == 'macOS' && inputs.bundles != 'none'
+        shell: bash
+        run: |
+          python3 -m venv /tmp/dmg-layout-venv
+          /tmp/dmg-layout-venv/bin/pip install --disable-pip-version-check --quiet --no-input ds-store
+          DMG=$(find src-tauri/target/release/bundle/dmg -name '*.dmg' | head -1)
+          test -n "$DMG"
+          /tmp/dmg-layout-venv/bin/python scripts/dmg-layout.py --dmg "$DMG"
       - name: stage release bundles
         if: inputs.heavy != 'false' && inputs.bundles != 'none'
         shell: bash
