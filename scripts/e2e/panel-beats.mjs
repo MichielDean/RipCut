@@ -73,7 +73,7 @@ const pressUntil = async (
   { timeoutMs = 12_000, pre } = {},
 ) => {
   let base = countOf(os, receiptNeedle);
-  const deadline = Date.now() + timeoutMs;
+  let deadline = Date.now() + timeoutMs;
   const legStart = Date.now();
   let attempts = 0;
   let appRestarts = 0;
