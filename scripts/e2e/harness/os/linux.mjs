@@ -744,7 +744,7 @@ let panelKeyViaSentinel = false;
 // (run 53094208638's ticks: 'r' delivered 9x, zero gesture receipts)
 const domKey = (key) => ({ Down: 'ArrowDown', Up: 'ArrowUp' }[key] ?? key);
 const panelKey = (key) => {
-  if (panelKeyViaSentinel) {
+  if (dns.env.E2E_PANEL_SENTINEL === '1') {
     const p = path.join(APP_CONFIG, 'e2e-panel-key');
     fs.writeFileSync(p, domKey(key));
   } else {
