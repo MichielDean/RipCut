@@ -123,26 +123,45 @@ jobs:
       # no rustup target add): the Intel slice doubled every mac build and was
       # retired deliberately — the last Intel-compatible macOS loses security
       # support well before anyone would want this update.
-      - name: verify macOS code-signing secrets exist
-        # tauri's bundler imports this p12 (base64 pkcs12) into its own
-        # temporary keychain from APPLE_CERTIFICATE / APPLE_CERTIFICATE_
-        # PASSWORD and refuses to sign when the identity does not match
-        # bundle.macOS.signingIdentity — CI never touches a keychain
-        # directly. The secrets ride the build step's env (writing them
-        # through $GITHUB_ENV fails: the runner replaces secret values
-        # with *** in the env file). The vars are inert on the
-        # linux/windows runners — the bundler only reads them on macOS.
+      - name: set up the macOS signing keychain
+        # codesign resolves the signing identity from the user's default
+        # keychain search path. tauri's APPLE_CERTIFICATE path cannot be
+        # used: its identity resolver only recognizes Apple-issued name
+        # prefixes ("Developer ID Application:", "Apple Development:"),
+        # which a self-signed "RipCut Release" does not match
+        # (tauri-macos-sign identity.rs). Importing into the search path
+        # makes both codesign and tauri's identifier-path signing work.
+        # The secrets ride this step's env; they are never echoed or
+        # routed through $GITHUB_ENV (the runner redacts secret values
+        # written to env files).
         if: inputs.heavy != 'false' && runner.os == 'macOS' && inputs.bundles != 'none'
         shell: bash
         env:
-          APPLE_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERT_P12_B64 }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+          P12_B64: ${{ secrets.MACOS_SIGNING_CERT_P12_B64 }}
+          P12_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
         run: |
-          if [[ -z "${APPLE_CERTIFICATE:-}" || -z "${APPLE_CERTIFICATE_PASSWORD:-}" ]]; then
+          if [[ -z "${P12_B64:-}" || -z "${P12_PASSWORD:-}" ]]; then
             echo "error: MACOS_SIGNING_CERT_P12_B64 / MACOS_SIGNING_CERT_PASSWORD secrets are not configured" >&2
             exit 1
           fi
-          echo "macOS code-signing secrets present; identity RipCut Release will be applied"
+          KC="$HOME/Library/Keychains/ripcut-sign.keychain-db"
+          KCP=ripcut-sign-keychain
+          [[ -f "$KC" ]] || security create-keychain -p "$KCP" "$KC"
+          security unlock-keychain -p "$KCP" "$KC"
+          security set-keychain-settings -t 3600 -u "$KC"
+          CERT=$(mktemp /tmp/ripcut-cert-XXXXXX.p12)
+          # never echoed or logged: the b64 and its decoded bytes exist
+          # only between these two lines
+          printf '%s' "$P12_B64" | /usr/bin/openssl base64 -d -A > "$CERT"
+          security import "$CERT" -k "$KC" -P "$P12_PASSWORD" -T /usr/bin/codesign > /dev/null 2>&1
+          # -T grants codesign access without a GUI partition prompt;
+          # -s re-encrypts the partition list so codesign can use the key
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KCP" "$KC" > /dev/null 2>&1
+          rm -f "$CERT"
+          # prepend to the user search path, keeping every existing keychain
+          security list-keychain -d user -s "$KC" \
+            $(security list-keychain -d user | tr -d '"' | grep -v ripcut-sign.keychain || true)
+          security find-identity -p codesigning -v "$KC" | head -3
       - name: build + sign release bundles
         if: inputs.heavy != 'false'
         working-directory: src-tauri
@@ -151,11 +170,6 @@ jobs:
           BUNDLES: ${{ inputs.bundles }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # macOS-only consumers: tauri's bundler imports this certificate
-          # into a temporary keychain before signing the app bundle; inert
-          # for the linux/windows steps of this same shared job
-          APPLE_CERTIFICATE: ${{ secrets.MACOS_SIGNING_CERT_P12_B64 }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
         run: |
           # "none" = --no-bundle: PR/dispatch runs need only the bins
           # for e2e; installers (and the signing they trigger) are built
