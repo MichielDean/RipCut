@@ -76,10 +76,16 @@ const pressUntil = async (
   const deadline = Date.now() + timeoutMs;
   let attempts = 0;
   for (;;) {
-    // the first attempt rides WM activation alone; once a press died,
-    // every retry kicks the webview widget into keyboard focus (activate
-    // + windowfocus + a body click — see the panelFocus comment)
-    await os.panelFocus?.(attempts > 0);
+    if (attempts === 2) {
+      // one dead XTEST press: rescue mode. The e2e-panel-key sentinel
+      // delivers the keydown through the app itself (document dispatch
+      // via tauri eval) — its liveness never rides GTK's key focus, the
+      // channel that restarts demonstrably cannot fix
+      os.usePanelKeySentinel?.();
+    }
+    // the first attempts ride WM activation; from the attempt after that,
+    // kicks add windowfocus + a pointer click for the widget focus race
+    await os.panelFocus?.(attempts === 1);
     if (pre) os.panelKey(pre);
     os.panelKey(key);
     attempts += 1;
@@ -93,12 +99,10 @@ const pressUntil = async (
       os.pillDump?.() && console.error(`e2e: press '${key}' windows: ${os.pillDump()} (receipt '${receiptNeedle}')`);
       return false;
     }
-    // four dead kicks (≈9s) on a freshly-rendered phase that green runs
-    // press fine: the webview is stuck in a state no pointer gesture can
-    // rescue. A fresh instance always has live keys — every post-restart
-    // phase in the failing runs accepted its first press — so recover
-    // deterministically instead of timing out
-    if (attempts >= 4 && os.panelKeyRestart) {
+    // dead even on the guaranteed channel: a fresh instance is the last
+    // resort (every restart phase in the failing runs still needed the
+    // sentinel, so the restart rides with the sentinel delivery on)
+    if (attempts >= 8 && os.panelKeyRestart) {
       console.error(`e2e: panel keys dead after ${attempts} kicked presses; restarting the app`);
       await os.panelKeyRestart();
       const rebased = countOf(os, receiptNeedle);

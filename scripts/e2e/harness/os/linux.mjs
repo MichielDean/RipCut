@@ -377,6 +377,10 @@ const startApp = async (extraArgs = []) => {
   // umask): the mode is explicit, the runner's umask stays irrelevant
   fs.mkdirSync(appRtdir, { recursive: true, mode: 0o700 });
   fs.chmodSync(appRtdir, 0o700); // a leftover dir keeps its old mode
+  // arm the --e2e-watch-release sentinels: the panel-key rescue channel
+  // needs them (the driver writes e2e-panel-key; the app evaluates the
+  // keydown into its own webview — GTK/X focus never rides the delivery)
+  extraArgs = [...extraArgs, '--e2e-watch-release'];
   // the proven-good spawn chain (runner runs green 2026-12-25 11:09):
   // a shell that appends stdout/stderr itself; dev args (--dictate-dev)
   // are adapter-built paths in the run's work dir, so the join is safe
@@ -719,12 +723,23 @@ const panelFocus = async (kick = false) => {
   return true;
 };
 
-// a key gesture into the focused panel webview (the panel window owns
-// focus after the tray show path's set_focus)
+// a key gesture into the focused panel webview. XTEST first (the channel
+// a green run's panel presses ride); rescue: the e2e-panel-key sentinel —
+// the app evaluates the DOM keydown into its own webview, and the
+// delivery stops depending on GTK's internal key focus entirely. The
+// switch to sentinel happens after one dead XTEST press (pressUntil
+// tracks which channel a press used) so a working channel is never
+// double-delivered.
+let panelKeyViaSentinel = false;
 const panelKey = (key) => {
-  // plain XTEST key (to the focused window): --window rides XSendEvent
-  // and GTK webviews ignore synthetic sends
-  xdotool(['key', key], { loud: true });
+  if (panelKeyViaSentinel) {
+    const p = path.join(APP_CONFIG, 'e2e-panel-key');
+    fs.writeFileSync(p, key);
+  } else {
+    // plain XTEST key (to the focused window): --window rides XSendEvent
+    // and GTK webviews ignore synthetic sends
+    xdotool(['key', key], { loud: true });
+  }
 };
 
 const pillDump = () => {
@@ -916,6 +931,7 @@ const api = {
   panelRect,
   panelFocus,
   panelKeyRestart,
+  usePanelKeySentinel: () => { panelKeyViaSentinel = true; },
   panelKey,
   waitPillVisible,
   waitPillGone,
