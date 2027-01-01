@@ -782,9 +782,19 @@ pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
 /// touches the e2e-bezel-enter sentinel and this fires the Enter through
 /// the identical router core. Gated behind the same explicit
 /// --e2e-watch-release flag as the release sentinel.
+// platform-neutral sentinel dispatcher: mac carries a real dispatch; the
+// other platforms log a skip (their sentinels are never written by the
+// driver, and the panel-key sentinel needs the watcher's panel leg on
+// linux — this keeps the shared watcher compiling everywhere)
 #[cfg(target_os = "macos")]
 pub(crate) fn dispatch_enter_for_e2e(app: &AppHandle<tauri::Wry>) {
     dispatch_bezel_key_for_e2e(app, "Enter");
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn dispatch_enter_for_e2e(app: &AppHandle<tauri::Wry>) {
+    let _ = app;
+    crate::diag::app_log(app, "e2e bezel-enter dispatch skipped: not a macos runner");
 }
 
 /// CI-only bezel-key dispatch, same routing as the webview's bezel_key:
@@ -804,4 +814,11 @@ pub(crate) fn dispatch_bezel_key_for_e2e(app: &AppHandle<tauri::Wry>, key: &str)
             alt: false,
         },
     );
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn dispatch_bezel_key_for_e2e(app: &AppHandle<tauri::Wry>, key: &str) {
+    let _ = app;
+    let _ = key;
+    crate::diag::app_log(app, "e2e bezel-key dispatch skipped: not a macos runner");
 }
