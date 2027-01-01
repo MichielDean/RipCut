@@ -44,10 +44,11 @@ Grab your installer from the
   disk image — while it stays mounted its volume icon sits on the desktop.
   The installer is
   self-signed; Gatekeeper asks once on first launch (right-click → Open).
-  Grant Accessibility permission: RipCut shows a first-run card with a
-  **Grant** button that raises the macOS prompt. If the prompt leads to an
-  Accessibility list without RipCut, the grant never registered — run
-  `tccutil reset Accessibility app.ripcut.desktop`, relaunch, Grant.
+  Grant permissions: RipCut shows a first-run card with buttons that open the
+  **Accessibility** and **Input Monitoring** panes — add RipCut in each list.
+  If a list shows no RipCut entry, run
+  `tccutil reset Accessibility app.ripcut.desktop`, relaunch, and open the
+  panes again.
   Apple Silicon Macs are supported natively; Intel support was retired in
   the macOS 26 era (the last macOS to run on Intel is out of security
   support soon after) and existing Intel installs will not receive any
