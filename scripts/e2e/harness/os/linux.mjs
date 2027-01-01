@@ -342,7 +342,15 @@ const panelSessionRestart = async () => {
   spawnSync('/usr/bin/pkill', ['-f', APP]);
   spawnSync('/usr/bin/pkill', ['-f', 'mirror-target']);
   reapLeftoverHelpers();
-  await pollUntil(() => !fs.existsSync(`/tmp/.X11-unix/X${DISPLAY.slice(1)}`), { timeoutMs: 10_000, intervalMs: 200 });
+  // rotate to a fresh display: the old server's socket can outlive its
+  // process by whole seconds on a loaded runner, and a takeover attempt
+  // on the same number dies with "already in use" (run 53179063065).
+  // a rotation also frees the wedge's session from every direction the
+  // recreate is buying anyway
+  const displayNum = parseInt(DISPLAY.slice(1), 10) || 99;
+  DISPLAY = `:${(displayNum + 1) % 100}`;
+  dns.env.DISPLAY = DISPLAY;
+  console.error(`e2e: session recreated on display ${DISPLAY}`);
   await startXvfb();
   // the WM spawn startXvfb did died with the display: a fresh one takes
   // its place on the new session (E2E_WM parity kept)
