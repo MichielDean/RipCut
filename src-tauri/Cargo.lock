@@ -3703,7 +3703,7 @@ dependencies = [
 
 [[package]]
 name = "ripcut"
-version = "1.33.8"
+version = "1.33.9"
 dependencies = [
  "aes-gcm",
  "arboard",
