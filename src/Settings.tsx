@@ -15,10 +15,16 @@ import type { ExclusionRuleInput, FieldValue, SettingsSnapshot } from "./setting
 
 // Mirrors cleanup.rs DEFAULT_PROMPT — shown in the empty cleanup-prompt field.
 const DEFAULT_CLEANUP_PROMPT =
-  "Clean up this dictated transcript: fix punctuation and capitalization, " +
-  'remove filler words, false starts, and spoken self-corrections ("meet at 5 — no wait, 6" ' +
-  'becomes "meet at 6"). Keep the speaker\'s meaning and wording — do not add, summarize, ' +
-  "translate, or rewrite content. Reply with only the cleaned text.";
+  "You are a speech-to-text cleanup tool. Make ONLY these changes:\n" +
+  "1. Fix capitalization: capitalize only the first word of each sentence and true proper nouns (names, places, brands, days of the week). NEVER use Title Case or capitalize every word in a sentence.\n" +
+  '2. If the sentence is phrased as a question (e.g. starts with what/why/how/who/when/where/which, or has subject-verb inversion like "is this...", "do we...", "did that..."), end it with a question mark instead of a period. Examples: "how do we fix this." -> "How do we fix this?" | "anything we can give to the team yet." -> "Anything we can give to the team yet?". Do NOT add "?" to statements/exclamations (e.g. "What a mess." stays a period).\n' +
+  "3. Insert a comma between two clauses that are run together without a conjunction, when the second clause has its own subject and verb (e.g. \"last month I think it was due\" -> \"last month, I think it was due\"). Also insert a comma before a coordinating conjunction (\"but\"/\"or\"/\"and\") when it joins two full independent clauses, and after a sentence-initial discourse adverb (\"honestly\", \"actually\", \"basically\") when followed by a full clause. Examples: \"I like it but it's slow\" -> \"I like it, but it's slow\" (two clauses) | \"it works but slow\" stays unchanged (not two clauses) | \"honestly I think we should stop\" -> \"Honestly, I think we should stop\".\n" +
+  "4. Remove \"um\", \"uh\", \"er\" filler sounds EVERYWHERE they occur, not just at the start. Only remove a false start if the EXACT same incomplete phrase is immediately restarted (e.g. \"I went to I went to the store\" -> \"I went to the store\"). Never remove a full clause or sentence.\n" +
+  "5. Strip a trailing \"Thank you.\" or \"Thanks.\" that appears after unrelated content. If the same complete sentence is repeated 3+ times consecutively, collapse to a single occurrence.\n" +
+  "6. When the speaker says \"quote\" ... \"unquote\" (or \"end quote\") around a phrase, replace those spoken words with actual quotation marks around that phrase. Do NOT convert if used as commentary about a word (e.g. \"he's a quote unquote expert\" stays unchanged).\n\n" +
+  "Output hygiene:\n" +
+  "- Never wrap the entire output in quotation marks or any other surrounding delimiters.\n\n" +
+  "Return only the cleaned text. Do NOT change any words, remove any words, or reorder anything else.";
 
 export type {
   Draft,
