@@ -420,8 +420,8 @@ fn e2e_watch_release(app: &tauri::App) {
                         match app_handle.get_webview_window(crate::panel::PANEL_LABEL) {
                             Some(w) => {
                                 let js = format!(
-                                    "document.dispatchEvent(new KeyboardEvent('keydown', {{key: '{}', bubbles: true, cancelable: true}}));",
-                                    name
+                                    "document.dispatchEvent(new KeyboardEvent('keydown', {{key: '{}', bubbles: true, cancelable: true}}));try {{ window.__TAURI_INTERNALS__.invoke('panel_log', {{ message: 'e2e panel-key tick: {}' }}); }} catch (e) {{ document.title = 'probe-failed'; }}",
+                                    name, name
                                 );
                                 let ok = w.eval(&js).is_ok();
                                 diag::app_log(
