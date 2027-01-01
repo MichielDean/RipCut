@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -40,9 +40,6 @@ export default function App() {
   const [platform, setPlatform] = useState<PlatformStatus | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [ax, setAx] = useState<AxPanelStatus | null>(null);
-  // Re-spawning the trust prompts on every double-click would stack
-  // duplicate children; one in-flight window per poll tick.
-  const grantInFlight = useRef(false);
 
   if (getCurrentWebviewWindow().label === "settings") {
     return <SettingsPage />;
@@ -150,16 +147,11 @@ export default function App() {
       {showAxCard ? (
         <AxCard
           ax={ax}
-          onGrant={() => {
-            if (grantInFlight.current) return;
-            grantInFlight.current = true;
-            window.setTimeout(() => {
-              grantInFlight.current = false;
-            }, AX_POLL_MS);
-            void invoke(commands.axRequestTrust).catch(() => {});
-          }}
           onOpenPane={() => {
             void invoke(commands.axOpenPane).catch(() => {});
+          }}
+          onOpenInputPane={() => {
+            void invoke(commands.axOpenInputPane).catch(() => {});
           }}
         />
       ) : (
@@ -236,17 +228,16 @@ function BezelContent(props: {
 }
 
 /**
- * First-run Accessibility card. The native prompt stays macOS-owned; this
- * card is what makes the registration work: it raises the prompt from the
- * app bundle (so TCC lists RipCut), deep-links directly onto the
- * Accessibility pane, and — the case that made RipCut invisible in the
- * list — says so plain when the app is running from a path whose grant
- * cannot stick.
+ * First-run macOS permissions card. There is no programmatic prompt —
+ * the card deep-links straight to the two System Settings panes the user
+ * must add RipCut to (Accessibility for sending the paste, Input
+ * Monitoring for hearing the chord), and it says so plain when the app
+ * is running from a path whose grant cannot stick.
  */
 export function AxCard(props: {
   ax: AxPanelStatus;
-  onGrant: () => void;
   onOpenPane: () => void;
+  onOpenInputPane: () => void;
 }) {
   const misplaced =
     props.ax.translocated || !props.ax.in_applications;
@@ -254,31 +245,31 @@ export function AxCard(props: {
     <div className="bezel-axcard" data-testid="ax-card">
       <div className="bezel-axcard-title">One permission needed</div>
       <p className="bezel-axcard-text">
-        RipCut needs two macOS permissions to paste on your behalf: Input
-        Monitoring (hears the chord) and Accessibility (sends the paste).
-        Click <strong>Allow</strong> in each prompt. If none appears, use
-        “Open the pane”.
+        RipCut needs two macOS permissions to paste on your behalf. Add
+        RipCut in <strong>Accessibility</strong> (sends the paste) and
+        <strong> Input Monitoring</strong> (hears the chord):
       </p>
       {misplaced ? (
         <p className="bezel-axcard-warn">
           RipCut is not running from /Applications, so a grant will not stick.
-          Move the app to /Applications and relaunch, then click Grant.
+          Move the app to /Applications and relaunch, then add RipCut in the
+          panes.
         </p>
       ) : null}
       <div className="bezel-axcard-actions">
-        <button className="bezel-axcard-btn" onClick={props.onGrant}>
-          Grant
+        <button className="bezel-axcard-btn" onClick={props.onOpenPane}>
+          Accessibility pane
         </button>
         <button className="bezel-axcard-btn bezel-axcard-secondary"
-                onClick={props.onOpenPane}>
-          Open the pane
+                onClick={props.onOpenInputPane}>
+          Input Monitoring pane
         </button>
       </div>
       <p className="bezel-axcard-hint">
-        RipCut missing from the list? Its grant never registered — run
+        RipCut missing from a list? Enable the permission anyway, or run
         <code> tccutil reset Accessibility app.ripcut.desktop</code> and
         <code> tccutil reset ListenEvent app.ripcut.desktop</code> in
-        Terminal, relaunch, click Grant.
+        Terminal, relaunch, then open the panes.
       </p>
     </div>
   );
