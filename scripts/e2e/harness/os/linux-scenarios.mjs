@@ -54,6 +54,7 @@ export async function runLinux(ctx) {
 
   await gate(() => core.captureText(ctx), 'capture-text');
   await gate(() => core.uiRenders(ctx), 'ui-renders');
+  await gate(() => capture.duplicateLaunch(ctx), 'duplicate-launch');
   await gate(() => cancelPaste(ctx), 'cancel-paste');
   await gate(() => releasePaste(ctx), 'release-paste');
   await gate(() => walk(ctx), 'walk');
@@ -76,6 +77,8 @@ export async function runLinux(ctx) {
   // re-transcribe receipts, served by the harness dictation stub
   const { panelBeats } = await import('../../panel-beats.mjs');
   await gate(() => panelBeats(ctx), 'panel');
+  // cold-state tier runs last: the wipe would starve item-hungry legs
+  await gate(() => capture.freshInstall(ctx), 'fresh-install');
   os.copyTapLog();
   return 0;
 }
@@ -209,6 +212,12 @@ async function roundTrip(ctx) {
   chordOpen();
   await waitBezelVisible();
   xdotoolKey(ctx, '2'); // chord-held digit crosses the stream: counter position 2
+  // counter-display contract rides this existing beat: digit 2 must show
+  // the 1-based counter 2/N (never 0-based, never wrapped) before the
+  // paste — the 2026-12-23 paging ship was a 0-based counter behind a
+  // passing walk; this adds zero new injection surface
+  const n = store.length();
+  const counterOk = await pollUntil(() => (ctx.os.lastViewLine?.() || '').includes(`counter=2/${n}`), { timeoutMs: 4000, intervalMs: 200 });
   xdotoolKey(ctx, 'Return'); // Enter crosses the stream: paste
   await chordRelease(); // the arm is consumed: the release must stay a no-op
   await pollUntil(() => endsWith(readTarget(), expected), { timeoutMs: 4000, intervalMs: 250 });
@@ -217,10 +226,10 @@ async function roundTrip(ctx) {
   // poll the pasteboard instead of trusting one read
   await pollUntil(() => clipRead() === expected, { timeoutMs: 4000, intervalMs: 400 });
   const clip = clipRead();
-  const ok = endsWith(got, expected) && clip === expected;
+  const ok = endsWith(got, expected) && clip === expected && counterOk;
   ctx.record('paste-back-roundtrip', ok ? 'pass' : 'fail', ok
-    ? `bezel item written to the clipboard and read back from the foreground target: ${expected}`
-    : `clipboard '${clip.slice(0, 60)}' / readback '${got.slice(0, 120)}', wanted '${expected}'`);
+    ? `digit-2 counter showed 2/${n} (1-based) and the bezel pasted: ${expected}`
+    : `counter receipt ${counterOk ? 'ok' : `missing (wanted counter=2/${n}, got '${(ctx.os.lastViewLine?.() || '').slice(-90)}')`}; clipboard '${clip.slice(0, 60)}' / readback '${got.slice(0, 120)}', wanted '${expected}'`);
   xdotoolKey(ctx, 'Escape');
   await pollUntil(async () => !(await bezelVisibleNow()), { timeoutMs: 2000, intervalMs: 150 }).catch(() => {});
 }
