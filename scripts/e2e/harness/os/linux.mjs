@@ -743,17 +743,17 @@ let panelKeyViaSentinel = false;
 // mutation key (delete, re-transcribe) hit the silent no-selection guard
 // (run 53094208638's ticks: 'r' delivered 9x, zero gesture receipts)
 const domKey = (key) => ({ Down: 'ArrowDown', Up: 'ArrowUp' }[key] ?? key);
-// the sentinel file is a key queue: a press pushes its pre-press and its
-// gesture key, and the app pops one per 100ms loop so the selection setState
-// commits between them
-let panelKeyQueue = [];
+// the sentinel file holds one press's keys, comma-separated: the app's
+// watcher builds a snippet that dispatches each with a frame between (the
+// arrow's selection state commits before the gesture dispatch runs)
+let panelKeySentinelBatch = [];
 const panelKey = (key, { pre = false } = {}) => {
   if (panelKeyViaSentinel) {
     if (pre) {
-      panelKeyQueue = [];
+      panelKeySentinelBatch = [];
     }
-    panelKeyQueue.push(domKey(key));
-    fs.writeFileSync(path.join(APP_CONFIG, 'e2e-panel-key'), panelKeyQueue.join('\n'));
+    panelKeySentinelBatch.push(domKey(key));
+    fs.writeFileSync(path.join(APP_CONFIG, 'e2e-panel-key'), panelKeySentinelBatch.join(','));
   } else {
     // plain XTEST key (to the focused window): --window rides XSendEvent
     // and GTK webviews ignore synthetic sends

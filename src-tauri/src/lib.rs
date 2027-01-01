@@ -410,16 +410,15 @@ fn e2e_watch_release(app: &tauri::App) {
                 if let Some(p) = panel_key_trigger.as_ref()
                     && p.exists()
                 {
-                    // the file is a key queue (newline-separated): the
-                    // driver pushes the arrow pre-press and the gesture
-                    // key per press, and exactly one key dispatches per
-                    // 100ms loop — React commits the arrow's selection
-                    // between iterations, so the gesture key acts on it
-                    // (two dispatches in one iteration race the state
-                    // flush and the gesture key no-ops)
-                    if let Ok(queue) = std::fs::read_to_string(p) {
-                        let keys: Vec<&str> = queue
-                            .lines()
+                    // the file holds a press's key names (comma-separated,
+                    // whitelisted). The driver writes both of a mutation's
+                    // keys (arrow, then the gesture); the snippet dispatches
+                    // them with a frame between so React commits the arrow's
+                    // selection before the gesture's own dispatch arrives
+                    if let Ok(body) = std::fs::read_to_string(p) {
+                        let _ = std::fs::remove_file(p);
+                        let keys: Vec<&str> = body
+                            .split(',')
                             .map(str::trim)
                             .filter(|k| {
                                 !k.is_empty()
@@ -427,28 +426,30 @@ fn e2e_watch_release(app: &tauri::App) {
                                     && k.chars().all(|c| c.is_ascii_alphabetic())
                             })
                             .collect();
-                        if let Some(name) = keys.first() {
-                            let rest = keys[1..].join(
-                                "
-",
+                        if !keys.is_empty() {
+                            let stmts: String = keys
+                                .iter()
+                                .map(|name| {
+                                    format!(
+                                        "document.dispatchEvent(new KeyboardEvent('keydown', {{key: '{}', bubbles: true, cancelable: true}}));",
+                                        name
+                                    )
+                                })
+                                .collect::<Vec<String>>()
+                                .join("await new Promise((resolve) => requestAnimationFrame(resolve));\n");
+                            let js = format!(
+                                "(async () => {{\n{stmts}\ntry {{ await window.__TAURI_INTERNALS__.invoke('panel_log', {{ message: 'e2e panel-key tick: {}' }}); }} catch (e) {{ document.title = 'probe-failed'; }}\n}})();",
+                                keys.join("+")
                             );
-                            if rest.is_empty() {
-                                let _ = std::fs::remove_file(p);
-                            } else {
-                                let _ = std::fs::write(p, rest);
-                            }
                             match app_handle.get_webview_window(crate::panel::PANEL_LABEL) {
                                 Some(w) => {
-                                    let js = format!(
-                                        "document.dispatchEvent(new KeyboardEvent('keydown', {{key: '{}', bubbles: true, cancelable: true}}));try {{ window.__TAURI_INTERNALS__.invoke('panel_log', {{ message: 'e2e panel-key tick: {}' }}); }} catch (e) {{ document.title = 'probe-failed'; }}",
-                                        name, name
-                                    );
                                     let ok = w.eval(&js).is_ok();
                                     diag::app_log(
                                         &app_handle,
                                         &format!(
-                                            "e2e panel-key dispatch: key={} eval={}",
-                                            name, ok
+                                            "e2e panel-key dispatch: {} eval={}",
+                                            keys.join("+"),
+                                            ok
                                         ),
                                     );
                                 }
@@ -457,6 +458,8 @@ fn e2e_watch_release(app: &tauri::App) {
                                     "e2e panel-key dispatch: panel window missing",
                                 ),
                             }
+                        } else {
+                            diag::app_log(&app_handle, "e2e panel-key dispatch: key rejected");
                         }
                     }
                 }
