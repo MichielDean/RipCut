@@ -42,29 +42,95 @@ pub(crate) fn stub_channel() -> Result<mpsc::Receiver<KeyEvent>, String> {
     Ok(rx)
 }
 
+/// Verdict of the RECORD stream's open attempt, published by `install()`
+/// before the shortcut policy is decided. One probe, one verdict: the
+/// policy (`skip_shortcuts_when_visible`) and the running stream must
+/// agree, else the bezel unfocuses while the key stream is dead and
+/// every key is consumed by nobody (first-launch race, issue #311).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordVerdict {
+    Pending,
+    Available,
+    Unavailable,
+}
+
+static RECORD_VERDICT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+impl RecordVerdict {
+    const PENDING: u8 = 0;
+    const AVAILABLE: u8 = 1;
+    const UNAVAILABLE: u8 = 2;
+
+    fn store(self) {
+        let code = match self {
+            Self::Pending => Self::PENDING,
+            Self::Available => Self::AVAILABLE,
+            Self::Unavailable => Self::UNAVAILABLE,
+        };
+        RECORD_VERDICT.store(code, std::sync::atomic::Ordering::Release);
+    }
+
+    fn load() -> Self {
+        match RECORD_VERDICT.load(std::sync::atomic::Ordering::Acquire) {
+            Self::AVAILABLE => Self::Available,
+            Self::UNAVAILABLE => Self::Unavailable,
+            _ => Self::Pending,
+        }
+    }
+}
+
+/// Bounded settle wait for first launch: a brand-new X display can refuse
+/// the first RECORD open while the session handshake finishes. Each miss
+/// retries after `OPEN_RETRY`; the wait is paid only on broken or slow
+/// environments.
+const OPEN_ATTEMPTS: usize = 6;
+const OPEN_RETRY: std::time::Duration = std::time::Duration::from_millis(200);
+
 pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
     if crate::platform::linux::session_is_wayland() {
         return stub_channel();
+    }
+    // Open synchronously so the verdict is settled before the shortcut
+    // policy reads it (lib.rs decides right after this call).
+    let mut stream = None;
+    for attempt in 0..OPEN_ATTEMPTS {
+        match XRecordStream::open() {
+            Ok(opened) => {
+                stream = Some(opened);
+                break;
+            }
+            Err(e) => {
+                if attempt + 1 == OPEN_ATTEMPTS {
+                    log::warn!("x11 record stream unavailable ({e})");
+                } else if attempt == 0 {
+                    log::info!("x11 record open retrying ({e})");
+                }
+                std::thread::sleep(OPEN_RETRY);
+            }
+        }
     }
     let (tx, rx) = mpsc::channel::<KeyEvent>();
     let forwarder: Box<dyn Fn(KeyEvent) + Send> = Box::new(move |event| {
         let _ = tx.send(event);
     });
-    std::thread::spawn(move || match XRecordStream::open() {
-        Ok(stream) => {
+    match stream {
+        Some(opened) => {
+            RecordVerdict::Available.store();
             log::info!("x11 key record stream running");
-            stream.run(forwarder)
+            std::thread::spawn(move || opened.run(forwarder));
+            return Ok(rx);
         }
-        Err(e) => {
-            // No RECORD (or no X): the modifier poller still carries the
-            // chord so release-paste works; bezel keys stay in the focused
-            // webview.
-            log::warn!("x11 record stream unavailable ({e}); modifier poller fallback");
-            match ModifierPoller::open() {
-                Ok(watcher) => watcher.run(forwarder),
-                Err(e) => log::warn!("x11 modifier poller unavailable: {e}"),
-            }
+        None => {
+            RecordVerdict::Unavailable.store();
         }
+    }
+    // No RECORD (or no X): the modifier poller still carries the
+    // chord so release-paste works; bezel keys stay in the focused
+    // webview.
+    log::warn!("x11 modifier poller fallback");
+    std::thread::spawn(move || match ModifierPoller::open() {
+        Ok(watcher) => watcher.run(forwarder),
+        Err(e) => log::warn!("x11 modifier poller unavailable: {e}"),
     });
     Ok(rx)
 }
@@ -74,8 +140,13 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
 /// yield); on Wayland (no stream) and on X11 without RECORD the shortcut
 /// source keeps its role. The same fact decides the bezel's keyboard focus —
 /// see `bezel_focus_in_webview`.
+///
+/// Reads the verdict `install()` published from the stream's own open
+/// attempt — this is a second X probe no longer, so the policy can never
+/// disagree with the running stream.
 pub fn skip_shortcuts_when_visible() -> bool {
-    !crate::platform::linux::session_is_wayland() && XRecordStream::record_available()
+    !crate::platform::linux::session_is_wayland()
+        && RecordVerdict::load() == RecordVerdict::Available
 }
 
 /// The bezel-focus fact: the focused-webview model (bezel keys cross the
@@ -177,10 +248,6 @@ struct XRecordStream {
 }
 
 impl XRecordStream {
-    fn record_available() -> bool {
-        Self::open().is_ok()
-    }
-
     fn open() -> Result<Self, String> {
         let (control, _) = x11rb::connect(None).map_err(|e| format!("x connect: {e}"))?;
         Self::open_with(control)
@@ -248,7 +315,29 @@ impl XRecordStream {
     fn run(self, forward: Box<dyn Fn(KeyEvent) + Send>) {
         // FROM_SERVER (0): recorded device events for every client.
         const FROM_SERVER: u8 = 0;
-        let Ok(stream) = self.control.record_enable_context(self.context) else {
+        // The context exists, so an enable failure here would leave the
+        // stream dead while the policy still trusts it — retry before
+        // giving up, and say so loudly if even that fails.
+        let mut stream = None;
+        for attempt in 0..OPEN_ATTEMPTS {
+            match self.control.record_enable_context(self.context) {
+                Ok(enabled) => {
+                    stream = Some(enabled);
+                    break;
+                }
+                Err(e) => {
+                    log::warn!(
+                        "x11 record enable failed ({e}); attempt {}/{}",
+                        attempt + 1,
+                        OPEN_ATTEMPTS
+                    );
+                    std::thread::sleep(OPEN_RETRY);
+                }
+            }
+        }
+        let Some(stream) = stream else {
+            log::warn!("x11 record stream dead: enable context never succeeded");
+            RecordVerdict::Unavailable.store();
             return;
         };
         for reply in stream {
@@ -264,6 +353,7 @@ impl XRecordStream {
                 }
             }
         }
+        log::warn!("x11 record stream ended (connection closed)");
     }
 
     /// One raw record packet → forwarded key event; returns the remaining
@@ -429,6 +519,23 @@ impl ModifierPoller {
 mod tests {
     use super::*;
     use vkc as K;
+
+    #[test]
+    fn policy_only_trusts_a_published_available_verdict() {
+        // The #311 seam: the bezel unfocusses its webview whenever the
+        // policy claims the stream owns keys, so an unpublished (Pending)
+        // or negative verdict must keep the old focused-webview model —
+        // the policy reads the stream's own verdict, never a second
+        // probe.
+        RecordVerdict::Pending.store();
+        assert!(!skip_shortcuts_when_visible());
+        RecordVerdict::Unavailable.store();
+        assert!(!skip_shortcuts_when_visible());
+        RecordVerdict::Available.store();
+        assert!(skip_shortcuts_when_visible());
+        // Leave the default verdict — later tests expect a clean slate.
+        RecordVerdict::Pending.store();
+    }
 
     #[test]
     fn keysym_table_covers_the_router_grammar() {
