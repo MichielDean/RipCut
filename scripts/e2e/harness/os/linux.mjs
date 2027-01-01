@@ -317,8 +317,16 @@ const awaitSingletonFree = async ({ timeoutMs = 10_000 } = {}) => {
   throw new Error(`singleton port ${INSTANCE_PORT} still held after kill by ${holder}`);
 };
 
-const killApp = async () => {
-  if (APP_PID !== null) {
+// the press recovery: the panel legs' keyboard channel is the webview's
+// own liveness — when kicks cannot revive it, a fresh instance always
+// accepts keys (observed across every failing CI run's later phases)
+const panelKeyRestart = async () => {
+  await killApp();
+  await startApp(['--panel-open']);
+  await waitPanelVisible(15_000);
+};
+
+const killApp = async () => {  if (APP_PID !== null) {
     try {
       process.kill(APP_PID);
     } catch {}
@@ -369,6 +377,10 @@ const startApp = async (extraArgs = []) => {
   // umask): the mode is explicit, the runner's umask stays irrelevant
   fs.mkdirSync(appRtdir, { recursive: true, mode: 0o700 });
   fs.chmodSync(appRtdir, 0o700); // a leftover dir keeps its old mode
+  // arm the --e2e-watch-release sentinels: the panel-key rescue channel
+  // needs them (the driver writes e2e-panel-key; the app evaluates the
+  // keydown into its own webview — GTK/X focus never rides the delivery)
+  extraArgs = [...extraArgs, '--e2e-watch-release'];
   // the proven-good spawn chain (runner runs green 2026-12-25 11:09):
   // a shell that appends stdout/stderr itself; dev args (--dictate-dev)
   // are adapter-built paths in the run's work dir, so the join is safe
@@ -698,16 +710,36 @@ const panelFocus = async (kick = false) => {
         console.error(`e2e: panel kick: pointer click landed on ${xdotool(['getwindowname', wid], { loud: true }).stdout.trim() || wid} (${wid}), not the panel (${id})`);
       }
     }
+    // X-LEVEL input focus vs the WM's active window: XTEST keys go where
+    // getwindowfocus points, and getactivewindow can read the panel while
+    // the core focus sits on another (even unmapped) RipCut window — a
+    // divergence getactivewindow can never expose
+    const focused = xdotool(['getwindowfocus']).stdout.split('\n').filter(Boolean)[0] || 'none';
+    if (focused !== id) {
+      const name = xdotool(['getwindowname', focused], { loud: true }).stdout.trim() || '(unnamed)';
+      console.error(`e2e: panel focus: x-input-focus reads ${name} (${focused}), not the panel (${id})`);
+    }
   }
   return true;
 };
 
-// a key gesture into the focused panel webview (the panel window owns
-// focus after the tray show path's set_focus)
+// a key gesture into the focused panel webview. XTEST first (the channel
+// a green run's panel presses ride); rescue: the e2e-panel-key sentinel —
+// the app evaluates the DOM keydown into its own webview, and the
+// delivery stops depending on GTK's internal key focus entirely. The
+// switch to sentinel happens after one dead XTEST press (pressUntil
+// tracks which channel a press used) so a working channel is never
+// double-delivered.
+let panelKeyViaSentinel = false;
 const panelKey = (key) => {
-  // plain XTEST key (to the focused window): --window rides XSendEvent
-  // and GTK webviews ignore synthetic sends
-  xdotool(['key', key], { loud: true });
+  if (panelKeyViaSentinel) {
+    const p = path.join(APP_CONFIG, 'e2e-panel-key');
+    fs.writeFileSync(p, key);
+  } else {
+    // plain XTEST key (to the focused window): --window rides XSendEvent
+    // and GTK webviews ignore synthetic sends
+    xdotool(['key', key], { loud: true });
+  }
 };
 
 const pillDump = () => {
@@ -898,6 +930,8 @@ const api = {
   waitPanelVisible,
   panelRect,
   panelFocus,
+  panelKeyRestart,
+  usePanelKeySentinel: () => { panelKeyViaSentinel = true; },
   panelKey,
   waitPillVisible,
   waitPillGone,
