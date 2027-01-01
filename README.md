@@ -42,8 +42,9 @@ Grab your installer from the
 
 - **macOS:** open the `.dmg`, drag RipCut to Applications, then eject the
   disk image — while it stays mounted its volume icon sits on the desktop.
-  The installer is
-  self-signed; Gatekeeper asks once on first launch (right-click → Open).
+  The installer is signed with a self-issued certificate (RipCut
+  Release) so permission grants survive updates; Gatekeeper asks once
+  on first launch (right-click → Open).
   Grant permissions: RipCut shows a first-run card with buttons that open the
   **Accessibility** and **Input Monitoring** panes — add RipCut in each list.
   If a list shows no RipCut entry, run
