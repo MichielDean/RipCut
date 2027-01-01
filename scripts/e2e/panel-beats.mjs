@@ -93,13 +93,10 @@ const pressUntil = async (
       { timeoutMs: 1_500, intervalMs: 150 },
     );
     if (landed) return true;
-    if (Date.now() >= deadline) {
-      os.pillDump?.() && console.error(`e2e: press '${key}' windows: ${os.pillDump()} (receipt '${receiptNeedle}')`);
-      return false;
-    }
-    // dead even after retries: a fresh instance first, a fresh display
-    // session second — each tier mirrors what an operator does when a
-    // panel stops taking keys (close/reopen, then log out/in)
+    // escalation comes BEFORE the deadline check: the tiers have their
+    // own thresholds (8 presses -> app restart, 20 -> display session)
+    // and each restart re-arms the press budget, so an expiring timeout
+    // must never preempt a recovery that is one attempt away
     const appRestarted = attempts >= 8 && appRestarts < 1 && os.panelKeyRestart;
     const sessionRestarted = attempts >= 20 && sessionRestarts < 1 && os.panelSessionRestart;
     if (appRestarted || sessionRestarted) {
