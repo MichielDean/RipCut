@@ -168,6 +168,23 @@ jobs:
             src-tauri/target/release/hookdaemon*
             src-tauri/target/release/mirror-target*
           if-no-files-found: error
+      - name: verify the theme-able icon shipped
+        # the bundler silently skips compiling AppIcon.icon into
+        # Assets.car when the runner's actool is older than 26, which
+        # would leave Finder dark mode auto-generating its black tile;
+        # make that failure loud instead
+        if: inputs.heavy != 'false' && runner.os == 'macOS' && inputs.bundles != 'none'
+        shell: bash
+        run: |
+          CAR=src-tauri/target/release/bundle/macos/RipCut.app/Contents/Resources/Assets.car
+          if [[ -f "$CAR" ]]; then
+            echo "Assets.car present: $(du -h "$CAR" | cut -f1)"
+            assetutil --info "$CAR" | grep -o '"Name" : "[^"]*"' | head -3
+          else
+            echo "error: $CAR missing — actool on this runner may be older than 26" >&2
+            xcrun actool --version 2>&1 || echo "error: no actool" >&2
+            exit 1
+          fi
       - name: write dmg finder layout (.DS_Store)
         # tauri's bundler styles the dmg by scripting Finder, which it
         # skips on CI (--skip-jenkins) — without this the release dmg has

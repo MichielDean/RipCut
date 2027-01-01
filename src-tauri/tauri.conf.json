@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "RipCut",
-  "version": "1.33.4",
+  "version": "1.33.5",
   "identifier": "app.ripcut.desktop",
   "build": {
     "beforeBuildCommand": "npm run build",
@@ -55,7 +55,8 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
-      "icons/icon.ico"
+      "icons/icon.ico",
+      "icons/AppIcon.icon"
     ],
     "macOS": {
       "dmg": {
@@ -65,12 +66,12 @@
           "height": 400
         },
         "appPosition": {
-          "x": 180,
+          "x": 254,
           "y": 170
         },
         "applicationFolderPosition": {
-          "x": 480,
-          "y": 170
+          "x": 550,
+          "y": 186
         }
       }
     }
