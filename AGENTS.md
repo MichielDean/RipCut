@@ -30,6 +30,16 @@ Always check the source for the latest version before using any library or build
 Hard sleeps in tests are not acceptable. Reactive polling is always more effective.
 If you find hard sleeps, they must be removed and never added back.
 
+### e2e regression rule
+Every reproduced real-use bug becomes a test at the exact seam where it
+failed before its fix merges: an e2e scenario when the harness can reach
+the seam, or a unit test at the app boundary it crosses when it can't.
+Write assertions from the documented contract the behavior violates;
+derive them from the spec, and update the contract statement in the same
+change when the contract itself evolves. Assertions that tolerate
+ambiguity (empty readbacks, fallback paths, "whatever the harness saw
+last") defeat the suite and stay out.
+
 ## Code Comments
 
 Write a comment only for what the code cannot say: an invariant, a
