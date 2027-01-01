@@ -31,14 +31,11 @@ export { FIELD_PATCH_TAGS } from "./settingsFields";
 
 
 const HOTKEY_ROWS: Array<
-  [string, "hotkey" | "hotkey_prev" | "hotkey_next" | "hotkey_resend"]
+  [string, "hotkey" | "hotkey_prev" | "hotkey_next"]
 > = [
   ["Paste hotkey", "hotkey"],
   ["Walk-back hotkey", "hotkey_prev"],
   ["Walk-forward hotkey", "hotkey_next"],
-  // Empty = disabled (#198): the trailing hint names it, HotkeyInput
-  // commits the raw string ("" clears the binding).
-  ["Resend-last hotkey", "hotkey_resend"],
 ];
 
 const DICTATION_HOTKEY_FIELD = "hotkey_dictate" as const;
@@ -640,9 +637,7 @@ export default function SettingsPage() {
       {HOTKEY_ROWS.map(([label, field]) => (
         <label key={field}>
           {label}{" "}
-          <span className="hint">
-            (applies immediately{field === "hotkey_resend" ? "; empty = disabled" : ""})
-          </span>
+          <span className="hint">(applies immediately)</span>
           <HotkeyInput
             label={label}
             value={draft[field] as string}
@@ -714,6 +709,18 @@ export default function SettingsPage() {
           onCommit={(v) => {
             setDraft((d) => ({ ...d, [DICTATION_HOTKEY_FIELD]: v }));
             void applyField(DICTATION_HOTKEY_FIELD, v);
+          }}
+        />
+      </label>
+      <label>
+        Resend-last hotkey{" "}
+        <span className="hint">(applies immediately; empty = disabled)</span>
+        <HotkeyInput
+          label="Resend-last hotkey"
+          value={draft.hotkey_resend}
+          onCommit={(v) => {
+            setDraft((d) => ({ ...d, hotkey_resend: v }));
+            void applyField("hotkey_resend", v);
           }}
         />
       </label>

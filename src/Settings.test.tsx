@@ -655,6 +655,7 @@ describe("Settings page", () => {
 
   it("renders the resend-last hotkey with the empty = disabled hint", async () => {
     await renderLoaded();
+    await openDictation();
     // the label renders twice (the wrapper + the pill's inner label)
     const pills = screen.getAllByText("Resend-last hotkey");
     expect(pills.length).toBeGreaterThanOrEqual(1);
@@ -662,6 +663,8 @@ describe("Settings page", () => {
     // the empty binding renders as an empty pill (unbound default, #198)
     const pill = pills[0].closest("label")?.querySelector(".hotkey-value");
     expect(pill).toHaveTextContent("");
+    // the resend row lives on the dictation tab, next to the dictate hotkey
+    expect(screen.getAllByText("Dictation hotkey").length).toBeGreaterThanOrEqual(1);
   });
 
   it("commits history depth on blur", async () => {
