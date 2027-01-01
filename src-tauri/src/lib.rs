@@ -188,6 +188,7 @@ fn setup_app(
     let settings = load_settings(app);
 
     ensure_accessibility(&app_handle);
+    axpanel::register_input_monitoring(&app_handle);
     #[cfg(target_os = "macos")]
     crate::platform::mac_warm_apple_events();
     app.manage(settings::SettingsCell::new(settings.clone()));
@@ -502,7 +503,9 @@ fn load_settings(app: &tauri::App) -> settings::Settings {
 /// System Settings panes the first-run card deep-links to (axpanel.rs);
 /// the former AXIsProcessTrustedWithOptions prompt path was removed — its
 /// segfault root cause was passing a pointer to the core-foundation
-/// CFDictionary wrapper instead of the CFDictionaryRef.
+/// CFDictionary wrapper instead of the CFDictionaryRef. Input Monitoring
+/// registration (register_input_monitoring) sits next to this call: that
+/// pane lists an app only after CGRequestListenEventAccess.
 #[cfg(target_os = "macos")]
 fn ensure_accessibility(app_handle: &tauri::AppHandle<tauri::Wry>) {
     let trusted = unsafe { AXIsProcessTrusted() };
