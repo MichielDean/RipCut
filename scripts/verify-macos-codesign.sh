@@ -13,7 +13,8 @@ TAR="${1:-}"
 
 check() {
   local target="$1" out
-  out=$(codesign -dv --verbose=2 "$target" 2>&1)
+  # verbose=4 or higher is what actually prints the Authority lines
+  out=$(codesign -dv --verbose=4 "$target" 2>&1)
   echo "$out"
   if echo "$out" | grep -qi "Signature=adhoc"; then
     echo "error: $target is ad-hoc signed (TCC cannot attribute permissions)" >&2
