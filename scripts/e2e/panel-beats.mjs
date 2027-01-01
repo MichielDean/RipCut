@@ -76,13 +76,9 @@ const pressUntil = async (
   const deadline = Date.now() + timeoutMs;
   let attempts = 0;
   for (;;) {
-    if (attempts === 2) {
-      // one dead XTEST press: rescue mode. The e2e-panel-key sentinel
-      // delivers the keydown through the app itself (document dispatch
-      // via tauri eval) — its liveness never rides GTK's key focus, the
-      // channel that restarts demonstrably cannot fix
-      os.usePanelKeySentinel?.();
-    }
+    // from the attempt after the first dead press, keys ride the
+    // diagnostic-only sentinel channel (opt-in via E2E_PANEL_SENTINEL=1):
+    // it exists to NAME a page-level state, never to carry the leg
     // the first attempts ride WM activation; from the attempt after that,
     // kicks add windowfocus + a pointer click for the widget focus race
     await os.panelFocus?.(attempts === 1);
@@ -99,9 +95,9 @@ const pressUntil = async (
       os.pillDump?.() && console.error(`e2e: press '${key}' windows: ${os.pillDump()} (receipt '${receiptNeedle}')`);
       return false;
     }
-    // dead even on the guaranteed channel: a fresh instance is the last
-    // resort (every restart phase in the failing runs still needed the
-    // sentinel, so the restart rides with the sentinel delivery on)
+    // dead even after retries: a fresh instance is the last resort,
+    // mirroring the state a real user escapes by closing and reopening
+    // the panel
     if (attempts >= 8 && os.panelKeyRestart) {
       console.error(`e2e: panel keys dead after ${attempts} kicked presses; restarting the app`);
       await os.panelKeyRestart();
