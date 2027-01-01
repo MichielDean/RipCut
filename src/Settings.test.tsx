@@ -189,10 +189,11 @@ describe("dictation settings (slice #201)", () => {
     });
   });
 
-  it("the vocabulary textareas commit their fields on blur", async () => {
+  it("the custom names rows commit their field on blur", async () => {
     await renderLoaded();
     await openDictation();
-    const names = screen.getByLabelText(/Custom names/i);
+    await userEvent.click(screen.getByText(/Add name/i));
+    const names = screen.getByLabelText(/Custom name 1$/i);
     await userEvent.type(names, "Kristin");
     fireEvent.blur(names);
     await waitFor(() => {

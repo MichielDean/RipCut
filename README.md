@@ -206,9 +206,9 @@ Dictation tab settings:
   vocabulary below is appended after either prompt — it never
   overwrites it.
 - **Custom names** — names the cleanup corrects to their exact
-  spelling when it hears a phonetic near-miss. One per line; commas
-  and semicolons also separate; case
-  duplicates are dropped. Empty = nothing sent.
+  spelling when it hears a phonetic near-miss. One field per name:
+  hit "Add name" for each one; case duplicates are dropped. Empty =
+  nothing sent.
 - **Custom dictionary** — corrections the cleanup applies anywhere it
   sees them. Each row is two fields: the left value is the error
   exactly as it sounds, the right value is the correction. The two
