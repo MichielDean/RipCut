@@ -731,10 +731,16 @@ const panelFocus = async (kick = false) => {
 // tracks which channel a press used) so a working channel is never
 // double-delivered.
 let panelKeyViaSentinel = false;
+// xdotool keysyms vs the DOM key names the panel's handlers switch on:
+// the sentinel delivers the event key verbatim, and 'Down' is an
+// unrecognized key there — the arrow selection never set, and every
+// mutation key (delete, re-transcribe) hit the silent no-selection guard
+// (run 53094208638's ticks: 'r' delivered 9x, zero gesture receipts)
+const domKey = (key) => ({ Down: 'ArrowDown', Up: 'ArrowUp' }[key] ?? key);
 const panelKey = (key) => {
   if (panelKeyViaSentinel) {
     const p = path.join(APP_CONFIG, 'e2e-panel-key');
-    fs.writeFileSync(p, key);
+    fs.writeFileSync(p, domKey(key));
   } else {
     // plain XTEST key (to the focused window): --window rides XSendEvent
     // and GTK webviews ignore synthetic sends
