@@ -326,6 +326,39 @@ const panelKeyRestart = async () => {
   await waitPanelVisible(15_000);
 };
 
+// tier 2: when keys stay dead across app restarts, the wedge is attached
+// to the display session, not the app (it survives killApp + relaunch:
+// runs 53103633116, 53106968122) — recreate the display. Xvfb and the WM
+// die, a fresh session comes up on the same display, the mirror target
+// and the app relaunch, and the legs continue on a display that has only
+// ever served working phases
+const panelSessionRestart = async () => {
+  console.error('e2e: panel keys dead across an app restart; recreating the display session');
+  try {
+    if (XVFB_PID !== null) {
+      process.kill(XVFB_PID, 'SIGTERM');
+    }
+  } catch {}
+  spawnSync('/usr/bin/pkill', ['-f', APP]);
+  spawnSync('/usr/bin/pkill', ['-f', 'mirror-target']);
+  reapLeftoverHelpers();
+  await pollUntil(() => !fs.existsSync(`/tmp/.X11-unix/X${DISPLAY.slice(1)}`), { timeoutMs: 10_000, intervalMs: 200 });
+  await startXvfb();
+  // the WM spawn startXvfb did died with the display: a fresh one takes
+  // its place on the new session (E2E_WM parity kept)
+  const wmBin = dns.env.E2E_WM || '/usr/bin/openbox';
+  const wmArgs = dns.env.E2E_WM_ARGS ? dns.env.E2E_WM_ARGS.split(' ').filter(Boolean) : [];
+  spawn(wmBin, wmArgs, { stdio: 'ignore', env: { ...dns.env, DISPLAY } }).unref();
+  await pollUntil(() => {
+    const r = spawnSync('/usr/bin/xprop', ['-root', '-notype', '_NET_SUPPORTING_WM_CHECK'], { encoding: 'utf8', env: { ...dns.env, DISPLAY } });
+    return r.status === 0 && (r.stdout || '').includes('_NET_SUPPORTING_WM_CHECK');
+  }, { timeoutMs: 10_000, intervalMs: 250 });
+  await killApp();
+  await startApp(['--panel-open']);
+  await waitPanelVisible(20_000);
+  await startTarget();
+};
+
 const killApp = async () => {  if (APP_PID !== null) {
     try {
       process.kill(APP_PID);
@@ -952,6 +985,7 @@ const api = {
   panelRect,
   panelFocus,
   panelKeyRestart,
+  panelSessionRestart,
   usePanelKeySentinel: () => { panelKeyViaSentinel = true; },
   panelKey,
   waitPillVisible,

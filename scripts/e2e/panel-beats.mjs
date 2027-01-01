@@ -75,6 +75,8 @@ const pressUntil = async (
   let base = countOf(os, receiptNeedle);
   const deadline = Date.now() + timeoutMs;
   let attempts = 0;
+  let appRestarts = 0;
+  let sessionRestarts = 0;
   for (;;) {
     // from the attempt after the first dead press, keys ride the
     // diagnostic-only sentinel channel (opt-in via E2E_PANEL_SENTINEL=1):
@@ -95,12 +97,29 @@ const pressUntil = async (
       os.pillDump?.() && console.error(`e2e: press '${key}' windows: ${os.pillDump()} (receipt '${receiptNeedle}')`);
       return false;
     }
-    // dead even after retries: a fresh instance is the last resort,
-    // mirroring the state a real user escapes by closing and reopening
-    // the panel
-    if (attempts >= 8 && os.panelKeyRestart) {
-      console.error(`e2e: panel keys dead after ${attempts} kicked presses; restarting the app`);
-      await os.panelKeyRestart();
+    // dead even after retries: a fresh instance first, a fresh display
+    // session second — each tier mirrors what an operator does when a
+    // panel stops taking keys (close/reopen, then log out/in)
+    const appRestarted = attempts >= 8 && appRestarts < 1 && os.panelKeyRestart;
+    const sessionRestarted = attempts >= 20 && sessionRestarts < 1 && os.panelSessionRestart;
+    if (appRestarted || sessionRestarted) {
+      console.error(`e2e: panel keys dead after ${attempts} kicked presses; ${sessionRestarted ? 'recreating the display session' : 'restarting the app'}`);
+      try {
+        if (sessionRestarted) {
+          sessionRestarts += 1;
+          await os.panelSessionRestart();
+        } else {
+          appRestarts += 1;
+          await os.panelKeyRestart();
+        }
+      } catch (e) {
+        console.error(`e2e: tier recovery failed: ${e.message ?? e}`);
+      }
+      // the recovery takes tens of seconds: spend from a fresh budget so
+      // the display spin-up does not starve the leg's own presses
+      if (deadline - Date.now() < 40_000) {
+        deadline += 40_000;
+      }
       const rebased = countOf(os, receiptNeedle);
       // rearm the caller's absolute-count bases to the fresh log
       os.phaseCountRebase?.();
