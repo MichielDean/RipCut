@@ -525,10 +525,11 @@ body.win {
 }
 
 /* ── 7. dictation pill (dedicated window, ticket #197) ───────────── */
-/* The dictation pill's window: Windows (WebView2) and Linux without a
-   compositor render transparent windows black — the same fact the main
-   bezel carries — so the body paints a dark frame (the last rule in the
-   pill section at the bottom); macOS keeps it transparent. */
+/* The dictation pill's window: Linux without a compositor renders
+   transparent windows black — the same fact the main bezel carries — so
+   Linux paints an opaque dark frame (the last rule in the pill section
+   at the bottom); macOS and Windows keep the window transparent and the
+   capsule floats on its own CSS drop-shadow. */
 body.pill {
   background: transparent;
 }
@@ -744,12 +745,13 @@ body.pill.mac .pill-done {
   to   { opacity: 1; transform: scale(1); }
 }
 
-/* The pill's window is opaque everywhere except macOS (see the first
-   comment in the section): a dark body keeps the pill readable inside
-   its solid frame. macOS keeps the transparent window: the body paints
-   only the pill itself and the frame edge stays invisible. The `mac`
-   class is set in main.tsx from the user agent. */
-body.pill {
+/* The pill's window is opaque on Linux only (no compositor there — see
+   the first comment in the section): the dark body keeps the pill
+   readable inside its solid frame. macOS and Windows keep the
+   transparent window: the body paints only the pill itself and the
+   frame edge stays invisible. The `mac`/`win` classes are set in
+   main.tsx from the user agent. */
+body.pill:not(.mac):not(.win) {
   background: #2c2318;
 }
 
