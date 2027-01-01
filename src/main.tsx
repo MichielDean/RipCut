@@ -7,8 +7,9 @@ import Panel from "./Panel";
 import "./index.css";
 
 // Windows WebView2 renders transparent windows as black: mark the OS so
-// the bezel paints solid there, translucent on macOS. The pill gets the
-// same facts, plus `mac` for its own transparent-window case.
+// the bezel paints solid there, translucent on macOS. The pill's main
+// window shares the fact; its own view reads `mac`/`win` for its
+// transparent-window surfaces (Linux stays opaque).
 if (navigator.userAgent.includes("Windows")) {
   document.body.classList.add("win");
 }
