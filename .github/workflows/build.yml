@@ -149,11 +149,16 @@ jobs:
           [[ -f "$KC" ]] || security create-keychain -p "$KCP" "$KC"
           security unlock-keychain -p "$KCP" "$KC"
           security set-keychain-settings -t 3600 -u "$KC"
-          CERT=$(mktemp /tmp/ripcut-cert-XXXXXX)
+          CERT="$RUNNER_TEMP/ripcut-cert.p12"
           # never echoed or logged: the b64 and its decoded bytes exist
-          # only between these two lines
-          printf '%s' "$P12_B64" | /usr/bin/openssl base64 -d -A > "$CERT"
-          echo "decoded certificate bundle: $(wc -c < "$CERT") bytes"
+          # only between these two lines. python decodes instead of
+          # openssl base64: the runner's LibreSSL decoded our input to
+          # zero bytes silently
+          DECODED=$(python3 -c "import os, base64, sys; data = base64.b64decode(os.environ['P12_B64']); open(sys.argv[1], 'wb').write(data); print(len(data))" "$CERT") || exit 1
+          if [[ "$(wc -c < "$CERT")" -lt 100 ]]; then
+            echo "error: decoded certificate bundle is empty or truncated ($DECODED bytes) — MACOS_SIGNING_CERT_P12_B64 does not decode to a certificate/key" >&2
+            exit 1
+          fi
           # tauri detects PEM vs pkcs12 by content for the same reason:
           # security import with -P treats every file as pkcs12, which
           # fails silently on a PEM (private key + cert) bundle
