@@ -152,7 +152,7 @@ pub struct Settings {
     pub dictation_cleanup_prompt: String,
     /// The user's custom vocabulary, one name per line (commas and
     /// semicolons also separate). Injected into the cleanup system
-    /// prompt so the LLM corrects phonetic near-misses to the exact
+    /// prompt so the LLM corrects only clear phonetic near-misses to the
     /// listed spellings. Empty = nothing injected.
     pub dictation_custom_names: String,
     /// The user's custom corrections, one mapping per line: `wrong ->
