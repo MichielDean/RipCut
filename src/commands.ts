@@ -10,7 +10,7 @@ export const commands = {
   reportView: "report_view",
   axPanelStatus: "ax_panel_status",
   axOpenPane: "ax_open_pane",
-  axRequestTrust: "ax_request_trust",
+  axOpenInputPane: "ax_open_input_pane",
   bezelKey: "bezel_key",
   platformStatus: "platform_status",
   encryptionNotice: "encryption_notice",

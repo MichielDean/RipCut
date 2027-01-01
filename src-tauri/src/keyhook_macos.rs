@@ -16,22 +16,12 @@ pub struct KeyEvent {
     pub vk: u32,
 }
 
-/// Shows the macOS Accessibility prompt ("RipCut would like to control
-/// this computer") if not yet trusted; TCC then lists the app.
-pub fn accessibility_prompt() {
-    use core_foundation::base::TCFType;
-    use core_foundation::boolean::CFBoolean;
-    use core_foundation::dictionary::CFDictionary;
-    use core_foundation::string::CFString;
-
-    let key = CFString::new("AXTrustedCheckOptionPrompt");
-    let options = CFDictionary::from_CFType_pairs(&[(key, CFBoolean::true_value())]);
-    unsafe {
-        let _ = AXIsProcessTrustedWithOptions(&options as *const _ as *const std::ffi::c_void);
-    }
-}
-
-/// Trust query without prompting, shared with the axpanel first-run card.
+/// Trust query without prompting. Prompting lives in System Settings
+/// panes (see axpanel.rs): the former AXIsProcessTrustedWithOptions prompt
+/// was removed because it was passed a pointer to the core-foundation
+/// CFDictionary wrapper struct instead of the CFDictionaryRef, and
+/// HIServices reading that as an objc object segfaults in class
+/// realization (macOS 26/27 crash reports).
 pub unsafe fn ax_is_process_trusted_raw() -> bool {
     unsafe { AXIsProcessTrusted() }
 }
@@ -39,7 +29,6 @@ pub unsafe fn ax_is_process_trusted_raw() -> bool {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
-    fn AXIsProcessTrustedWithOptions(options: *const std::ffi::c_void) -> bool;
 }
 
 // macOS kVK ANSI keycode → the shared Windows-vk space (vk.rs). Covers the

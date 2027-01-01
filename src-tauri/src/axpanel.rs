@@ -1,18 +1,15 @@
 //! macOS Accessibility permission status for the in-app first-run panel.
 //!
 //! The bezel queries `ax_panel_status` on startup and while untrusted; the
-//! card it renders explains the permission, deep-links straight to the
-//! Accessibility pane and can raise the native macOS prompt. The prompt is
-//! raised by relaunching this binary with `--accessibility-prompt` (a
-//! short-lived child of the app bundle): the in-process
-//! `AXIsProcessTrustedWithOptions` call segfaults inside HIServices/objc in
-//! this Tauri context, and a same-bundle child keeps TCC
-//! attribution on RipCut itself — prompting from a separate helper binary
-//! would register the grant under the helper and leave RipCut missing from
-//! the Accessibility list.
+//! card it renders explains the permission and deep-links straight to the
+//! two panes the user must add RipCut to (Accessibility and Input
+//! Monitoring). There is no programmatic prompt: the former
+//! `AXIsProcessTrustedWithOptions` prompting segfaulted inside
+//! HIServices/objc — the root cause was passing a pointer to the
+//! core-foundation CFDictionary *wrapper struct* instead of the real
+//! CFDictionaryRef — and that whole prompt mechanism was removed in favor
+//! of the pane links. Permission raising is a job for System Settings.
 
-#[cfg(target_os = "macos")]
-use crate::diag;
 #[cfg(target_os = "macos")]
 use crate::keyhook;
 use serde::Serialize;
@@ -43,19 +40,13 @@ fn status_from_exe(trusted: bool, exe: &std::path::Path) -> AxPanelStatus {
 
 #[cfg(target_os = "macos")]
 fn trusted_now() -> bool {
-    #[cfg(target_os = "macos")]
-    unsafe {
-        keyhook::ax_is_process_trusted_raw() && CGPreflightListenEventAccess()
-    }
+    unsafe { keyhook::ax_is_process_trusted_raw() && CGPreflightListenEventAccess() }
 }
 
 #[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGPreflightListenEventAccess() -> bool;
-    /// Raises the Input Monitoring prompt, attributed to this app bundle —
-    /// Apple's supported in-process request API for event-tap listening.
-    fn CGRequestListenEventAccess() -> bool;
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -79,69 +70,27 @@ pub fn ax_panel_status() -> AxPanelStatus {
     status_from_exe(trusted_now(), &exe)
 }
 
-/// Open System Settings directly on the Privacy → Accessibility pane
-/// (better landing spot than the native prompt's own Open Settings
-/// button, which opens a generic pane).
+/// Open System Settings directly on the Privacy → Accessibility pane.
 #[tauri::command]
 pub fn ax_open_pane() {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-            .spawn();
-    }
+    open_pane("com.apple.preference.security?Privacy_Accessibility");
 }
 
-/// Raise both macOS prompts the app needs, attributed to the RipCut bundle:
-/// Input Monitoring (in-process, Apple's supported request API) and
-/// Accessibility (a short-lived copy of this app binary — see module docs
-/// for why). No-op on other platforms.
+/// Open System Settings directly on the Privacy → Input Monitoring pane.
 #[tauri::command]
-pub fn ax_request_trust(app: tauri::AppHandle<tauri::Wry>) {
-    #[cfg(target_os = "macos")]
-    {
-        unsafe {
-            CGRequestListenEventAccess();
-        }
-        match std::env::current_exe() {
-            Ok(exe) => {
-                // The child lives until the user answers the prompt; reap
-                // it off the command thread so no zombie rows up.
-                let child = std::process::Command::new(exe)
-                    .arg("--accessibility-prompt")
-                    .spawn();
-                match child {
-                    Ok(mut child) => {
-                        let app = app.clone();
-                        std::thread::spawn(move || {
-                            let line = match child.wait() {
-                                Ok(status) => {
-                                    format!("accessibility prompt child exit: {status}")
-                                }
-                                Err(e) => format!("accessibility prompt child wait failed: {e}"),
-                            };
-                            diag::app_log(&app, &line);
-                        });
-                    }
-                    Err(e) => {
-                        diag::app_log(
-                            &app,
-                            &format!("could not raise the accessibility prompt: {e}"),
-                        );
-                    }
-                }
-            }
-            Err(e) => {
-                diag::app_log(
-                    &app,
-                    &format!("current_exe unreadable; skipping accessibility prompt: {e}"),
-                );
-            }
-        }
-    }
-    #[cfg(not(target_os = "macos"))]
-    let _ = app;
+pub fn ax_open_input_pane() {
+    open_pane("com.apple.preference.security?Privacy_ListenEvent");
 }
+
+#[cfg(target_os = "macos")]
+fn open_pane(url_suffix: &str) {
+    let _ = std::process::Command::new("open")
+        .arg(format!("x-apple.systempreferences:{url_suffix}"))
+        .spawn();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_pane(_url_suffix: &str) {}
 
 #[cfg(test)]
 mod tests {

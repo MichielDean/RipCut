@@ -64,10 +64,6 @@ let latestView: StoreView | null = null;
 // dedicated card tests render it.
 const axStub = { trusted: true, in_applications: true };
 
-// Matches the App panel's poll interval; tests advance fake timers in
-// these terms instead of hard-coding the number twice.
-const AX_POLL_MS = 2000;
-
 beforeEach(() => {
   latestView = view();
   mockedInvoke.mockReset().mockImplementation((cmd: string) => {
@@ -231,14 +227,14 @@ describe("accessibility first-run card", () => {
     };
   }
 
-  it("renders instead of the bezel while untrusted, and Grant raises the prompt", async () => {
+  it("renders instead of the bezel while untrusted, and offers no Grant prompt path", async () => {
     let status = axPanel({ trusted: false });
     mockedInvoke.mockReset().mockImplementation((cmd: string) => {
       if (cmd === "get_view") return Promise.resolve(latestView);
       if (cmd === "ax_panel_status") return Promise.resolve(status);
-      if (cmd === "ax_request_trust") {
-        // the prompt lands its Allow; the next poll sees it
-        status = axPanel({ trusted: true });
+      if (cmd === "ax_open_pane" || cmd === "ax_open_input_pane") {
+        // the panes are where the user makes the grants; polling then
+        // sees trust and the card leaves without any prompt call
         return Promise.resolve();
       }
       return Promise.resolve(undefined);
@@ -250,25 +246,29 @@ describe("accessibility first-run card", () => {
     expect(screen.queryByText("hello world")).not.toBeInTheDocument();
 
     act(() => {
-      fireEvent.click(screen.getByText("Grant"));
+      fireEvent.click(screen.getByText("Accessibility pane"));
     });
-    expect(mockedInvoke).toHaveBeenCalledWith("ax_request_trust");
-
-    // the poll picks the re-granted trust up and the bezel returns
-    await act(async () => {
-      vi.advanceTimersByTime(AX_POLL_MS);
+    expect(mockedInvoke).toHaveBeenCalledWith("ax_open_pane");
+    act(() => {
+      fireEvent.click(screen.getByText("Input Monitoring pane"));
     });
-    expect(screen.queryByText("One permission needed")).not.toBeInTheDocument();
-    expect(screen.getByText("hello world")).toBeInTheDocument();
+    expect(mockedInvoke).toHaveBeenCalledWith("ax_open_input_pane");
+    // no programmatic prompt machinery survives on this surface
+    expect(mockedInvoke).not.toHaveBeenCalledWith("ax_request_trust");
+    expect(screen.queryByText("Grant")).not.toBeInTheDocument();
   });
 
-  it("the card's pane button deep-links to the Accessibility pane", async () => {
+  it("the card's pane buttons deep-link to the two System Settings panes", async () => {
     axStub.trusted = false;
     await renderApp();
     act(() => {
-      fireEvent.click(screen.getByText("Open the pane"));
+      fireEvent.click(screen.getByText("Accessibility pane"));
     });
     expect(mockedInvoke).toHaveBeenCalledWith("ax_open_pane");
+    act(() => {
+      fireEvent.click(screen.getByText("Input Monitoring pane"));
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("ax_open_input_pane");
   });
 
   it("warns that a grant will not stick when running outside /Applications", async () => {
