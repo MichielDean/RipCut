@@ -6,7 +6,8 @@ create-dmg script, but on CI it passes --skip-jenkins, so the release
 DMG ships with no .DS_Store and Finder opens it with the default view
 (no branded background, no drag-to-Applications arrow). This rewrites
 that file directly, headless, using the values from
-src-tauri/tauri.conf.json (bundle > macOS > dmg); the background image
+src-tauri/tauri.conf.json (bundle > macOS > dmg), where positions are
+Finder Iloc icon CENTER points (not top-left corners); the background image
 the bundler already embedded under .background/ is referenced in place.
 
 Requires: ds-store (and its mac_alias dependency). Run on the CI
