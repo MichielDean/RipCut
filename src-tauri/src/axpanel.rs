@@ -88,7 +88,37 @@ pub fn initially_trusted() -> bool {
 /// grant and dismisses the card. Idempotent at the decision level: the
 /// call happens only on launches that start untrusted.
 #[cfg(target_os = "macos")]
+// One request per process: CGRequestListenEventAccess can surface a
+// system prompt, so an untrusted launch must fire it exactly once, not
+// on every callback path that consults the pane status.
+static INPUT_MONITORING_REQUESTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// The diag line to log when the request did not grant: the Input
+/// Monitoring pane registers an app via CGRequestListenEventAccess only
+/// when TCC can attribute the call to a stable code-signing identity
+/// (ad-hoc signatures never get a row; measured on macOS 15–27). Returns
+/// None when nothing needs advising (request granted).
+// only the macos caller exists; linux keeps the fn for the contract tests
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn advice_when_request_denied(granted: bool) -> Option<&'static str> {
+    (!granted).then_some(
+        "input monitoring: not granted; if the pane never lists RipCut, the build's \
+code-signing identity is the usual cause (ad-hoc signatures cannot be attributed)",
+    )
+}
+
+#[cfg(target_os = "macos")]
 pub fn register_input_monitoring(app_handle: &tauri::AppHandle<tauri::Wry>) {
+    use std::sync::atomic::Ordering;
+
+    if INPUT_MONITORING_REQUESTED.swap(true, Ordering::Relaxed) {
+        diag::app_log(
+            app_handle,
+            "input monitoring: request already fired this session; skipping repeat",
+        );
+        return;
+    }
     let preflight = unsafe { CGPreflightListenEventAccess() };
     if should_request_input_monitoring(preflight) {
         let granted = unsafe { CGRequestListenEventAccess() };
@@ -96,6 +126,9 @@ pub fn register_input_monitoring(app_handle: &tauri::AppHandle<tauri::Wry>) {
             app_handle,
             &format!("input monitoring: preflight={preflight} -> requested (granted={granted})"),
         );
+        if let Some(advice) = advice_when_request_denied(granted) {
+            diag::app_log(app_handle, advice);
+        }
     } else {
         diag::app_log(
             app_handle,
@@ -159,6 +192,19 @@ mod tests {
         );
         assert!(!s.in_applications);
         assert!(!s.translocated);
+    }
+
+    #[test]
+    fn denied_request_advises_on_signing_identity() {
+        let advice = advice_when_request_denied(false)
+            .expect("a denied request must produce the identity advice");
+        assert!(advice.contains("code-signing identity"));
+        assert!(advice.to_lowercase().contains("ad-hoc"));
+    }
+
+    #[test]
+    fn granted_request_advises_nothing() {
+        assert!(advice_when_request_denied(true).is_none());
     }
 
     #[test]
