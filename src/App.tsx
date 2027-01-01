@@ -83,6 +83,10 @@ export default function App() {
           selection: view.selection,
           searching: view.searching,
           query: view.query,
+          // Content receipt: a 16-char preview of the selected item, so
+          // e2e can assert WHAT the frontend rendered, not just counts —
+          // the store-count-vs-rendered-content divergence class (#0/0).
+          front: view.items[view.selection]?.content.slice(0, 16) ?? "",
         })
           .then(() => undefined)
           .catch(() => {});
