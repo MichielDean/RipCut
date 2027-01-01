@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "RipCut",
-  "version": "1.33.18",
+  "version": "1.33.19",
   "identifier": "app.ripcut.desktop",
   "build": {
     "beforeBuildCommand": "npm run build",
