@@ -52,7 +52,11 @@ Grab your installer from the
   updater feed entries (their platform key no longer exists) — grab the
   latest `.dmg` from the releases page manually.
 - **Windows:** run the `.exe` setup. SmartScreen warns on first run —
-  "More info" → "Run anyway".
+  "More info" → "Run anyway". The setup's finish-page checkbox decides
+  the desktop icon, and updates honor that choice silently: a deleted
+  icon stays deleted unless you opt back in by setting `DesktopIcon` =
+  `1` under
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\RipCut`.
 - **Linux:** install the `.deb` or run the `.AppImage`. X11 vs Wayland below.
 
 ## Update
