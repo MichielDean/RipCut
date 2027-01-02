@@ -23,9 +23,12 @@ without a key stream (Wayland, no-RECORD X11).
 
 ## Paste delivery per platform
 
-- **Windows** (`paste_win.rs`): capture the foreground window when the bezel
-  opens, restore it on paste, give the OS 100 ms to settle, then `SendInput`
-  the four-event Ctrl+V. Elevated targets still block input per UIPI.
+- **Windows** (`paste_win.rs`): no focus capture or restore; give the OS
+  100 ms to settle after the hide, then `SendInput` the four-event Ctrl+V
+  into whatever app holds focus. A remembered foreground is the
+  stale-window rip that mis-pasted dictation deliveries (PR #333); the
+  `dictation-paste-address` e2e beat asserts the current-focus address
+  across a bezel interlude. Elevated targets still block input per UIPI.
   GetAsyncKeyState (per-thread, no message loop on the bridge thread);
   GetKeyboardState's table is stale across threads.
 - **macOS** (`paste.rs`, `platform.rs`): the osascript process-targeted

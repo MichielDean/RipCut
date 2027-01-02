@@ -473,22 +473,34 @@ export async function dictationBeats(ctx) {
       const adressee = os.readSecondTarget();
       const head = slotHeadPath(os.dictationsPath?.() ?? path.join(os.appDataDir(), 'dictations.json'))?.text ?? '';
       const resendBase = countOf(os, 'dictation resend dispatched');
-      if (!focused) {
-        record('dictation-paste-address', 'fail', 'the second target never took the foreground; the address is unverifiable');
-      } else if (!head) {
-        record('dictation-paste-address', 'fail', 'the slot head is empty: nothing to re-paste');
-      } else {
-        const down = await os.resendDown();
-        await sleep(120);
-        const up = await os.resendUp();
-        const addressed = down?.ok && up?.ok && await pollUntil(
-          () => os.readSecondTarget() !== adressee && os.readSecondTarget().includes(head),
-          { timeoutMs: 20_000, intervalMs: 300 },
-        );
-        record('dictation-paste-address', verdict(addressed), addressed
-          ? `the delivery addressed current focus: the head '${head.slice(0, 40)}' landed in the focused second target across a bezel interlude`
-          : `the delivery ignored current focus (second target tail '${os.readSecondTarget().slice(-60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase} of base ${resendBase})`);
-        // hand focus back so the later legs keep their readback semantics
+      try {
+        if (!focused) {
+          record('dictation-paste-address', 'fail', 'the second target never took the foreground; the address is unverifiable');
+        } else if (!head) {
+          record('dictation-paste-address', 'fail', 'the slot head is empty: nothing to re-paste');
+        } else {
+          const down = await os.resendDown();
+          const up = await os.resendUp();
+          let addressed = Boolean(down?.ok && up?.ok);
+          if (addressed) {
+            // one read per tick: the predicate must see one consistent
+            // buffer, not two reads that can disagree mid-tick
+            addressed = await pollUntil(
+              () => {
+                const now = os.readSecondTarget();
+                return now !== adressee && now.includes(head);
+              },
+              { timeoutMs: 20_000, intervalMs: 300 },
+            );
+          }
+          record('dictation-paste-address', verdict(addressed), addressed
+            ? `the delivery addressed current focus: the head '${head.slice(0, 40)}' landed in the focused second target across a bezel interlude`
+            : `the delivery ignored current focus (second target tail '${os.readSecondTarget().slice(-60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase} of base ${resendBase})`);
+        }
+      } finally {
+        // every branch hands focus back: a leg that failed with the second
+        // target focused would poison leg 9's readback semantics (its paste
+        // would land in the second target the first one never sees)
         await (os.requireTarget ?? os.focusTarget)?.();
       }
     }
