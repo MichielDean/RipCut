@@ -178,6 +178,13 @@ async function startSecondTarget() {
     detached: true,
   });
   secondTargetChild.unref();
+  // same lifecycle contract as the first target: an orphaned focusable
+  // window poisons the foreground on every later run on this machine
+  dns.on('exit', () => {
+    try {
+      process.kill(secondTargetChild.pid);
+    } catch {}
+  });
   const ok = await pollUntil(() => {
     try {
       return fs.statSync(secondTargetPath).size > 0;
@@ -245,6 +252,11 @@ function mirrorTargetPid() {
   if (targetChild?.pid) {
     return targetChild.pid;
   }
+  // fallback for callers before startTarget's child exists: the FIRST
+  // instance owns the process list first only because startTarget always
+  // runs (and stores its child) before any focus call — startSecondTarget
+  // never precedes it, and this fallback must never run with two live
+  // instances (the second target is addressed by its own child pid only)
   const r = spawnSync('powershell', ['-NoProfile', '-Command', "(Get-Process mirror-target -ErrorAction SilentlyContinue | Select-Object -First 1).Id"], {
     encoding: 'utf8',
   });
