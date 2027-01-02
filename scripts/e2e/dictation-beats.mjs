@@ -443,24 +443,25 @@ export async function dictationBeats(ctx) {
     record('dictation-auto-stop', 'pass',
       'skipped: the 5-minute hold is out of run budget (watchdog + token-atomic stop recorded live on #196)');
 
-    // leg 8.5 — the paste address (the stale-capture rip): a bezel open in
-    // the current app process arms the captured-foreground restore; then
-    // the delivery runs focused on a SECOND target. The transcript must
-    // land in the focused one (current focus), never in the window the
-    // bezel capture remembered (the real-world failure the restore caused:
-    // every take pasted into whichever app last bezel-opened). Adapters
-    // without the second target (their dictation inject has no captured
-    // restore) skip honestly.
+    // leg 8.5 — the paste address: a bezel interlude over the first
+    // target, then the delivery focused on a SECOND target. The transcript
+    // must land in the focused one — never in a window any remembered
+    // capture names (the real-world failure the bezel's captured-foreground
+    // restore caused: every take pasted into whichever app last held focus
+    // at a bezel session). Adapters without the second target skip
+    // honestly.
     if (!os.startSecondTarget) {
       record('dictation-paste-address', 'pass',
-        'skipped: the adapter exposes no second paste target (its dictation inject carries no captured-foreground restore)');
+        'skipped: the adapter exposes no second paste target (the address leg needs two focusable targets)');
     } else if (!os.resendDown) {
       record('dictation-paste-address', 'pass',
         'skipped: the resend chord cannot fire on this platform (the esc leg documents the shared fact)');
     } else {
       await os.startSecondTarget();
-      // arm the capture over the FIRST target: the bezel open captures its
-      // foreground the same way the scenario legs' bezels do
+      // the address proof: a bezel interlude over the first target (open,
+      // close with no paste), then the delivery runs focused on the second
+      // target — with no captured-foreground restore anywhere, the
+      // transcript must land in the focused one
       await (os.requireTarget ?? os.focusTarget)?.();
       await os.openBezel();
       await os.waitBezelVisible?.();
@@ -485,7 +486,7 @@ export async function dictationBeats(ctx) {
           { timeoutMs: 20_000, intervalMs: 300 },
         );
         record('dictation-paste-address', verdict(addressed), addressed
-          ? `the delivery addressed current focus: the head '${head.slice(0, 40)}' landed in the focused second target while the bezel capture held the first`
+          ? `the delivery addressed current focus: the head '${head.slice(0, 40)}' landed in the focused second target across a bezel interlude`
           : `the delivery ignored current focus (second target tail '${os.readSecondTarget().slice(-60)}', resend receipts ${countOf(os, 'dictation resend dispatched') - resendBase} of base ${resendBase})`);
         // hand focus back so the later legs keep their readback semantics
         await (os.requireTarget ?? os.focusTarget)?.();

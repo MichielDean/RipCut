@@ -158,12 +158,11 @@ async function startTarget() {
   return bufferPath;
 }
 
-// ── the second paste target: the stale-capture address guard ───────────
-// The dictation delivery must address the app focused at delivery, not a
-// captured foreground that a bezel open remembered. This second instance
-// lets the address leg prove exactly that: one bezel capture over the
-// first target, the delivery focused on the second, and the transcript
-// has to land in the focused one.
+// ── the second paste target: the paste-address guard ───────────────────
+// The dictation delivery must address the app focused at delivery. This
+// second instance lets the address leg prove exactly that: a bezel
+// interlude over the first target, the delivery focused on the second,
+// and the transcript has to land in the focused one.
 
 async function startSecondTarget() {
   if (secondTargetChild) {

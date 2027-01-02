@@ -1,24 +1,11 @@
-//! Windows paste delivery, following the mature clipboard managers:
-//! capture the foreground window when the bezel opens, restore it on paste,
-//! give the OS 100 ms to settle, then SendInput the four-event Ctrl+V.
+//! Windows paste delivery: give the OS 100 ms to settle, then SendInput
+//! the four-event Ctrl+V into whatever app holds focus. No focus capture
+//! or restore: a captured foreground is exactly the stale-window rip that
+//! mis-pasted dictation deliveries (the bezel's Hide step and the pill's
+//! non-focusable surface both leave the user's app holding focus).
 //! (Elevated targets still block input per UIPI — same limitation everywhere.)
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static LAST_FOREGROUND: AtomicUsize = AtomicUsize::new(0);
-
-#[inline]
-fn foreground_pid() -> u32 {
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-    unsafe {
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
-        pid
-    }
-}
-
-/// Timestamped ground truth for capture and restore, so a missed paste is
+/// Timestamped ground truth for the paste address, so a missed paste is
 /// diagnosable from ripcut-debug.log.
 fn fg_log(message: &str) {
     #[cfg(target_os = "windows")]
@@ -27,26 +14,13 @@ fn fg_log(message: &str) {
     let _ = message;
 }
 
-pub fn capture_foreground() {
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    unsafe {
-        let fg = GetForegroundWindow();
-        LAST_FOREGROUND.store(fg.0 as usize, Ordering::SeqCst);
-        fg_log(&format!(
-            "bezel capture foreground: hwnd={:#x} fg_pid={}",
-            fg.0 as usize,
-            foreground_pid()
-        ));
-    }
-}
-
-/// Sends the Ctrl+V chord to whatever window holds focus now. This is
-/// the dictation delivery's paste address: the pill never takes focus, so
-/// the app focused when the take's transcript is ready is the take's own
-/// target — restoring the bezel's captured foreground instead rips focus
-/// to a stale window and the transcript lands in the wrong app.
+/// Sends the Ctrl+V chord to whatever window holds focus now — every
+/// paste plan's address (bezel and dictation). No captured-foreground
+/// restore: the bezel's Hide step and the pill's non-focusable surface
+/// leave the user's app holding focus, and re-activating a remembered
+/// window is the stale-window rip that mis-pasted deliveries.
 pub fn send_ctrl_v() -> Result<(), String> {
-    fg_log("dictation paste address: current foreground (no captured-window restore)");
+    fg_log("paste address: current foreground (no captured-window restore)");
     // Let the OS settle the clipboard write before the chord, the same
     // grace the restore path gives.
     std::thread::sleep(std::time::Duration::from_millis(100));
@@ -108,41 +82,4 @@ fn send_chord() -> Result<(), String> {
     } else {
         Ok(())
     }
-}
-
-/// Restores the bezel-captured foreground (the bezel hid itself, so focus
-/// may sit on the overlay) and sends the chord there — the bezel plan's
-/// paste address.
-pub fn restore_and_send_ctrl_v() -> Result<(), String> {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, IsWindow, SetForegroundWindow,
-    };
-
-    let raw = LAST_FOREGROUND.load(Ordering::SeqCst);
-    let restored = if raw == 0 {
-        String::from("no-captured-window")
-    } else {
-        let hwnd = windows::Win32::Foundation::HWND(raw as *mut core::ffi::c_void);
-        unsafe {
-            if IsWindow(Some(hwnd)).as_bool() {
-                fg_log(&format!(
-                    "restore: captured={:#x} fg_before_pid={} fg_before={:#x}",
-                    raw,
-                    foreground_pid(),
-                    GetForegroundWindow().0 as usize
-                ));
-                let _ = SetForegroundWindow(hwnd);
-                String::from("focus-restored")
-            } else {
-                String::from("captured-gone")
-            }
-        }
-    };
-
-    // Let the OS settle the focus before the chord, like ClipVault/Handy do.
-    std::thread::sleep(std::time::Duration::from_millis(100));
-
-    let sent = send_chord();
-    fg_log(&format!("paste chord done: restored={restored}"));
-    sent
 }

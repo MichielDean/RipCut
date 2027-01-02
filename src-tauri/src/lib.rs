@@ -60,9 +60,6 @@ mod vk;
 
 pub use keyrouter::{Action, Role};
 
-#[cfg(target_os = "windows")]
-use paste_win::capture_foreground;
-
 use std::sync::{Arc, Mutex};
 
 use tauri::menu::{MenuBuilder, MenuItemBuilder};

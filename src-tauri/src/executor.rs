@@ -181,8 +181,6 @@ fn open_bezel(app: &tauri::AppHandle<tauri::Wry>, state: &AppState) {
     if let Some(window) = app.get_webview_window("main") {
         // The bezel is a fixed overlay: always centered before showing.
         let _ = window.center();
-        #[cfg(target_os = "windows")]
-        crate::capture_foreground();
         emit_view(app, state);
         window.show().ok();
         #[cfg(target_os = "macos")]
