@@ -18,6 +18,7 @@ pub struct KeyEvent {
 
 /// Trust query without prompting. Prompting lives in System Settings
 /// panes (see axpanel.rs): the former AXIsProcessTrustedWithOptions prompt
+
 /// was removed because it was passed a pointer to the core-foundation
 /// CFDictionary wrapper struct instead of the CFDictionaryRef, and
 /// HIServices reading that as an objc object segfaults in class
@@ -29,6 +30,7 @@ pub unsafe fn ax_is_process_trusted_raw() -> bool {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn CGPreflightListenEventAccess() -> bool;
 }
 
 // macOS kVK ANSI keycode → the shared Windows-vk space (vk.rs). Covers the
@@ -177,3 +179,47 @@ pub fn install() -> Result<mpsc::Receiver<KeyEvent>, String> {
 }
 
 pub(crate) use crate::vk;
+
+/// Raises the native Input Monitoring prompt via a session-location tap.
+/// Measured on macOS 26/27: creating a session tap makes tccd evaluate
+/// kTCCServiceListenEvent for the calling app, which both raises the
+/// system prompt and (on the versions that do) inserts the row the Input
+/// Monitoring pane lists. The functional HID tap is created without a
+/// grant and never prompts, so on a fresh macOS 27.2 install the app
+/// captures keys but stays unlisted in the pane — this probe closes that.
+/// The callback discards events: the HID tap owns capture, so a session
+/// tap must never double-dispatch into the router.
+pub fn probe_listen_event_registration() {
+    if unsafe { CGPreflightListenEventAccess() } {
+        return;
+    }
+    std::thread::spawn(move || {
+        let tap = match CGEventTap::new(
+            CGEventTapLocation::Session,
+            CGEventTapPlacement::HeadInsertEventTap,
+            CGEventTapOptions::ListenOnly,
+            vec![
+                CGEventType::KeyDown,
+                CGEventType::KeyUp,
+                CGEventType::FlagsChanged,
+            ],
+            |_proxy, _event_type, _event| CallbackResult::Keep,
+        ) {
+            Ok(tap) => tap,
+            Err(_) => {
+                tap_diag("session tap probe: create failed");
+                return;
+            }
+        };
+        let runloop_source = tap
+            .mach_port()
+            .create_runloop_source(0)
+            .expect("create_runloop_source failed");
+        unsafe {
+            CFRunLoop::get_current().add_source(&runloop_source, kCFRunLoopCommonModes);
+        }
+        tap.enable();
+        tap_diag("session tap probe: created (raises the Input Monitoring prompt)");
+        CFRunLoop::run_current();
+    });
+}
