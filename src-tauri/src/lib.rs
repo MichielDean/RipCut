@@ -693,7 +693,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let _tray = TrayIconBuilder::new()
         .icon(default_icon.clone())
         .menu(&menu)
-        .show_menu_on_left_click(false)
+        // macOS convention: either click on the status item opens the menu.
+        // Elsewhere the menu stays right-click-only and left clicks pair
+        // into the double-click-opens-Settings arbiter below.
+        .show_menu_on_left_click(cfg!(target_os = "macos"))
         .tooltip(format!("RipCut v{version}"))
         .on_menu_event(|app, event| {
             let state: tauri::State<AppState> = app.state();
@@ -759,16 +762,18 @@ fn now_ms() -> u64 {
 /// What the user's tray-icon gesture means. Only the double click acts
 /// (opens Settings, the app-launch convention); single clicks are inert —
 /// the history bezel appears only through the configured chords. The
-/// Windows-only `DoubleClick` event and the cross-platform click pairing
-/// both resolve to the same action through `TrayClickArbiter`.
+/// Windows-only `DoubleClick` event and the Linux click pairing both
+/// resolve to the same action through `TrayClickArbiter`; macOS shows the
+/// menu on either click instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayAction {
     OpenSettings,
 }
 
 /// The cross-platform double-click arbiter: Tauri's `DoubleClick` event
-/// exists on Windows only, so macOS and Linux must pair the standalone
-/// Click events themselves. Two left-button-up clicks inside 500 ms open
+/// exists on Windows only, so Linux must pair the standalone Click events
+/// itself (macOS never delivers clicks here — both buttons open the menu).
+/// Two left-button-up clicks inside 500 ms open
 /// Settings; anything else is inert.
 struct TrayClickArbiter {
     /// Click-up timestamp of the previous lone click (epoch ms), if the
