@@ -185,6 +185,56 @@ async function resetTarget() {
   await pollUntil(() => readTarget() === '', { timeoutMs: 5000, intervalMs: 150 });
 }
 
+// ── the installed app: the deb/AppImage bundle is the app under test.
+// The deb installs system-wide via dpkg (the user's own install flow) and
+// the app launches as /usr/bin/ripcut; the AppImage is the no-sudo
+// fallback, executable in place like a downloaded app. E2E_APP overrides
+// for special rigs; the bare dev binary is never the target.
+const BUNDLE_DIRS = {
+  deb: () => path.join(repoRoot, 'src-tauri/target/release/bundle/deb'),
+  appimage: () => path.join(repoRoot, 'src-tauri/target/release/bundle/appimage'),
+};
+
+const findDeb = () => {
+  const dir = BUNDLE_DIRS.deb();
+  return fs.existsSync(dir)
+    ? (fs.readdirSync(dir).filter((f) => f.endsWith('.deb'))[0]
+      ? path.join(dir, fs.readdirSync(dir).filter((f) => f.endsWith('.deb'))[0]) : null)
+    : null;
+};
+const findAppImage = () => {
+  const dir = BUNDLE_DIRS.appimage();
+  return fs.existsSync(dir)
+    ? (fs.readdirSync(dir).filter((f) => f.endsWith('.AppImage'))[0]
+      ? path.join(dir, fs.readdirSync(dir).filter((f) => f.endsWith('.AppImage'))[0]) : null)
+    : null;
+};
+
+async function resolveInstalledApp() {
+  if (dns.env.E2E_APP && fs.existsSync(dns.env.E2E_APP)) {
+    return dns.env.E2E_APP;
+  }
+  if (fs.existsSync('/usr/bin/ripcut')) {
+    return '/usr/bin/ripcut';
+  }
+  const deb = findDeb() ?? findAppImage();
+  if (!deb) {
+    throw new Error('no installed ripcut and no deb/AppImage bundle (build with: npm run tauri -- build --bundles deb,appimage)');
+  }
+  if (deb.endsWith('.deb')) {
+    const r = spawnSync('sudo', ['-n', 'dpkg', '-i', deb]);
+    if (r.status !== 0) {
+      throw new Error(`dpkg -i ${deb} failed (exit ${r.status}) — install the bundle before the run`);
+    }
+    if (!fs.existsSync('/usr/bin/ripcut')) {
+      throw new Error('deb installed but /usr/bin/ripcut missing');
+    }
+    return '/usr/bin/ripcut';
+  }
+  fs.chmodSync(deb, 0o755);
+  return deb;
+}
+
 // ── chord beats (chord release IS the paste on the stream model) ──────
 const chordOpen = () => {
   xdotool(['keydown', 'ctrl+shift']);
@@ -407,7 +457,9 @@ const startApp = async (extraArgs = []) => {
     reapLeftoverHelpers();
   }
   archiveViewLog();
-  fs.rmSync(store.storePath, { force: true });
+  // no history wipe: the app is tested with the persistence state a
+  // user's session carries across launches (B07/B40); the fresh profile
+  // is the run setup's dedicated XDG tree, emptied once at run start
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
   // a session bus: the tray/StatusNotifier path wants D-Bus even on X11
   // setsid shell detach: apps spawned in node's process group die ~1s
@@ -418,10 +470,6 @@ const startApp = async (extraArgs = []) => {
   // umask): the mode is explicit, the runner's umask stays irrelevant
   fs.mkdirSync(appRtdir, { recursive: true, mode: 0o700 });
   fs.chmodSync(appRtdir, 0o700); // a leftover dir keeps its old mode
-  // arm the --e2e-watch-release sentinels: the panel-key rescue channel
-  // needs them (the driver writes e2e-panel-key; the app evaluates the
-  // keydown into its own webview — GTK/X focus never rides the delivery)
-  extraArgs = [...extraArgs, '--e2e-watch-release'];
   // the proven-good spawn chain (runner runs green 2026-12-25 11:09):
   // a shell that appends stdout/stderr itself; dev args (--dictate-dev)
   // are adapter-built paths in the run's work dir, so the join is safe
@@ -770,38 +818,12 @@ const panelFocus = async (kick = false) => {
   return true;
 };
 
-// a key gesture into the focused panel webview. XTEST first (the channel
-// a green run's panel presses ride); rescue: the e2e-panel-key sentinel —
-// the app evaluates the DOM keydown into its own webview, and the
-// delivery stops depending on GTK's internal key focus entirely. The
-// switch to sentinel happens after one dead XTEST press (pressUntil
-// tracks which channel a press used) so a working channel is never
-// double-delivered.
-let panelKeyViaSentinel = false;
-// xdotool keysyms vs the DOM key names the panel's handlers switch on:
-// the sentinel delivers the event key verbatim, and 'Down' is an
-// unrecognized key there — the arrow selection never set, and every
-// mutation key (delete, re-transcribe) hit the silent no-selection guard
-// (run 53094208638's ticks: 'r' delivered 9x, zero gesture receipts)
-const domKey = (key) => ({ Down: 'ArrowDown', Up: 'ArrowUp' }[key] ?? key);
-let panelKeySentinelBatch = [];
-// the sentinel channel is diagnosis only (opt-in via E2E_PANEL_SENTINEL=1):
-// panel presses ride the real keyboard path. The sentinel still accepts a
-// press's keys — panelKey keeps the batch-reset contract ('pre' starts a
-// press batch) but the legs never arm it
-const panelKey = (key, { pre = false } = {}) => {
-  if (dns.env.E2E_PANEL_SENTINEL === '1') {
-    if (pre) {
-      panelKeySentinelBatch = [];
-    }
-    panelKeySentinelBatch.push(domKey(key));
-    const p = path.join(APP_CONFIG, 'e2e-panel-key');
-    fs.writeFileSync(p, panelKeySentinelBatch.join(','));
-  } else {
-    // plain XTEST key (to the focused window): --window rides XSendEvent
-    // and GTK webviews ignore synthetic sends
-    xdotool(['key', key], { loud: true });
-  }
+// a key gesture into the focused panel webview. XTEST only: real keys to
+// the focused window (--window rides XSendEvent, which GTK webviews
+// ignore — plain keysym injection is the channel a green run's panel
+// presses ride)
+const panelKey = (key) => {
+  xdotool(['key', key], { loud: true });
 };
 
 const pillDump = () => {
@@ -840,7 +862,9 @@ export async function run(ctx) {
   WORK = ctx.workDir;
   OUT = ctx.outDir;
   store = ctx.store;
-  APP = dns.env.E2E_APP || path.join(repoRoot, 'src-tauri/target/release/ripcut');
+  // the app under test: the installed bundle (deb/AppImage), resolved and
+  // installed here — not the dev binary
+  APP = await resolveInstalledApp();
   DISPLAY = dns.env.E2E_DISPLAY || ':99';
   dns.env.DISPLAY = DISPLAY;
   APP_DATA = path.join(WORK, 'xdg/data/app.ripcut.desktop');
@@ -994,7 +1018,6 @@ const api = {
   panelFocus,
   panelKeyRestart,
   panelSessionRestart,
-  usePanelKeySentinel: () => { panelKeyViaSentinel = true; },
   panelKey,
   waitPillVisible,
   waitPillGone,

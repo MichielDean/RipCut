@@ -162,8 +162,7 @@ fn hide_main_window(app: &tauri::AppHandle<tauri::Wry>) {
 
 /// The paste seam: disarm the router core, then trigger the paste bridge.
 /// Every paste entry point goes through here so the exactly-once rule
-/// (ADR 0001) holds regardless of origin: chord release, webview Enter,
-/// or the e2e release dispatch.
+/// (ADR 0001) holds regardless of origin: chord release or webview Enter.
 pub(crate) fn request_paste(app: &tauri::AppHandle<tauri::Wry>) {
     crate::sync::lock(&app.state::<crate::RouterCell>().0).disarm();
     crate::diag::app_log(app, "paste disarmed (paste request dispatched)");
@@ -773,51 +772,4 @@ pub fn bezel_key(app: AppHandle, input: BezelKeyInput) {
             dictating,
         })
     });
-}
-
-/// CI-only bezel-enter dispatch, same routing as the webview's bezel_key:
-/// the runner stacks never deliver a Return keydown to the webview (the
-/// debug log shows every ArrowRight while zero Enters), so the e2e driver
-/// touches the e2e-bezel-enter sentinel and this fires the Enter through
-/// the identical router core. Gated behind the same explicit
-/// --e2e-watch-release flag as the release sentinel.
-// platform-neutral sentinel dispatcher: mac carries a real dispatch; the
-// other platforms log a skip (their sentinels are never written by the
-// driver, and the panel-key sentinel needs the watcher's panel leg on
-// linux — this keeps the shared watcher compiling everywhere)
-#[cfg(target_os = "macos")]
-pub(crate) fn dispatch_enter_for_e2e(app: &AppHandle<tauri::Wry>) {
-    dispatch_bezel_key_for_e2e(app, "Enter");
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn dispatch_enter_for_e2e(app: &AppHandle<tauri::Wry>) {
-    let _ = app;
-    crate::diag::app_log(app, "e2e bezel-enter dispatch skipped: not a macos runner");
-}
-
-/// CI-only bezel-key dispatch, same routing as the webview's bezel_key:
-/// System Events delivers bezel keys to the runner's focused app seconds
-/// late or never (receipts observed arriving ~10s after the send), so the
-/// e2e driver touches e2e-bezel-key with the key name as content and this
-/// fires the identical router core. Gated behind the same explicit
-/// --e2e-watch-release flag as the release sentinel.
-#[cfg(target_os = "macos")]
-pub(crate) fn dispatch_bezel_key_for_e2e(app: &AppHandle<tauri::Wry>, key: &str) {
-    bezel_key(
-        app.clone(),
-        BezelKeyInput {
-            key: key.into(),
-            ctrl: false,
-            meta: false,
-            alt: false,
-        },
-    );
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(crate) fn dispatch_bezel_key_for_e2e(app: &AppHandle<tauri::Wry>, key: &str) {
-    let _ = app;
-    let _ = key;
-    crate::diag::app_log(app, "e2e bezel-key dispatch skipped: not a macos runner");
 }
