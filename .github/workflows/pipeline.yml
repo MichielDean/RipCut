@@ -282,6 +282,8 @@ jobs:
       os: ubuntu-latest
       name: linux
       tag: ${{ needs.version.outputs.tag }}
+      gnome_parity: true
+      bundles: ${{ needs.version.outputs.bundles_linux }}
     secrets: inherit
 
   e2e-macos:
@@ -293,6 +295,7 @@ jobs:
       os: macos-latest
       name: macos
       tag: ${{ needs.version.outputs.tag }}
+      bundles: ${{ needs.version.outputs.bundles_macos }}
     secrets: inherit
 
   e2e-windows:
@@ -304,6 +307,8 @@ jobs:
       os: windows-latest
       name: windows
       tag: ${{ needs.version.outputs.tag }}
+      installer_smoke: true
+      bundles: ${{ needs.version.outputs.bundles_windows }}
     secrets: inherit
 
   stage-draft:

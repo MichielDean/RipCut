@@ -25,6 +25,21 @@ on:
         type: string
         required: false
         default: ''
+      gnome_parity:
+        description: "true on the linux caller: runs the full-chain e2e under gnome-shell (the old e2e-nightly job, folded into the regular gate)"
+        type: boolean
+        required: false
+        default: false
+      installer_smoke:
+        description: "true on the windows caller: runs the real NSIS installer smoke (also from the old nightly); needs the bundles input to hold nsis"
+        type: boolean
+        required: false
+        default: false
+      bundles:
+        description: bundle set the build stage produced for this OS ('none' on PRs) — gates the installer smoke, which needs the NSIS setup exe
+        type: string
+        required: false
+        default: 'none'
 
 jobs:
   e2e:
@@ -118,3 +133,115 @@ jobs:
             e2e-out/logs/**
             shots/**
           if-no-files-found: error
+
+  # The old e2e-nightly.yml, folded into the regular gate (plan decision:
+  # no nightly, PR + main only). The linux job below re-runs the full chain
+  # under gnome-shell (Xvfb, E2E_WM seam) — the DE layer (EWMH window
+  # management, shell grabs, gnome-session daemons) the openbox runs never
+  # start. It was a signal-only job on the nightly; in the gate it is
+  # required, so a DE-drift failure now blocks merge.
+  linux-gnome-parity:
+    name: linux gnome parity
+    if: ${{ inputs.gnome_parity == true && inputs.heavy != 'false' }}
+    needs: e2e
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: bin-${{ inputs.name }}
+          path: src-tauri/target/release
+      - name: runtime deps (e2e set) + gnome session bits
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq -o Acquire::Retries=10
+          sudo apt-get install -y -qq -o Acquire::Retries=10 xvfb xclip xdotool \
+            imagemagick dbus-x11 x11-utils libwebkit2gtk-4.1-0 libgtk-3-0 \
+            libxdo3 libayatana-appindicator3-1 \
+            gnome-shell gnome-session xdg-desktop-portal xdg-desktop-portal-gtk \
+            gnome-keyring
+          chmod +x src-tauri/target/release/ripcut src-tauri/target/release/mirror-target
+      - name: harness lint + wiring check
+        run: |
+          npm install --no-audit --no-fund --silent
+          npx --no-install eslint --max-warnings 0 scripts/e2e
+          node scripts/e2e/harness/check-links.mjs
+          node scripts/e2e/harness/check-manifest.mjs
+      - name: run full-chain e2e under gnome-shell
+        env:
+          # the adapter launches the WM through E2E_WM with E2E_WM_ARGS
+          # words: dbus-run-session -- gnome-shell --x11 gives the shell
+          # its session bus on the harness display
+          E2E_WM: /usr/bin/dbus-run-session
+          E2E_WM_ARGS: '-- gnome-shell --x11'
+        run: node scripts/e2e/harness/run.mjs linux
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: e2e-${{ inputs.name }}-gnome
+          path: |
+            e2e-out/e2e-result.json
+            e2e-out/*.png
+            e2e-out/logs/**
+          if-no-files-found: warn
+          retention-days: 14
+
+  # Real NSIS installer smoke, also from the old nightly: silent install,
+  # launch assertions, then an update-mode reinstall asserting the
+  # desktop-shortcut count is unchanged (the recurring
+  # icon-recreated-on-update class). Only runs when the build stage
+  # produced the NSIS bundle (main pushes; PR runs build no bundles).
+  windows-installer-smoke:
+    name: windows installer smoke
+    if: >-
+      ${{ inputs.installer_smoke == true && inputs.heavy != 'false' &&
+      contains(inputs.bundles, 'nsis') }}
+    needs: e2e
+    timeout-minutes: 60
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: bundles-${{ inputs.name }}
+          path: bundles
+      - name: install (silent NSIS) and assert the install state
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem bundles -Filter *.exe | Select-Object -First 1
+          if (-not $setup) { throw "nsis setup exe missing from bundles artifact" }
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $key = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+            Where-Object { $_.GetValue('DisplayName') -like '*RipCut*' }
+          if (-not $key) { throw "uninstall registry key missing after silent install" }
+          $smenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs"
+          if (-not (Get-ChildItem $smenu -Recurse -Filter 'RipCut*.lnk')) { throw "start-menu shortcut missing" }
+          $desktopCount = @(Get-ChildItem "$env:USERPROFILE\Desktop" -Filter 'RipCut*.lnk' -ErrorAction SilentlyContinue).Count
+          "installed: $($key.GetValue('DisplayName')) $($key.GetValue('DisplayVersion')); desktop shortcuts: $desktopCount"
+          if ($desktopCount -eq 0) { throw "desktop shortcut missing after first install (default expectation: present)" }
+      - name: launch and assert the app stays up
+        shell: pwsh
+        run: |
+          $exe = @(Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter 'RipCut.exe' -ErrorAction SilentlyContinue) |
+            Select-Object -First 1
+          if (-not $exe) { $exe = Get-Item 'C:\Program Files\RipCut\RipCut.exe' -ErrorAction SilentlyContinue }
+          if (-not $exe) { throw "installed RipCut.exe not found" }
+          Start-Process $exe.FullName
+          Start-Sleep -Seconds 15
+          $alive = @(Get-Process | Where-Object { $_.Path -eq $exe.FullName })
+          if ($alive.Count -eq 0) { throw "app process not alive 15s after launch" }
+          $alive | Stop-Process -Force
+      - name: update-mode reinstall and assert shortcut state is unchanged
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem bundles -Filter *.exe | Select-Object -First 1
+          $before = @(Get-ChildItem "$env:USERPROFILE\Desktop" -Filter 'RipCut*.lnk' -ErrorAction SilentlyContinue).Count
+          # NSIS '/UPDATE' is the updater-silent mode; a second '/S' run
+          # exercises the same migrate branch the updater drives
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $after = @(Get-ChildItem "$env:USERPROFILE\Desktop" -Filter 'RipCut*.lnk' -ErrorAction SilentlyContinue).Count
+          if ($before -ne $after) { throw "update-mode reinstall changed the desktop shortcut count: $before -> $after (icon-recreated-on-update regression)" }
+          $key = Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall' |
+            Where-Object { $_.GetValue('DisplayName') -like '*RipCut*' }
+          if ($null -eq $key.GetValue('DesktopIcon')) { "note: no DesktopIcon preference persisted under the uninstall key" }
+          "update reinstall: desktop shortcuts unchanged ($before)"

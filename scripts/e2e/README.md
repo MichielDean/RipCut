@@ -97,6 +97,56 @@ mirror-target binary from the build artifact — uploads `e2e-<os>` with
 `e2e-result.json` plus screenshots, and the `report` job renders a
 per-scenario table in the run summary.
 
+## The behavior-manifest gate (`harness/check-manifest.mjs`)
+
+`docs/behaviors.md` lists every user-visible behavior (B01–B42) with its
+coverage citation: `e2e:<leg>`, `unit:<module>`, `ci:<workflow>`, or `—`.
+The manifest check enforces that contract both locally (the pre-commit
+hook runs it whenever `docs/behaviors.md`, the baseline, or any harness
+`.mjs` changes) and in CI (the `test / frontend tests` job):
+
+- every `e2e:<leg>` citation names a leg that exists in
+  `scripts/e2e/scenarios.mjs` or a `*-beats.mjs` driver;
+- every `unit:<module>` citation names a Rust or TS module that actually
+  contains tests (`#[test]` files / test modules on the Rust side,
+  `*.test.ts(x)` on the TS side);
+- every `ci:<workflow>` citation names a workflow file;
+- B42 parity: the check scans the per-OS flow modules
+  (`harness/os/linux-scenarios.mjs`, `harness/os/windows-scenarios.mjs`,
+  the `runMac` body in `scenarios.mjs`) for a leg inventory per OS and
+  reports every cited leg missing on some OS.
+
+### Baseline policy
+
+Uncovered behaviors (`—`) fail the check unless they are listed in
+`harness/manifest-baseline.json` — the pinned set of gaps the
+test-coverage plan closes in later PRs. Everything else is immediate:
+
+- a behavior regressing to uncovered while absent from the baseline → fail;
+- a baseline entry whose behavior gained coverage (stale entry) → fail —
+  coverage lands by deleting the entry from the baseline, which the diff
+  then shows for review;
+- a baseline entry naming no behavior in the manifest → fail.
+
+The gate's strictness lives in one place: the `CONFIG` block at the top
+of `check-manifest.mjs` (`coverage: 'baseline' | 'fail'`,
+`parity: 'warn' | 'fail'`). As gaps close, delete baseline entries; once
+the baseline is empty, set `coverage: 'fail'` and delete the file —
+every warning the gate emits today becomes a failure. Regenerate the
+baseline from a clean tree with `node scripts/e2e/harness/check-manifest.mjs --write-baseline`.
+
+### Desktop parity in the regular gate (no nightly)
+
+`e2e-nightly.yml` is gone. Its two jobs now run inside the reused
+`e2e.yml` on the regular PR/main matrix via the `parity` input set by
+`pipeline.yml`: `linux gnome parity` runs the full chain under
+gnome-shell (the DE layer the openbox runs never start), and
+`windows installer smoke` runs the real NSIS installer — silent install,
+launch assertions, update-mode reinstall with the desktop-shortcut count
+asserted unchanged. The installer smoke runs only when the build stage
+produced the NSIS bundle (main pushes; PR runs build no bundles), while
+the gnome parity job gates on every linux e2e run.
+
 ## Running locally (Linux)
 
 ### The Wayland fallback rig (`linux-wayland`, issue #202)
