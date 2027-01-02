@@ -129,6 +129,7 @@ pub fn register_input_monitoring(app_handle: &tauri::AppHandle<tauri::Wry>) {
         if let Some(advice) = advice_when_request_denied(granted) {
             diag::app_log(app_handle, advice);
         }
+        keyhook::probe_listen_event_registration();
     } else {
         diag::app_log(
             app_handle,
