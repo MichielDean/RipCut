@@ -91,6 +91,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: behavior manifest check
+        if: inputs.heavy != 'false'
+        run: node scripts/e2e/harness/check-manifest.mjs
       - name: frontend tests (unit + component + contract)
         if: inputs.heavy != 'false'
         run: |
