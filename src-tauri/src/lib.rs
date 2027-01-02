@@ -822,12 +822,14 @@ impl TrayClickArbiter {
 /// (fixed-overlay windows are re-centered, the settings window centers as
 /// an app-launch style reveal). Used by the tray menu and tray click.
 pub(crate) fn show_window_focused(app: &tauri::AppHandle<tauri::Wry>, label: &str, center: bool) {
-    if let Some(window) = app.get_webview_window(label) {
-        window.show().ok();
-        window.set_focus().ok();
-        if center {
-            let _ = window.center();
-        }
+    let Some(window) = app.get_webview_window(label) else {
+        log::error!("show_window_focused: window {label:?} does not exist on this platform");
+        return;
+    };
+    window.show().ok();
+    window.set_focus().ok();
+    if center {
+        let _ = window.center();
     }
 }
 
@@ -1048,8 +1050,24 @@ pub fn run() {
             updates::check_update,
             updates::install_update,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running ripcut application");
+        .build(tauri::generate_context!())
+        .expect("error while building ripcut application")
+        .run(|app, event| match event {
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => {
+                // Dock click with every window hidden: the app lives in the
+                // tray, so the settings window is the surface a dock
+                // activation brings back.
+                show_window_focused(app, "settings", true);
+            }
+            _ => {
+                #[cfg(not(target_os = "macos"))]
+                let _ = (&app, &event);
+            }
+        });
 }
 
 #[cfg(test)]
@@ -1149,6 +1167,8 @@ mod tests {
 
     #[test]
     fn mac_conf_overrides_with_visible_build() {
+        let base: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
         let main = conf["app"]["windows"]
@@ -1158,6 +1178,22 @@ mod tests {
             .find(|w| w["label"] == "main")
             .unwrap();
         assert_eq!(main["visible"], true, "macOS keeps the visible build");
+        // The array merge is wholesale replacement: the macOS override must
+        // restate every base window, or that window never exists on macOS
+        // (the settings-window-never-opens bug was exactly this omission).
+        let windows = conf["app"]["windows"].as_array().unwrap();
+        for base_entry in base["app"]["windows"].as_array().unwrap() {
+            let label = base_entry["label"].as_str().unwrap();
+            let entry = windows
+                .iter()
+                .find(|w| w["label"] == label)
+                .unwrap_or_else(|| panic!("macos override is missing the {label} window"));
+            // Settings must build hidden on macOS too; main is the one
+            // intended visible flip.
+            if label == "settings" {
+                assert_eq!(entry, base_entry, "macos settings entry must match base");
+            }
+        }
     }
 
     // ── tray double-click arbiter: cross-platform pairing ──────────────
