@@ -1,24 +1,11 @@
-//! Windows paste delivery, following the mature clipboard managers:
-//! capture the foreground window when the bezel opens, restore it on paste,
-//! give the OS 100 ms to settle, then SendInput the four-event Ctrl+V.
+//! Windows paste delivery: give the OS 100 ms to settle, then SendInput
+//! the four-event Ctrl+V into whatever app holds focus. No focus capture
+//! or restore: a captured foreground is exactly the stale-window rip that
+//! mis-pasted dictation deliveries (the bezel's Hide step and the pill's
+//! non-focusable surface both leave the user's app holding focus).
 //! (Elevated targets still block input per UIPI — same limitation everywhere.)
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static LAST_FOREGROUND: AtomicUsize = AtomicUsize::new(0);
-
-#[inline]
-fn foreground_pid() -> u32 {
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-    unsafe {
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
-        pid
-    }
-}
-
-/// Timestamped ground truth for capture and restore, so a missed paste is
+/// Timestamped ground truth for the paste address, so a missed paste is
 /// diagnosable from ripcut-debug.log.
 fn fg_log(message: &str) {
     #[cfg(target_os = "windows")]
@@ -27,51 +14,25 @@ fn fg_log(message: &str) {
     let _ = message;
 }
 
-pub fn capture_foreground() {
-    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    unsafe {
-        let fg = GetForegroundWindow();
-        LAST_FOREGROUND.store(fg.0 as usize, Ordering::SeqCst);
-        fg_log(&format!(
-            "bezel capture foreground: hwnd={:#x} fg_pid={}",
-            fg.0 as usize,
-            foreground_pid()
-        ));
-    }
+/// Sends the Ctrl+V chord to whatever window holds focus now — every
+/// paste plan's address (bezel and dictation). No captured-foreground
+/// restore: the bezel's Hide step and the pill's non-focusable surface
+/// leave the user's app holding focus, and re-activating a remembered
+/// window is the stale-window rip that mis-pasted deliveries.
+pub fn send_ctrl_v() -> Result<(), String> {
+    fg_log("paste address: current foreground (no captured-window restore)");
+    // Let the OS settle the clipboard write before the chord, the same
+    // grace the restore path gives.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    send_chord()
 }
 
-pub fn restore_and_send_ctrl_v() -> Result<(), String> {
+/// Sends the four-event Ctrl+V chord (neutralizing a still-held Shift).
+fn send_chord() -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT,
         KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VK_CONTROL,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, IsWindow, SetForegroundWindow,
-    };
-
-    let raw = LAST_FOREGROUND.load(Ordering::SeqCst);
-    let restored = if raw == 0 {
-        String::from("no-captured-window")
-    } else {
-        let hwnd = windows::Win32::Foundation::HWND(raw as *mut core::ffi::c_void);
-        unsafe {
-            if IsWindow(Some(hwnd)).as_bool() {
-                fg_log(&format!(
-                    "restore: captured={:#x} fg_before_pid={} fg_before={:#x}",
-                    raw,
-                    foreground_pid(),
-                    GetForegroundWindow().0 as usize
-                ));
-                let _ = SetForegroundWindow(hwnd);
-                String::from("focus-restored")
-            } else {
-                String::from("captured-gone")
-            }
-        }
-    };
-
-    // Let the OS settle the focus before the chord, like ClipVault/Handy do.
-    std::thread::sleep(std::time::Duration::from_millis(100));
 
     let make_key = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
@@ -116,8 +77,7 @@ pub fn restore_and_send_ctrl_v() -> Result<(), String> {
     let expected = events.len() as u32;
     if sent != expected {
         Err(format!(
-            "SendInput delivered {sent}/{expected} events ({}); input may be blocked (UIPI)",
-            restored
+            "SendInput delivered {sent}/{expected} events; input may be blocked (UIPI)"
         ))
     } else {
         Ok(())
