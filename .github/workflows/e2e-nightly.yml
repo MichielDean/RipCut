@@ -32,7 +32,9 @@ jobs:
     with:
       os: ubuntu-latest
       name: linux-nightly
-      bundles: none
+      # the e2e app-under-test is the installed bundle (the deb), not a
+      # dev binary
+      bundles: deb
 
   linux-gnome-parity:
     name: nightly / linux gnome parity

@@ -98,8 +98,9 @@ jobs:
             echo "is_main_push=true" >> "$GITHUB_OUTPUT"
           fi
           # release-shaped runs (a main push) build the full installer
-          # set; PR and dispatch runs build bins only — nothing downstream
-          # of e2e consumes installers
+          # set. PR and dispatch runs bundle the e2e formats: the e2e
+          # suite tests the INSTALLED app (the bundle a user installs),
+          # not a dev binary, so the installers are e2e inputs
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             {
               echo "bundles_linux=deb,appimage"
@@ -108,9 +109,9 @@ jobs:
             } >> "$GITHUB_OUTPUT"
           else
             {
-              echo "bundles_linux=none"
-              echo "bundles_macos=none"
-              echo "bundles_windows=none"
+              echo "bundles_linux=deb"
+              echo "bundles_macos=app"
+              echo "bundles_windows=nsis"
             } >> "$GITHUB_OUTPUT"
           fi
       - name: taggate (exit on a version-sync commit)

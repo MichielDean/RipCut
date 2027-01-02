@@ -282,7 +282,8 @@ const revivedSince = (sinceMs) => revivalSinceEpoch > sinceMs;
 const startApp = async (extraArgs = [], needTarget = true) => {
   await reviveSway();
   fs.rmSync(VIEW_LOG, { force: true });
-  fs.rmSync(store.storePath, { force: true });
+  // no history wipe: persistence state across launches is what a user's
+  // session carries (B07/B40); the run setup owns the fresh profile
   fs.rmSync(targetBuffer(), { force: true });
   // the stale session-bus socket from the previous instance poisons the
   // next dbus-run-session (its new bus lands on the same rtdir); a fresh
@@ -513,7 +514,25 @@ export async function run(ctx) {
   WORK = ctx.workDir;
   OUT = ctx.outDir;
   store = ctx.store;
-  APP = dns.env.E2E_APP || path.join(repoRoot, 'src-tauri/target/release/ripcut');
+  // the app under test: the installed bundle (deb/AppImage) like the X11
+  // adapter — the Wayland rig tests the installed app too (E2E_APP for
+  // special rigs only)
+  APP = (() => {
+    if (dns.env.E2E_APP && fs.existsSync(dns.env.E2E_APP)) return dns.env.E2E_APP;
+    if (fs.existsSync('/usr/bin/ripcut')) return '/usr/bin/ripcut';
+    const dirs = ['src-tauri/target/release/bundle/appimage', 'src-tauri/target/release/bundle'];
+    for (const d of dirs) {
+      const dir = path.join(repoRoot, d);
+      if (!fs.existsSync(dir)) continue;
+      const img = fs.readdirSync(dir).find((f) => f.endsWith('.AppImage'));
+      if (img) {
+        const p = path.join(dir, img);
+        fs.chmodSync(p, 0o755);
+        return p;
+      }
+    }
+    throw new Error('no installed ripcut and no AppImage bundle (build with: npm run tauri -- build --bundles appimage)');
+  })();
   APP_DATA = path.join(WORK, 'xdg/data/app.ripcut.desktop');
   APP_CONFIG = path.join(WORK, 'xdg/config/app.ripcut.desktop');
   dns.env.XDG_DATA_HOME = path.join(WORK, 'xdg/data');

@@ -1,12 +1,30 @@
 # Full-chain e2e suite (`scripts/e2e/`)
 
-Each driver runs the **real chain** on a real session for one OS: real
-system clipboard, real injected keystrokes, a real foreground paste
-target, and assertions read from exactly what the running app persists to
-disk (`stores.json` — the persisted history you can find in the app data
-directory; read as-is, not through any app API). There is no in-process
-control channel and no app instrumentation: the only app flags used are
-the existing `--trusted` (macOS) and none others.
+Each driver runs the **real chain** on a real session for one OS against
+the **installed app**: the platform bundle a user installs (macOS the
+`RipCut.app` from `bundle/macos`, Windows the NSIS installer silently
+installed and its `%LOCALAPPDATA%\Programs\RipCut\RipCut.exe`, Linux the
+deb installed via `dpkg` and launched as `/usr/bin/ripcut`, AppImage as
+the sudo-less fallback). Real system clipboard, real injected keystrokes,
+a real foreground paste target. There is no in-process control channel
+and no CI-only flag: production behavior is unconditional, and the only
+app arg the harness uses is `--trusted` (macOS, diagnostic) and the dev
+triggers that substitute an unmockable OS surface on a runner (tray menu
+`--panel-open`, dictation `--dictate-dev`). Where a dev machine's data
+must not be touched, the adapters give the app a dedicated profile
+directory (Linux: the run's own XDG tree; macOS/Windows CI: the runner's
+disposable profile, wiped once at run start).
+
+Pass conditions are OS-observable outcomes: a window exists per the
+window manager / System Events / UIA, screenshots contain the opened
+surface, and pasted content is read back from the real target app's
+buffer (the mirror target's disk mirror is that buffer). App-internal
+files (the encrypted history store, the app's debug log) record
+diagnostics in the report detail — they are never pass conditions except
+where the suite asserts persistence state a person would read in the app
+(capture, dedupe, self-paste): those read the store the app itself
+persists, as data assertions, and the behavioral evidence is backed by
+the paste readbacks in the same run.
 
 Scenarios run in a fixed order (same on every OS):
 
@@ -20,9 +38,9 @@ Scenarios run in a fixed order (same on every OS):
 | 6 | dedupe-cap (cap at limit; re-copy moves, never duplicates) | `stores.json` |
 | 7 | self-paste-guard (app paste is not re-captured) | clipboard + readback + unchanged `stores.json` ordering |
 | 8 | image-capture (PNG in clipboard → persisted) | `stores.json` image entry + `images/<hash>.png` |
-| 9 | ui-renders (bezel actually rendered the store view) | `ripcut-debug.log` render receipt (`view rendered: … counter=N/M`, logged by the frontend for every rendered view; a missing line means the store state never crossed the IPC boundary — the empty-history class no disk assertion can catch). The receipt's `app=<version>` must match the built package: a stale cached frontend logs an old version. |
+| 9 | ui-renders (bezel actually rendered the store view) | the bezel window visibly opens over the focus while the store holds items (window-manager/AX probe + screenshot). The `view rendered: … counter=N/M` receipt in `ripcut-debug.log` rides the detail as a diagnostic — it is an app-internal log line, never a pass condition. |
 | 10 | cancel-paste (bound cancel key during the chord) | mirror readback stays empty after the chord release while the bezel was open — the Esc/paste "cancel" regression is caught at the gesture, not in a unit test |
-| 11 | duplicate-launch (singleton guard) | a second app instance exits within the guard window and logs `singleton: duplicate launch exits`; the first instance keeps clipboard duty |
+| 11 | duplicate-launch (singleton guard) | a second app instance exits within the guard window and exactly one app process remains; the `singleton: duplicate launch exits` line is recorded as a diagnostic |
 | 12 | no-stray-console (Windows) | no visible console window exists while the app and its helpers run — the hook-daemon/taskkill spawn regression that flashed a command window beside the app |
 
 Dictation-pill beats (`scripts/e2e/pill-beats.mjs`) run after the paste
@@ -135,11 +153,14 @@ Two rig facts worth knowing before debugging a run:
 
 ```sh
 npm ci && npm run build
-cd src-tauri && cargo build --locked
+npm run tauri -- build --bundles deb,appimage   # the installed app under test
 cd mirror-target && cargo build --release && cd ..
 cp mirror-target/target/release/mirror-target src-tauri/target/release/
 E2E_DISPLAY=:70 node scripts/e2e/harness/run.mjs linux   # outputs to ./e2e-out
 ```
+
+The adapter installs the freshly built deb (`sudo dpkg -i`) — the app
+under test is the installed one, never `target/release/ripcut`.
 
 Needs: xvfb, openbox, xdotool, xclip, imagemagick, dbus-run-session
 (dbus-x11) and node. The harness creates its own Xvfb display
@@ -242,13 +263,21 @@ cold-starts in about a second.
 ## Coverage
 
 Single tier: every OS runs the complete chain — no core/full split. On
-macOS the chord opens/closes via the registered hotkey (cgevent CGEvents)
-while the bezel's walk/step, search-toggle and query keystrokes ride the
-app's own `e2e-bezel-key` file sentinel (the identical `bezel_key` router
-core, receipt-verified in the app log) — System Events delivers those keys
-seconds late or never on CI runners, so the scenarios verify app-side state
-instead of trusting injection. The CI gate's scenarios are identical across
-all three OSes.
+macOS every bezel key rides the System Events accessibility channel
+(real keys to the focused app, exactly the channel a user's keystrokes
+take); the chord opens/closes via the registered hotkey (cgevent
+CGEvents). The CI gate's scenarios are identical across all three OSes.
+
+## Installed app under test
+
+The adapters resolve and install the platform bundle before the first
+launch: macOS `RipCut.app` (built on demand with `npm run tauri -- build
+--bundles app` when the artifact does not carry one); Windows the NSIS
+setup silently (`/S`), then the installed exe under
+`%LOCALAPPDATA%\Programs\RipCut` (or Program Files); Linux the deb via
+`sudo dpkg -i` (AppImage fallback). `E2E_TARGET_BIN` still overrides the
+mirror-target binary; the app itself has no dev-binary path anymore.
+
 ## macOS platform fact (proven, December 2026)
 
 CGEventTaps at every location (HID included) receive no synthetic events

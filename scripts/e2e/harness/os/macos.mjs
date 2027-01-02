@@ -133,6 +133,17 @@ const seTargetTap = (key) =>
   osascript(`tell application "System Events" to set frontmost of (first process whose name contains "${targetSelector}") to true`)
     .then(() => osascript(`tell application "System Events" to key code ${SE_CODES[key]}`));
 const seTap = (key, mods = '') => seKey(`key code ${SE_CODES[key]}${mods ? ` using {${mods}}` : ''}`);
+// boolean-returning send: the beats' retry loops read the success fact
+// (runCmd collapses an osascript failure into '', unusable as a verdict)
+const seSend = async (key, mods = '') => {
+  try {
+    await osascript(`tell application "System Events" to set frontmost of (first application process whose name contains "ipcut") to true`)
+      .then(() => exec('/usr/bin/osascript', ['-e', `tell application "System Events" to key code ${SE_CODES[key]}${mods ? ` using {${mods}}` : ''}`], { timeout: 30_000 }));
+    return true;
+  } catch {
+    return false;
+  }
+};
 const seType = (text) => seKey(`keystroke "${text.replaceAll('"', '\\"')}"`);
 
 // ── key injection: one cgevent.py invocation posts a whole beat sequence
@@ -272,6 +283,12 @@ export async function waitTargetText(text, timeoutMs = 10_000) {
 }
 
 // ── app lifecycle ──────────────────────────────────────────────────────
+// Setup convenience: the settings a user would have configured before the
+// session, hand-written into the app's settings file before launch (the
+// suite's scenario setup step). The behavior under test is the app
+// reading its configured hotkeys/limit (B27/B37), not the write itself;
+// where a setting changes mid-scenario, the driver restarts the app so
+// the registration path is the app's own load.
 export function writeSettings(limit, movePastedToTop) {
   fs.mkdirSync(APP_DATA, { recursive: true });
   fs.writeFileSync(
@@ -291,6 +308,55 @@ export function writeSettings(limit, movePastedToTop) {
 const isAppRunning = () => {
   const r = spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8' });
   return r.status === 0;
+};
+
+// ── the installed app: the bundle produced by `tauri build` is the app
+// under test, not the bare dev binary — e2e must exercise exactly what a
+// user installs and launches.
+const BUNDLE_DIR_NAME = 'bundle/macos';
+
+function resolveBundleBinary(appBundle) {
+  // the .app's own executable: the binary a user's launch runs. Named
+  // after productName by default; resolved by content, not assumption.
+  const macosDir = path.join(appBundle, 'Contents', 'MacOS');
+  const entries = fs.readdirSync(macosDir).filter((f) => /ripcut/i.test(f));
+  if (entries.length === 0) {
+    entries.push(...fs.readdirSync(macosDir));
+  }
+  if (entries.length === 0) {
+    throw new Error(`no executable inside ${appBundle}`);
+  }
+  return path.join(macosDir, entries[0]);
+}
+
+function findAppBundle(repoRoot) {
+  const dir = path.join(repoRoot, 'src-tauri/target/release', BUNDLE_DIR_NAME);
+  if (!fs.existsSync(dir)) {
+    return null;
+  }
+  const apps = fs.readdirSync(dir).filter((f) => f.endsWith('.app'));
+  return apps.length > 0 ? path.join(dir, apps[0]) : null;
+}
+
+// build the app bundle when the artifact does not carry one (a local run
+// against a fresh checkout); CI's build stage always uploads it
+const ensureAppBundle = async (repoRoot) => {
+  let bundle = dns.env.E2E_APP_BUNDLE ? String(dns.env.E2E_APP_BUNDLE) : findAppBundle(repoRoot);
+  if (!bundle) {
+    console.error('e2e: no RipCut.app in bundle/macos; building the app bundle (tauri build --bundles app)');
+    const { status } = spawnSync('npm', ['run', 'tauri', '--', 'build', '--bundles', 'app'], {
+      cwd: path.join(repoRoot, 'src-tauri'),
+      stdio: 'inherit',
+    });
+    if (status !== 0) {
+      throw new Error('tauri build --bundles app failed; the installed-bundle app under test is unavailable');
+    }
+    bundle = findAppBundle(repoRoot);
+  }
+  if (!bundle) {
+    throw new Error('RipCut.app still missing after the bundle build');
+  }
+  return bundle;
 };
 
 export async function killApp() {
@@ -329,7 +395,10 @@ export async function startApp() {
   if (fs.existsSync(VIEW_LOG)) {
     fs.cpSync(VIEW_LOG, path.join(OUT, 'logs', `debug-${Date.now()}`), { force: true });
   }
-  fs.rmSync(store.storePath, { force: true });
+  // no history wipe here: the harness tests the app exactly as a user's
+  // session sees it — history persists across launches (B07/B40 state);
+  // the fresh-profile state is established once at run setup, not by
+  // deleting the store under a live profile between scenarios
   const tapLog = path.join(APP_DATA, 'ripcut-tap.log');
   if (fs.existsSync(tapLog)) {
     fs.cpSync(tapLog, path.join(OUT, 'logs', `tap-${Date.now()}`), { force: true });
@@ -337,9 +406,10 @@ export async function startApp() {
   }
   fs.rmSync(path.join(WORK, 'app-stdout.log'), { force: true });
   const fd = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
-  // --e2e-watch-release arms the app's CI-only file sentinels (the release
-  // trigger and the bezel-enter dispatch; cfg'd for macOS in lib.rs)
-  const child = spawn(APP, ['--e2e-watch-release'], { stdio: ['ignore', fd, fd] });
+  // launch the installed bundle's own executable: the exact binary a
+  // user's launch runs (the bundle path a double-click / `open` resolves
+  // to). No CI flags — production behavior is unconditional.
+  const child = spawn(APP, [], { stdio: ['ignore', fd, fd] });
   appPid = child.pid;
   child.unref();
 
@@ -372,40 +442,6 @@ export async function startApp() {
     }
     return ok;
   });
-  // the file-sentinel watcher probe: an invalid key routes to bezel_key
-  // (receipt logged, then dropped by the key adapter) — proves the
-  // e2e-bezel-key watcher is alive before the scenarios depend on it
-  const watchProbe = await new Promise((resolve) => {
-    let before = 0;
-    try {
-      before = fs.readFileSync(VIEW_LOG, 'utf8').length;
-    } catch { /* fresh log */ }
-    try {
-      fs.writeFileSync(path.join(APP_DATA, 'e2e-bezel-key'), 'ZzzProbe');
-    } catch (err) {
-      resolve(`write failed: ${err.message}`);
-      return;
-    }
-    pollUntil(() => {
-      try {
-        return fs.readFileSync(VIEW_LOG, 'utf8').indexOf('bezel_key received: key="ZzzProbe"', before) !== -1;
-      } catch {
-        return false;
-      }
-    }, { timeoutMs: 5000, intervalMs: 200 }).then((ok) => {
-      if (ok) {
-        resolve('ok');
-        return;
-      }
-      const leftovers = fs.readdirSync(APP_DATA).filter((f) => f.startsWith('e2e-')).join(' ');
-      let stdoutTail = '';
-      try {
-        stdoutTail = fs.readFileSync(path.join(WORK, 'app-stdout.log'), 'utf8').trim().split('\n').slice(-5).join(' | ');
-      } catch { }
-      resolve(`dead (file leftovers: ${leftovers || 'none'}; stdout tail: ${stdoutTail || 'none'})`);
-    });
-  });
-  console.error(`e2e: e2e-bezel-key watcher probe: ${watchProbe}`);
 }
 
 // ── pasteboard, windows, screenshots ───────────────────────────────────
@@ -442,27 +478,6 @@ export const bezelWindowNames = () =>
 export const waitBezelVisible = (timeoutMs = 8000) => pollUntil(bezelVisible, { timeoutMs, intervalMs: 250 });
 export const waitBezelGone = (timeoutMs = 3000) =>
   pollUntil(async () => !(await bezelVisible()), { timeoutMs, intervalMs: 250 });
-
-// the bezel-key sentinel: the System Events channel delivers bezel keys
-// seconds late or never on CI runners (receipts observed ~10s after the
-// send, some never), so the step/search beats touch e2e-bezel-key with the
-// key name and eat the app's own bezel_key receipt — the identical router
-// core route the webview and the hook share
-export const bezelKeySentinel = async (key, timeoutMs = 8000) => {
-  let before = 0;
-  try {
-    before = fs.readFileSync(VIEW_LOG, 'utf8').length;
-  } catch { /* fresh log */ }
-  fs.writeFileSync(path.join(APP_DATA, 'e2e-bezel-key'), key);
-  return pollUntil(() => {
-    try {
-      const body = fs.readFileSync(VIEW_LOG, 'utf8');
-      return body.indexOf(`bezel_key received: key="${key}"`, before) !== -1;
-    } catch {
-      return false;
-    }
-  }, { timeoutMs, intervalMs: 150 });
-};
 
 export const lastViewLine = () => {
   try {
@@ -511,38 +526,17 @@ export const tapLogExists = () => {
 };
 
 export const appPath = () => APP;
+// count by the installed bundle's binary path: the installed executable's
+// name keeps its real case (RipCut), and pkill/pgrep name matching is
+// case-sensitive — the path is the unambiguous key
 export const ripgrepCount = () => {
-  const r = spawnSync('/usr/bin/pgrep', ['-x', 'ripcut'], { encoding: 'utf8' });
+  const r = spawnSync('/usr/bin/pgrep', ['-f', APP], { encoding: 'utf8' });
   return r.status === 0 ? r.stdout.split('\n').filter(Boolean).length : 0;
 };
 export const appDataDir = () => APP_DATA;
 export const settingsPath = () => path.join(APP_DATA, 'settings.json');
 export const viewLogPath = () => VIEW_LOG;
 export const appStdoutPath = () => path.join(WORK, 'app-stdout.log');
-
-// the bezel-Enter sentinel: the runner webviews never deliver a Return
-// keydown (every ArrowRight lands, zero Enters — the adapter log
-// histogram), so the touch fires the app's own bezel-enter dispatch and
-// the verdict eats the app's bezel_key receipt
-export const enterSentinel = async () => {
-  const before = await pollUntil(() => true, { timeoutMs: 1, intervalMs: 50 }).then(() => {
-    try {
-      return fs.readFileSync(VIEW_LOG, 'utf8').length;
-    } catch {
-      return 0;
-    }
-  });
-  fs.writeFileSync(path.join(APP_DATA, 'e2e-bezel-enter'), 'Enter');
-  return pollUntil(() => {
-    try {
-      const body = fs.readFileSync(VIEW_LOG, 'utf8');
-      return body.lastIndexOf('bezel_key received: key="Enter"') >= before
-        && body.lastIndexOf('bezel_key received: key="Enter"') !== -1;
-    } catch {
-      return false;
-    }
-  }, { timeoutMs: 3000, intervalMs: 150 });
-};
 
 export const viewLogContains = (needle) => {
   try {
@@ -594,13 +588,20 @@ export async function run(ctx) {
   WORK = ctx.workDir;
   OUT = ctx.outDir;
   store = ctx.store;
-  APP = path.join(repoRoot, 'src-tauri/target/release/ripcut');
+  // the app under test is the installed bundle (see resolveBundleBinary):
+  // the .app a user installs and launches, not the bare dev binary
+  const appBundle = await ensureAppBundle(repoRoot);
+  APP = resolveBundleBinary(appBundle);
+  dns.env.E2E_APP_BUNDLE = appBundle;
+  // fresh-user-profile setup (runs once, before the first launch): a
+  // first launch of the installed app starts from no prior state —
+  // settings get written below as the "configured settings" a real user
+  // would have set (simulated setup convenience: the suite's own settings
+  // surface), history starts empty, and the fresh-install class (B40
+  // first-run) is exercised from zero
   try {
-    fs.chmodSync(APP, 0o755);
-  } catch {
-    // the artifact step chmods both binaries; a missing app here fails
-    // loudly startApp-side with the stdout tail
-  }
+    fs.rmSync(APP_DATA, { recursive: true, force: true });
+  } catch {}
   dns.on('SIGINT', () => process.exit(1));
   dns.on('exit', () => {
     try {
@@ -643,26 +644,25 @@ async function accessibilityDiag() {
 const activateRipcut = () => osascript('tell application "System Events" to set frontmost of (first application process whose name contains "ipcut") to true');
 
 const seChord = {
-  // the chord opens and releases via the registered hotkey (cgevent); the
-  // bezel's walk/step and search-toggle keys ride the app's own
-  // e2e-bezel-key sentinel (receipt-verified), since the System Events
-  // channel delivers those keys seconds late or never on CI runners
+  // the chord opens and releases via the registered hotkey (cgevent);
+  // every bezel key rides the System Events accessibility channel like a
+  // user's keystrokes do — no CI-only sentinel backdoors
   open: async () => fast(['chord', 'tap', 'v']),
-  stepRight: async () => bezelKeySentinel('ArrowRight'),
-  enter: async () => (enterSentinel ? enterSentinel() : seTap('enter')),
-  tab: async () => bezelKeySentinel('Tab'),
-  digit: async (d) => seTap(String(d)),
-  space: async () => seTap('space'),
-  type: (text) => seType(text),
-  esc: async () => seTap('esc'),
+  stepRight: async () => {
+    const sent = await seSend('right');
+    if (!sent) console.error('e2e: warn: System Events ArrowRight send failed');
+    return sent;
+  },
+  enter: async () => seSend('enter'),
+  tab: async () => seSend('tab'),
+  digit: async (d) => seSend(String(d)),
+  space: async () => seSend('space'),
+  esc: async () => seSend('esc'),
   release: async () => fast(['release']),
   clear: async () => fast(['chord', 'tap', 'a', 'pause', '0.4', 'release', 'tap', 'backspace']),
-  // the search query rides the sentinel channel too: the keyhook can
-  // miss the System Events keystrokes entirely on CI runners (observed:
-  // the mirror got 'ab' while the query field stayed empty)
   type: async (text) => {
     for (const ch of text) {
-      await bezelKeySentinel(ch);
+      await seSend(ch);
     }
   },
 };
@@ -672,8 +672,8 @@ const api = {
   chord,
   chordWarmup,
   seChord,
-  stepRight: () => bezelKeySentinel('ArrowRight'),
-  tab: () => bezelKeySentinel('Tab'),
+  stepRight: () => seSend('right'),
+  tab: () => seSend('tab'),
   seType: (text) => seType(text),
   seTapKey: (key) => seTap(key),
   activateRipcut,

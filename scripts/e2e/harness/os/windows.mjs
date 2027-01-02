@@ -282,6 +282,62 @@ async function resetTarget() {
 // window's real facts through pillscan/pilldrag. The dictate chord is
 // Ctrl+Shift+D (the settings file the pill beats write); held modifiers
 // keep their state across keydown/keyup beats.
+// ── the installed app: the NSIS bundle is the app under test — installed
+// silently the way a user installs it, then launched from its installed
+// location. The bare dev binary never runs.
+const INSTALLER_DIR = 'src-tauri/target/release/bundle/nsis';
+let INSTALLED_EXE = null;
+
+function findInstalledExe() {
+  const candidates = [
+    path.join(dns.env.LOCALAPPDATA, 'Programs', 'RipCut', 'RipCut.exe'),
+    path.join('C:\\Program Files', 'RipCut', 'RipCut.exe'),
+  ];
+  const found = candidates.find((p) => fs.existsSync(p));
+  if (!found) {
+    const probe = spawnSync('powershell', ['-NoProfile', '-Command',
+      "@(Get-ChildItem \"$env:LOCALAPPDATA\\Programs\" -Recurse -Filter 'RipCut.exe' -ErrorAction SilentlyContinue | Select-Object -First 1).FullName"], { encoding: 'utf8' });
+    const alt = (probe.stdout || '').trim();
+    return alt || null;
+  }
+  return found;
+}
+
+// silent NSIS install (the user's own flow, unattended): per-user install
+// under %LOCALAPPDATA%\Programs\RipCut
+const installBundle = async (repoRoot) => {
+  const installed = findInstalledExe();
+  if (installed) {
+    return installed;
+  }
+  const dir = path.join(repoRoot, INSTALLER_DIR);
+  const setups = fs.existsSync(dir)
+    ? fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.exe') && !f.startsWith('uninstall'))
+    : [];
+  if (setups.length === 0) {
+    console.error('e2e: no RipCut.app in bundle/nsis; building the NSIS bundle (tauri build --bundles nsis)');
+    const r = spawnSync('npm', ['run', 'tauri', '--', 'build', '--bundles', 'nsis'], {
+      cwd: path.join(repoRoot, 'src-tauri'),
+      stdio: 'inherit',
+    });
+    if (r.status !== 0) {
+      throw new Error('tauri build --bundles nsis failed; the installed app under test is unavailable');
+    }
+    setups.push(...fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.exe')));
+  }
+  const setup = path.join(dir, setups[0]);
+  const r = spawnSync('powershell', ['-NoProfile', '-Command',
+    `$p = Start-Process -FilePath '${setup}' -ArgumentList '/S' -Wait -PassThru; exit $p.ExitCode`], { encoding: 'utf8' });
+  if (r.status !== 0) {
+    throw new Error(`silent NSIS install failed (exit ${r.status}): ${(r.stderr || r.stdout || '').slice(0, 200)}`);
+  }
+  const exe = await pollUntil(() => findInstalledExe(), { timeoutMs: 15_000, intervalMs: 500 });
+  if (!exe) {
+    throw new Error('silent NSIS install completed but no installed RipCut.exe found');
+  }
+  return exe;
+};
+
 const dictateDown = async () => {
   await keyDown(VK.CTRL);
   await keyDown(VK.SHIFT);
@@ -384,7 +440,9 @@ const killApp = async () => {
 };
 
 const startApp = async (extraArgs = []) => {
-  fs.rmSync(store.storePath, { force: true });
+  // no history wipe: the app is tested with the persistence state a user's
+  // session carries across launches (B07/B40); the fresh profile is
+  // established once at run setup
   const stdout = fs.openSync(path.join(WORK, 'app-stdout.log'), 'a');
   const stderr = fs.openSync(path.join(WORK, 'app-stderr.log'), 'a');
   const child = spawn(APP, extraArgs, { stdio: ['ignore', stdout, stderr], detached: true, env: dns.env });
@@ -466,19 +524,27 @@ export async function run(ctx) {
   WORK = ctx.workDir;
   OUT = ctx.outDir;
   store = ctx.store;
-  APP = path.join(repoRoot, 'src-tauri/target/release/ripcut.exe');
+  // the app under test is the installed bundle: NSIS installer produced by
+  // the build stage, silently installed, and the installed exe launched
+  APP = await installBundle(repoRoot);
+  // fresh-user-profile setup (once, before the first launch): a first
+  // launch of the installed app starts from no prior state — settings get
+  // written below as the "configured settings" a real user would have set
+  // (simulated setup convenience), history starts empty, and the
+  // fresh-install class (B40 first-run) is exercised from zero
   APP_DATA = path.join(dns.env.APPDATA, 'app.ripcut.desktop');
-  VIEW_LOG = path.join(APP_DATA, 'ripcut-debug.log');
-  // the store key: the same env the app reads (set by run.mjs)
   try {
-    fs.chmodSync(APP, 0o755);
+    fs.rmSync(APP_DATA, { recursive: true, force: true });
   } catch {}
+  VIEW_LOG = path.join(APP_DATA, 'ripcut-debug.log');
+  // the store key: the same env the app reads (set by run.mjs). hookdaemon
+  // for the installed app resolves beside the installed exe.
 
   await startBeatServer();
   await startTarget();
-  writeSettings(5, true);
-  // harmless clipboard seed so the app's startup capture isn't a leftover
-  await beatSend(`keys ^a{DEL}`);
+  // settings the user would have configured before the session (simulated
+  // setup convenience; the behaviors under test are the app reading them,
+  // B27/B37)
   writeSettings(5, true);
   await startApp();
   ctx.os = api;

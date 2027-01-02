@@ -79,13 +79,10 @@ const pressUntil = async (
   let appRestarts = 0;
   let sessionRestarts = 0;
   for (;;) {
-    // from the attempt after the first dead press, keys ride the
-    // diagnostic-only sentinel channel (opt-in via E2E_PANEL_SENTINEL=1):
-    // it exists to NAME a page-level state, never to carry the leg
     // the first attempts ride WM activation; from the attempt after that,
     // kicks add windowfocus + a pointer click for the widget focus race
     await os.panelFocus?.(attempts === 1);
-    if (pre) os.panelKey(pre, { pre: true });
+    if (pre) os.panelKey(pre);
     os.panelKey(key);
     attempts += 1;
     base += 1; // this press may land; its gesture receipt is the poll
