@@ -60,6 +60,14 @@ pub enum Step {
     },
     /// Inject the paste into the app that holds focus.
     Inject,
+    /// Inject the dictation delivery into the app that holds focus at
+    /// delivery time, with no focus restore: the dictation surfaces (the
+    /// pill) never take focus, so the foreground at delivery is the take's
+    /// own paste address. The bezel's captured-foreground restore steals
+    /// focus to whatever window a stale capture remembers, so deliveries
+    /// must not run that path (real-world fail: every take pasted into the
+    /// app focused at the last bezel open, not into the take's target).
+    InjectDictation,
     /// Move the pasted entry to the top of its store.
     Promote,
     /// Hide the dictation surface (the pill window) after delivery: the
@@ -143,7 +151,7 @@ impl PastePlan {
                 mode,
                 suppress_capture: conceal,
             },
-            Step::Inject,
+            Step::InjectDictation,
             Step::HideDictation,
             Step::RestoreClipboard { expected: text },
         ];
@@ -183,7 +191,7 @@ impl PastePlan {
     fn steps_after_inject(&self) -> Vec<Step> {
         self.steps
             .iter()
-            .skip_while(|s| !matches!(s, Step::Inject))
+            .skip_while(|s| !matches!(s, Step::Inject | Step::InjectDictation))
             .skip(1)
             .cloned()
             .collect()
@@ -255,6 +263,14 @@ pub trait PlanEffects {
     ) -> WriteOutcome;
     /// Injects the paste into the app that holds focus.
     fn inject(&mut self) -> bool;
+    /// Injects the dictation delivery into the app that holds focus at
+    /// delivery time (no focus restore: the pill never takes focus, so
+    /// the foreground at delivery is the take's own address). The default
+    /// delegates to `inject`, which is the honest behavior on platforms
+    /// whose dictation inject already targets current focus.
+    fn inject_dictation(&mut self) -> bool {
+        self.inject()
+    }
     /// Reads the clipboard's current text (the pre-dictation snapshot the
     /// restore step will put back). `None` when the clipboard holds no
     /// readable text (an image, or a failed read).
@@ -307,6 +323,11 @@ pub fn run(plan: PastePlan, effects: &mut impl PlanEffects) -> PasteVerdict {
             }
             Step::Inject => {
                 let injected = effects.inject();
+                plan.after_inject(injected);
+                plan.steps.clone()
+            }
+            Step::InjectDictation => {
+                let injected = effects.inject_dictation();
                 plan.after_inject(injected);
                 plan.steps.clone()
             }
@@ -520,6 +541,10 @@ mod tests {
             self.calls.push("inject");
             self.injected
         }
+        fn inject_dictation(&mut self) -> bool {
+            self.calls.push("inject-dictation");
+            self.injected
+        }
         fn clipboard_snapshot(&mut self) -> Option<String> {
             self.calls.push("snapshot");
             Some("previous clip".into())
@@ -630,7 +655,7 @@ mod tests {
                     mode: WriteMode::Concealed,
                     suppress_capture: true,
                 },
-                Step::Inject,
+                Step::InjectDictation,
                 Step::HideDictation,
                 Step::RestoreClipboard {
                     expected: "typed".into()
@@ -651,7 +676,13 @@ mod tests {
         assert_eq!(verdict, PasteVerdict::Pasted);
         assert_eq!(
             effects.calls,
-            vec!["snapshot", "write", "inject", "hide-dictation", "restore"],
+            vec![
+                "snapshot",
+                "write",
+                "inject-dictation",
+                "hide-dictation",
+                "restore"
+            ],
             "the surface stays visible through the write and inject; \
              the restore puts the pre-paste clipboard back"
         );
@@ -683,7 +714,7 @@ mod tests {
         assert_eq!(verdict, PasteVerdict::PasteBackUnavailable);
         assert_eq!(
             effects.calls,
-            vec!["snapshot", "write", "inject"],
+            vec!["snapshot", "write", "inject-dictation"],
             "an undelivered transcript keeps its manual-paste seat on the clipboard"
         );
         assert_eq!(effects.restored, None);
@@ -701,7 +732,7 @@ mod tests {
                     mode: WriteMode::Recorded,
                     suppress_capture: false,
                 },
-                Step::Inject,
+                Step::InjectDictation,
             ]
         );
         assert!(matches!(
