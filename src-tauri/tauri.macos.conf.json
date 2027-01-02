@@ -2,6 +2,16 @@
   "app": {
     "windows": [
       {
+        "label": "settings",
+        "title": "RipCut Settings",
+        "width": 560,
+        "height": 520,
+        "visible": false,
+        "resizable": true,
+        "minWidth": 420,
+        "minHeight": 360
+      },
+      {
         "label": "main",
         "title": "RipCut",
         "width": 500,

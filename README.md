@@ -157,7 +157,9 @@ Esc — discards the take silently, globally (bezel open or closed).
 
 ### Settings
 
-Tray icon → preferences. The window has three tabs — **General** (start-minimized, launch-at-login, check-for-updates with the app version), **Clipboard** (paste,
+Tray icon → preferences. Double-click the tray icon or right-click →
+**Settings…** (on macOS, clicking the dock icon while every window is closed
+opens it too). The window has three tabs — **General** (start-minimized, launch-at-login, check-for-updates with the app version), **Clipboard** (paste,
 walk-back and walk-forward hotkeys —
 single keys without modifiers are valid binds, e.g. plain <kbd>F5</kbd> — history depth, cancel key,
 move-pasted-to-top, exclusion rules) and **Dictation** (dictation hotkey, resend-last hotkey — empty means disabled — trigger mode (hold:
