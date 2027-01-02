@@ -118,6 +118,10 @@ const clipRead = async () => {
 };
 
 // ── paste target: the compiled mirror-target binary ────────────────────
+let targetChild = null;
+let secondTargetPath = null;
+let secondTargetChild = null;
+
 async function startTarget() {
   const bin = dns.env.E2E_TARGET_BIN || path.join(repoRoot, 'src-tauri/target/release/mirror-target');
   const resolved = fs.existsSync(bin) ? bin : `${bin}.exe`;
@@ -132,6 +136,7 @@ async function startTarget() {
     detached: true,
   });
   child.unref();
+  targetChild = child;
   // readiness: the startup buffer mirror + the owner daemon for the
   // foreground claim are both observable
   const ok = await pollUntil(() => {
@@ -151,6 +156,66 @@ async function startTarget() {
     } catch {}
   });
   return bufferPath;
+}
+
+// ── the second paste target: the paste-address guard ───────────────────
+// The dictation delivery must address the app focused at delivery. This
+// second instance lets the address leg prove exactly that: a bezel
+// interlude over the first target, the delivery focused on the second,
+// and the transcript has to land in the focused one.
+
+async function startSecondTarget() {
+  if (secondTargetChild) {
+    return secondTargetPath;
+  }
+  const bin = dns.env.E2E_TARGET_BIN || path.join(repoRoot, 'src-tauri/target/release/mirror-target');
+  const resolved = fs.existsSync(bin) ? bin : `${bin}.exe`;
+  secondTargetPath = path.join(WORK, 'target-buffer-2.txt');
+  const fd = fs.openSync(path.join(OUT, 'logs', 'target-2.log'), 'a');
+  secondTargetChild = spawn(resolved, [], {
+    env: { ...dns.env, E2E_TARGET_OUT: secondTargetPath },
+    stdio: ['ignore', 'ignore', fd],
+    detached: true,
+  });
+  secondTargetChild.unref();
+  const ok = await pollUntil(() => {
+    try {
+      return fs.statSync(secondTargetPath).size > 0;
+    } catch {
+      return false;
+    }
+  }, { timeoutMs: 30_000, intervalMs: 400 });
+  if (!ok) {
+    throw new Error('the second mirror target never mirrored its startup buffer');
+  }
+  return secondTargetPath;
+}
+
+async function focusSecondTarget(timeoutMs = 20_000) {
+  if (!secondTargetChild?.pid) {
+    console.error('e2e: warn: second mirror target not started');
+    return false;
+  }
+  const pid = secondTargetChild.pid;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await beatSend(`fg ${pid}`);
+    const fg = (await beatSend('getfg')).result;
+    if (fg === String(pid)) {
+      return true;
+    }
+    await sleep(300);
+  }
+  console.error('e2e: warn: the second target window never took the foreground');
+  return false;
+}
+
+function readSecondTarget() {
+  try {
+    return fs.readFileSync(secondTargetPath, 'utf8');
+  } catch {
+    return '';
+  }
 }
 
 // AppActivate is async: poll until the target process actually owns the
@@ -175,6 +240,11 @@ async function focusTarget(timeoutMs = 20_000) {
 }
 
 function mirrorTargetPid() {
+  // the known child pid first: with the second target running, a
+  // process-name lookup cannot tell the two apart
+  if (targetChild?.pid) {
+    return targetChild.pid;
+  }
   const r = spawnSync('powershell', ['-NoProfile', '-Command', "(Get-Process mirror-target -ErrorAction SilentlyContinue | Select-Object -First 1).Id"], {
     encoding: 'utf8',
   });
@@ -450,6 +520,9 @@ const api = {
   waitTargetText,
   waitTargetEndsWith,
   focusTarget,
+  startSecondTarget,
+  focusSecondTarget,
+  readSecondTarget,
   resetTarget,
   bezelVisible,
   waitBezelVisible: (timeoutMs = 8000) => pollUntil(bezelVisible, { timeoutMs, intervalMs: 250 }),

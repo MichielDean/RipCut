@@ -164,6 +164,30 @@ impl pasteplan::PlanEffects for TauriPlanEffects<'_> {
         inject_paste(self.app)
     }
 
+    fn inject_dictation(&mut self) -> bool {
+        // The delivery targets the app focused right now: the pill never
+        // takes focus, so the foreground at delivery is the take's own
+        // paste address. The bezel's captured-foreground restore would rip
+        // focus to whatever window the last bezel open remembered
+        // (windows-specific seam; see paste_win::send_ctrl_v).
+        #[cfg(target_os = "windows")]
+        {
+            let result = crate::hotkey_registry::suppress_during_injection(
+                self.app,
+                crate::paste_win::send_ctrl_v,
+            );
+            crate::diag::app_log(
+                self.app,
+                &format!("bridge: dictation delivery inject: {result:?}"),
+            );
+            result.is_ok()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            inject_paste(self.app)
+        }
+    }
+
     fn clipboard_snapshot(&mut self) -> Option<String> {
         use tauri_plugin_clipboard_manager::ClipboardExt;
         let snapshot = self
@@ -559,10 +583,16 @@ fn inject_paste(app: &tauri::AppHandle<tauri::Wry>) -> bool {
     }
     #[cfg(target_os = "windows")]
     {
-        let result = crate::hotkey_registry::suppress_during_injection(
-            app,
-            crate::paste_win::restore_and_send_ctrl_v,
-        );
+        // No focus restore here either: the bezel's Hide step already ran,
+        // and the delivery addresses whatever app holds focus after the
+        // hide — the same discipline the macOS path documents ("the paste
+        // goes to whatever the window server hands focus to"). The
+        // captured-foreground restore is the tool that rips focus, and a
+        // stale capture pastes into the wrong app; if Windows keeps bezel
+        // focus through the hide, the e2e bezel legs expose it immediately
+        // (the chord lands in the hidden bezel; readback stays empty).
+        let result =
+            crate::hotkey_registry::suppress_during_injection(app, crate::paste_win::send_ctrl_v);
         crate::diag::app_log(
             app,
             &format!("bridge: clipboard write done, pasting: {result:?}"),
